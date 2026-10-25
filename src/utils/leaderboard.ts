@@ -4,6 +4,7 @@
  */
 
 import { GameMode, ScoreEntry } from '../types/tetris';
+import { getUserProfile } from './avatars';
 
 const STORAGE_KEY = 'tetris_arcade_scores_v1';
 const PLAYER_NAME_KEY = 'tetris_arcade_saved_player_name';
@@ -19,6 +20,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'marathon',
     timeMs: 485000,
     date: '2026-10-18',
+    avatar: 'preset:champion',
   },
   {
     id: 'hall-2',
@@ -29,6 +31,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'marathon',
     timeMs: 342000,
     date: '2026-10-20',
+    avatar: 'preset:cyborg',
   },
   {
     id: 'hall-3',
@@ -39,6 +42,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'marathon',
     timeMs: 298000,
     date: '2026-10-21',
+    avatar: 'preset:wizard',
   },
   {
     id: 'hall-4',
@@ -49,6 +53,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'marathon',
     timeMs: 210000,
     date: '2026-10-22',
+    avatar: 'preset:ninja',
   },
   {
     id: 'hall-5',
@@ -59,6 +64,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'marathon',
     timeMs: 160000,
     date: '2026-10-23',
+    avatar: 'preset:robot',
   },
 
   // Sprint (40 Lines) Hall of Fame - sorted by fastest time
@@ -71,6 +77,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'sprint',
     timeMs: 48250, // 48.25s
     date: '2026-10-19',
+    avatar: 'preset:alien',
   },
   {
     id: 'sprint-2',
@@ -81,6 +88,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'sprint',
     timeMs: 62410, // 1m 02s
     date: '2026-10-22',
+    avatar: 'preset:cat',
   },
   {
     id: 'sprint-3',
@@ -91,6 +99,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'sprint',
     timeMs: 78900, // 1m 18s
     date: '2026-10-23',
+    avatar: 'preset:skull',
   },
 
   // Ultra (2 Min) Hall of Fame
@@ -103,6 +112,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'ultra',
     timeMs: 120000,
     date: '2026-10-21',
+    avatar: 'preset:champion',
   },
   {
     id: 'ultra-2',
@@ -113,6 +123,7 @@ const DEFAULT_SCORES: ScoreEntry[] = [
     mode: 'ultra',
     timeMs: 120000,
     date: '2026-10-23',
+    avatar: 'preset:robot',
   },
 ];
 
@@ -125,7 +136,16 @@ export function getStoredScores(): ScoreEntry[] {
       return DEFAULT_SCORES;
     }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : DEFAULT_SCORES;
+    if (!Array.isArray(parsed)) return DEFAULT_SCORES;
+    // Ensure every entry has an avatar
+    return parsed.map((item, idx) => {
+      if (item.avatar) return item;
+      const presets = ['preset:ninja', 'preset:robot', 'preset:champion', 'preset:wizard', 'preset:cyborg', 'preset:alien', 'preset:cat', 'preset:skull'];
+      return {
+        ...item,
+        avatar: item.isLocalPlayer ? getUserProfile().avatar : presets[idx % presets.length],
+      };
+    });
   } catch {
     return DEFAULT_SCORES;
   }
@@ -151,8 +171,10 @@ export function getScoresByMode(mode?: GameMode): ScoreEntry[] {
 
 export function saveScoreEntry(entry: Omit<ScoreEntry, 'id'>): ScoreEntry {
   const scores = getStoredScores();
+  const currentProfile = getUserProfile();
   const newEntry: ScoreEntry = {
     ...entry,
+    avatar: entry.avatar || currentProfile.avatar || 'preset:ninja',
     id: `score-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
     isLocalPlayer: true,
   };

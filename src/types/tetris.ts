@@ -2,6 +2,8 @@
  * Tetris Arcade - Core Type Definitions & Guidelines
  */
 
+import { Badge } from './challenge';
+
 export type TetrominoType = 'I' | 'J' | 'L' | 'O' | 'S' | 'T' | 'Z';
 
 export type Rotation = 0 | 1 | 2 | 3; // 0 = 0°, 1 = 90° CW, 2 = 180°, 3 = 270° CCW
@@ -45,6 +47,16 @@ export interface ScoreEntry {
   timeMs: number;
   date: string;
   isLocalPlayer?: boolean;
+  avatar?: string; // preset ID like 'preset:ninja' or serialized JSON grid 'grid:[[...]]'
+}
+
+export interface UserProfile {
+  name: string;
+  avatar: string;
+  title?: string;
+  createdAt?: string;
+  badges?: Badge[];
+  xp?: number;
 }
 
 export type ThemeId = 'neon' | 'arcade' | 'gameboy' | 'midnight' | 'minimal';

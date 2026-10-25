@@ -14,6 +14,7 @@ import {
   Point,
   TetrominoType,
   ThemeId,
+  UserProfile,
 } from './types/tetris';
 import {
   BOARD_COLS,
@@ -38,6 +39,9 @@ import {
   saveScoreEntry,
   getSavedPlayerName,
 } from './utils/leaderboard';
+import { getUserProfile } from './utils/avatars';
+import { AuthUser, ShareScoreData } from './types/auth';
+import { getCurrentUser, signOutUser } from './utils/auth';
 import { THEMES } from './utils/themes';
 
 import { Header } from './components/Header';
@@ -48,9 +52,17 @@ import { GameStats } from './components/GameStats';
 import { TouchControls } from './components/TouchControls';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { GameOverModal } from './components/GameOverModal';
+import { ProfileModal } from './components/ProfileModal';
+import { AuthModal } from './components/AuthModal';
+import { ScoreShareModal } from './components/ScoreShareModal';
 import { SettingsModal } from './components/SettingsModal';
 import { HowToPlayModal } from './components/HowToPlayModal';
 import { InstallAppModal } from './components/InstallAppModal';
+import { HomeScreen } from './components/HomeScreen';
+import { LoadingScreen } from './components/LoadingScreen';
+import { DailyChallengeModal } from './components/DailyChallengeModal';
+import { getDailyChallenge, recordChallengeProgress } from './utils/dailyChallenge';
+import { DailyChallenge, Badge } from './types/challenge';
 
 const DEFAULT_SETTINGS: GameSettings = {
   soundVolume: 0.5,
@@ -128,8 +140,32 @@ export default function App() {
     color: string;
   } | null>(null);
 
-  // Modals
+  // User Profile & Avatar State
+  const [userProfile, setUserProfile] = useState<UserProfile>(() => getUserProfile());
+
+  // Authentication State (Facebook, LinkedIn, X, Play Store, Apple, Email + Optional Mobile)
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getCurrentUser());
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+
+  // Interactive Score Share State
+  const [isShareOpen, setIsShareOpen] = useState(false);
+  const [shareData, setShareData] = useState<ShareScoreData>({
+    playerName: userProfile.name,
+    avatar: userProfile.avatar,
+    score: 0,
+    lines: 0,
+    level: 1,
+    mode: 'marathon',
+  });
+
+  // Modals & Navigation Views
+  const [currentView, setCurrentView] = useState<'home' | 'game'>('home');
+  const [isLoadingScreenOpen, setIsLoadingScreenOpen] = useState(true);
+  const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge>(() => getDailyChallenge());
+  const [isChallengeOpen, setIsChallengeOpen] = useState(false);
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isInstallOpen, setIsInstallOpen] = useState(false);
@@ -267,6 +303,7 @@ export default function App() {
   // Start / Reset Game
   const handleStartGame = useCallback(() => {
     soundEngine.init();
+    setCurrentView('game');
     bagRef.current = new BagRandomizer();
     nextQueueRef.current = [];
     ensureNextQueue();
@@ -398,6 +435,29 @@ export default function App() {
       // Check sprint completion (40 lines)
       if (gameMode === 'sprint' && newLines >= 40) {
         window.setTimeout(() => handleGameOver(true), 300);
+      }
+
+      // Record Daily Challenge Progress & Award Digital Badges
+      const { challenge: updatedChallenge, justUnlockedBadge } = recordChallengeProgress(
+        nextStats,
+        gameMode,
+        {
+          linesCleared: linesCount,
+          isTetris: linesCount === 4,
+          isTSpin,
+        }
+      );
+      setDailyChallenge(updatedChallenge);
+
+      if (justUnlockedBadge) {
+        soundEngine.playLevelUp();
+        soundEngine.playAIVoice('new_record');
+        triggerBanner(
+          'CHALLENGE COMPLETED!',
+          `BADGE: ${justUnlockedBadge.name.toUpperCase()}!`,
+          '#f59e0b'
+        );
+        setUserProfile(getUserProfile());
       }
 
       return nextStats;
@@ -617,18 +677,51 @@ export default function App() {
 
   // Save Score & Open Leaderboard
   const handleSaveScoreAndOpenLeaderboard = (playerName: string) => {
+    const finalName = playerName.trim() || userProfile.name;
     const saved = saveScoreEntry({
-      playerName: playerName.trim() || getSavedPlayerName(),
+      playerName: finalName,
       score: stats.score,
       lines: stats.lines,
       level: stats.level,
       mode: gameMode,
       timeMs: stats.timeElapsed,
       date: new Date().toISOString().split('T')[0],
+      avatar: userProfile.avatar,
     });
     setLastSavedScoreId(saved.id);
     setIsLeaderboardOpen(true);
   };
+
+  // Open Interactive Score Share Card Modal
+  const handleOpenShare = useCallback(
+    (custom?: Partial<ShareScoreData>) => {
+      soundEngine.playButtonClick();
+      const effectiveScore =
+        custom?.score !== undefined ? custom.score : stats.score > 0 ? stats.score : topScore;
+      setShareData({
+        playerName: custom?.playerName || currentUser?.displayName || userProfile.name,
+        avatar: custom?.avatar || currentUser?.avatar || userProfile.avatar,
+        score: effectiveScore,
+        lines: custom?.lines !== undefined ? custom.lines : stats.lines,
+        level: custom?.level !== undefined ? custom.level : stats.level,
+        mode: custom?.mode || gameMode,
+        timeMs: custom?.timeMs !== undefined ? custom.timeMs : stats.timeElapsed,
+        date: custom?.date || new Date().toISOString().split('T')[0],
+        tetrises: custom?.tetrises !== undefined ? custom.tetrises : stats.tetrises,
+        tSpins: custom?.tSpins !== undefined ? custom.tSpins : stats.tSpins,
+        maxCombo: custom?.maxCombo !== undefined ? custom.maxCombo : stats.maxCombo,
+      });
+      setIsShareOpen(true);
+    },
+    [stats, topScore, currentUser, userProfile, gameMode]
+  );
+
+  // Sign out handler
+  const handleSignOut = useCallback(() => {
+    soundEngine.playButtonClick();
+    signOutUser();
+    setCurrentUser(null);
+  }, []);
 
   // Keyboard Handler with Key Repeat Guard
   useEffect(() => {
@@ -751,7 +844,7 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen flex flex-col justify-between transition-colors overflow-x-hidden ${
+      className={`min-h-screen flex flex-col justify-between transition-colors overflow-x-hidden theme-${settings.theme}-effect ${
         isGameboy
           ? 'bg-[#8b956d] text-[#1e2816]'
           : 'bg-slate-950 text-slate-100'
@@ -776,136 +869,168 @@ export default function App() {
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenHelp={() => setIsHelpOpen(true)}
         onOpenInstall={() => setIsInstallOpen(true)}
+        userProfile={userProfile}
+        onOpenProfile={() => setIsProfileOpen(true)}
+        currentUser={currentUser}
+        onOpenAuth={() => {
+          setAuthMode('signin');
+          setIsAuthOpen(true);
+        }}
+        onSignOut={handleSignOut}
+        onOpenShare={() => handleOpenShare()}
+        onGoHome={() => setCurrentView('home')}
+        onOpenDailyChallenge={() => setIsChallengeOpen(true)}
+        isDailyChallengeCompleted={dailyChallenge.completed}
         theme={settings.theme}
       />
 
-      {/* 2. Main Playfield & Arcade Cabinet Grid */}
-      <main className="flex-1 flex flex-col items-center justify-center p-2 sm:p-4 max-w-7xl mx-auto w-full">
-        <div className="w-full flex flex-col lg:flex-row items-center lg:items-start justify-center gap-4 lg:gap-8">
-          {/* Left Wing (Desktop): Hold Queue & Quick Guide */}
-          <div className="hidden lg:flex flex-col gap-4 w-44 items-end">
-            <HoldQueue
-              holdPiece={holdPiece}
-              canHold={canHold}
-              themeConfig={currentThemeConfig}
-              onHoldClick={holdCurrentPiece}
-            />
+      {/* 2. Main Viewport: Home Screen or Active Arcade Playfield */}
+      {currentView === 'home' ? (
+        <HomeScreen
+          onPlayMode={(mode) => {
+            setGameMode(mode);
+            handleStartGame();
+            setCurrentView('game');
+          }}
+          onOpenDailyChallenge={() => setIsChallengeOpen(true)}
+          onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+          onOpenProfile={() => setIsProfileOpen(true)}
+          onOpenHowToPlay={() => setIsHelpOpen(true)}
+          userProfile={userProfile}
+          dailyChallenge={dailyChallenge}
+          themeConfig={currentThemeConfig}
+          topScore={topScore}
+        />
+      ) : (
+        <main className="flex-1 flex flex-col items-center justify-center p-2 sm:p-4 max-w-7xl mx-auto w-full">
+          <div className="w-full flex flex-col lg:flex-row items-center lg:items-start justify-center gap-4 lg:gap-8">
+            {/* Left Wing (Desktop): Hold Queue & Quick Guide */}
+            <div className="hidden lg:flex flex-col gap-4 w-44 items-end">
+              <HoldQueue
+                holdPiece={holdPiece}
+                canHold={canHold}
+                themeConfig={currentThemeConfig}
+                onHoldClick={holdCurrentPiece}
+              />
 
-            {/* Quick Keyboard Guide */}
-            <div
-              className={`p-3 rounded-xl w-full text-[11px] select-none ${
-                isGameboy
-                  ? 'bg-[#8b956d] border border-[#2b3820]/40 text-[#1e2816]'
-                  : 'bg-slate-900/60 border border-slate-800 text-slate-400'
-              }`}
-            >
-              <span className="font-bold font-mono uppercase tracking-wider block mb-2 text-slate-300">
-                Controls
-              </span>
-              <div className="space-y-1.5 font-mono">
-                <div className="flex justify-between">
-                  <span>Move</span>
-                  <span className="text-cyan-400 font-bold">← / →</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Rotate</span>
-                  <span className="text-cyan-400 font-bold">↑ / Z</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Soft Drop</span>
-                  <span className="text-cyan-400 font-bold">↓</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Hard Drop</span>
-                  <span className="text-rose-400 font-bold">Space</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Hold</span>
-                  <span className="text-amber-400 font-bold">C</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Mobile Top Bar (Hold & Next Mini previews for Mobile) */}
-          <div className="flex lg:hidden items-center justify-between w-full max-w-[320px] px-1 gap-2 mb-1">
-            <HoldQueue
-              holdPiece={holdPiece}
-              canHold={canHold}
-              themeConfig={currentThemeConfig}
-              onHoldClick={holdCurrentPiece}
-            />
-
-            {/* Mobile Compact Stats */}
-            <div
-              className={`px-3 py-2 rounded-xl flex-1 flex flex-col items-center justify-center text-center ${
-                isGameboy
-                  ? 'bg-[#8b956d] border-2 border-[#2b3820]'
-                  : 'bg-slate-900/90 border border-slate-800'
-              }`}
-            >
-              <span className="text-[10px] uppercase font-mono text-slate-400">
-                Score
-              </span>
-              <div className="text-lg font-bold font-mono tabular-nums text-amber-400">
-                {stats.score.toLocaleString()}
-              </div>
-              <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300 mt-0.5">
-                <span>Lv {stats.level}</span>
-                <span>·</span>
-                <span className="text-cyan-400">
-                  {gameMode === 'sprint' ? `${stats.lines}/40` : `${stats.lines}L`}
+              {/* Quick Keyboard Guide */}
+              <div
+                className={`p-3 rounded-xl w-full text-[11px] select-none ${
+                  isGameboy
+                    ? 'bg-[#8b956d] border border-[#2b3820]/40 text-[#1e2816]'
+                    : 'bg-slate-900/60 border border-slate-800 text-slate-400'
+                }`}
+              >
+                <span className="font-bold font-mono uppercase tracking-wider block mb-2 text-slate-300">
+                  Controls
                 </span>
+                <div className="space-y-1.5 font-mono">
+                  <div className="flex justify-between">
+                    <span>Move</span>
+                    <span className="text-cyan-400 font-bold">← / →</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Rotate</span>
+                    <span className="text-cyan-400 font-bold">↑ / Z</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Soft Drop</span>
+                    <span className="text-cyan-400 font-bold">↓</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Hard Drop</span>
+                    <span className="text-rose-400 font-bold">Space</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Hold</span>
+                    <span className="text-amber-400 font-bold">C</span>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <NextQueue
-              queue={nextQueueDisplay}
-              themeConfig={currentThemeConfig}
-              count={2}
-            />
-          </div>
+            {/* Mobile Top Bar (Hold & Next Mini previews for Mobile) */}
+            <div className="flex lg:hidden items-center justify-between w-full max-w-[320px] px-1 gap-2 mb-1">
+              <HoldQueue
+                holdPiece={holdPiece}
+                canHold={canHold}
+                themeConfig={currentThemeConfig}
+                onHoldClick={holdCurrentPiece}
+              />
 
-          {/* Center Column: Tetris Matrix Playfield */}
-          <div className="flex flex-col items-center">
-            <TetrisBoard
-              board={board}
-              activePiece={activePiece}
-              ghostPos={ghostPos}
-              clearingRows={clearingRows}
-              screenShake={screenShake}
-              gameStatus={gameStatus}
-              gameMode={gameMode}
-              themeConfig={currentThemeConfig}
-              floatingText={floatingText}
-              onStartGame={handleStartGame}
-              onResumeGame={handleTogglePause}
-              onSwipeMove={(dx) => moveHorizontal(dx)}
-              onHardDrop={hardDrop}
-              onSoftDrop={softDrop}
-              onRotateCW={() => rotatePiece(1)}
-              onHold={holdCurrentPiece}
-              gestureEnabled={settings.gestureControls}
-            />
-          </div>
+              {/* Mobile Compact Stats */}
+              <div
+                className={`px-3 py-2 rounded-xl flex-1 flex flex-col items-center justify-center text-center ${
+                  isGameboy
+                    ? 'bg-[#8b956d] border-2 border-[#2b3820]'
+                    : 'bg-slate-900/90 border border-slate-800'
+                }`}
+              >
+                <span className="text-[10px] uppercase font-mono text-slate-400">
+                  Score
+                </span>
+                <div className="text-lg font-bold font-mono tabular-nums text-amber-400">
+                  {stats.score.toLocaleString()}
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300 mt-0.5">
+                  <span>Lv {stats.level}</span>
+                  <span>·</span>
+                  <span className="text-cyan-400">
+                    {gameMode === 'sprint' ? `${stats.lines}/40` : `${stats.lines}L`}
+                  </span>
+                </div>
+              </div>
 
-          {/* Right Wing (Desktop): Next Queue & Game Stats */}
-          <div className="hidden lg:flex flex-col gap-4 w-44">
-            <NextQueue
-              queue={nextQueueDisplay}
-              themeConfig={currentThemeConfig}
-              count={4}
-            />
+              <NextQueue
+                queue={nextQueueDisplay}
+                themeConfig={currentThemeConfig}
+                count={2}
+              />
+            </div>
 
-            <GameStats
-              stats={stats}
-              highScore={topScore}
-              gameMode={gameMode}
-              themeConfig={currentThemeConfig}
-            />
+            {/* Center Column: Tetris Matrix Playfield */}
+            <div className="flex flex-col items-center">
+              <TetrisBoard
+                board={board}
+                activePiece={activePiece}
+                ghostPos={ghostPos}
+                clearingRows={clearingRows}
+                screenShake={screenShake}
+                gameStatus={gameStatus}
+                gameMode={gameMode}
+                themeConfig={currentThemeConfig}
+                floatingText={floatingText}
+                onStartGame={handleStartGame}
+                onResumeGame={handleTogglePause}
+                onSwipeMove={(dx) => moveHorizontal(dx)}
+                onHardDrop={hardDrop}
+                onSoftDrop={softDrop}
+                onRotateCW={() => rotatePiece(1)}
+                onHold={holdCurrentPiece}
+                gestureEnabled={settings.gestureControls}
+                onOpenShare={() => handleOpenShare()}
+              />
+            </div>
+
+            {/* Right Wing (Desktop): Next Queue & Game Stats */}
+            <div className="hidden lg:flex flex-col gap-4 w-44">
+              <NextQueue
+                queue={nextQueueDisplay}
+                themeConfig={currentThemeConfig}
+                count={4}
+              />
+
+              <GameStats
+                stats={stats}
+                highScore={topScore}
+                gameMode={gameMode}
+                themeConfig={currentThemeConfig}
+                onOpenShare={() => handleOpenShare()}
+              />
+            </div>
           </div>
-        </div>
-      </main>
+        </main>
+      )}
 
       {/* 3. Bottom Ergonomic Touch Controls & Registered Trademark Notice */}
       <footer className="w-full shrink-0 py-1 border-t border-slate-800/40 bg-slate-950/70 backdrop-blur-md flex flex-col items-center">
@@ -929,12 +1054,111 @@ export default function App() {
       </footer>
 
       {/* Modals & Dialogs */}
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+        onAuthSuccess={(user) => {
+          setCurrentUser(user);
+          setUserProfile(getUserProfile());
+        }}
+        themeConfig={currentThemeConfig}
+        initialMode={authMode}
+      />
+
+      <ScoreShareModal
+        isOpen={isShareOpen}
+        onClose={() => setIsShareOpen(false)}
+        data={shareData}
+        themeConfig={currentThemeConfig}
+      />
+
+      <ProfileModal
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+        userProfile={userProfile}
+        onProfileUpdated={(updated) => setUserProfile(updated)}
+        themeConfig={currentThemeConfig}
+        currentUser={currentUser}
+        onOpenDailyChallenge={() => setIsChallengeOpen(true)}
+        onOpenAuth={() => {
+          setIsProfileOpen(false);
+          setAuthMode('signup');
+          setIsAuthOpen(true);
+        }}
+        onOpenShare={() =>
+          handleOpenShare({
+            playerName: userProfile.name,
+            avatar: userProfile.avatar,
+            score: topScore,
+            mode: gameMode,
+          })
+        }
+      />
+
+      <DailyChallengeModal
+        isOpen={isChallengeOpen}
+        onClose={() => setIsChallengeOpen(false)}
+        challenge={dailyChallenge}
+        userProfile={userProfile}
+        onStartChallenge={() => {
+          setIsChallengeOpen(false);
+          setGameMode('marathon');
+          handleStartGame();
+          setCurrentView('game');
+        }}
+        onShareBadge={() => {
+          setIsChallengeOpen(false);
+          handleOpenShare({
+            playerName: userProfile.name,
+            avatar: userProfile.avatar,
+            score: topScore,
+            mode: gameMode,
+          });
+        }}
+        themeConfig={currentThemeConfig}
+      />
+
+      {/* ROM Boot & Emergency Watchdog Loading Screen */}
+      {isLoadingScreenOpen && (
+        <LoadingScreen
+          onLoaded={() => setIsLoadingScreenOpen(false)}
+          onEmergencyReset={() => {
+            setBoard(createEmptyBoard());
+            boardRef.current = createEmptyBoard();
+            setActivePiece(null);
+            activePieceRef.current = null;
+            setGameStatus('idle');
+            gameStatusRef.current = 'idle';
+            if (dropTimerRef.current) window.clearInterval(dropTimerRef.current);
+            if (lockTimerRef.current) window.clearTimeout(lockTimerRef.current);
+            setIsLoadingScreenOpen(false);
+            setCurrentView('home');
+          }}
+        />
+      )}
+
       <LeaderboardModal
         isOpen={isLeaderboardOpen}
         onClose={() => setIsLeaderboardOpen(false)}
         currentMode={gameMode}
         themeConfig={currentThemeConfig}
         highlightScoreId={lastSavedScoreId}
+        onOpenProfile={() => {
+          setIsLeaderboardOpen(false);
+          setIsProfileOpen(true);
+        }}
+        onShareScore={(entry) =>
+          handleOpenShare({
+            playerName: entry.playerName,
+            avatar: entry.avatar,
+            score: entry.score,
+            lines: entry.lines,
+            level: entry.level,
+            mode: entry.mode,
+            timeMs: entry.timeMs,
+            date: entry.date,
+          })
+        }
       />
 
       <GameOverModal
@@ -945,6 +1169,22 @@ export default function App() {
         themeConfig={currentThemeConfig}
         onPlayAgain={handleStartGame}
         onSaveScoreAndOpenLeaderboard={handleSaveScoreAndOpenLeaderboard}
+        userProfile={userProfile}
+        onOpenProfile={() => setIsProfileOpen(true)}
+        onOpenShare={() =>
+          handleOpenShare({
+            playerName: userProfile.name,
+            avatar: userProfile.avatar,
+            score: stats.score,
+            lines: stats.lines,
+            level: stats.level,
+            mode: gameMode,
+            timeMs: stats.timeElapsed,
+            tetrises: stats.tetrises,
+            tSpins: stats.tSpins,
+            maxCombo: stats.maxCombo,
+          })
+        }
       />
 
       <SettingsModal

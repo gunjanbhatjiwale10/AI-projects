@@ -5,10 +5,11 @@
 
 import React, { useState, useEffect } from 'react';
 import confetti from 'canvas-confetti';
-import { GameMode, GameStats } from '../types/tetris';
+import { GameMode, GameStats, UserProfile } from '../types/tetris';
 import { getSavedPlayerName, setSavedPlayerName, checkIsHighScore } from '../utils/leaderboard';
-import { Trophy, RotateCcw, Award, Check } from 'lucide-react';
+import { Trophy, RotateCcw, Award, Check, Palette, Share2 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
+import { PixelAvatar } from './PixelAvatar';
 
 interface GameOverModalProps {
   isOpen: boolean;
@@ -18,6 +19,9 @@ interface GameOverModalProps {
   themeConfig: ThemeConfig;
   onPlayAgain: () => void;
   onSaveScoreAndOpenLeaderboard: (playerName: string) => void;
+  userProfile?: UserProfile;
+  onOpenProfile?: () => void;
+  onOpenShare?: () => void;
 }
 
 export const GameOverModal: React.FC<GameOverModalProps> = ({
@@ -28,13 +32,17 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   themeConfig,
   onPlayAgain,
   onSaveScoreAndOpenLeaderboard,
+  userProfile,
+  onOpenProfile,
+  onOpenShare,
 }) => {
-  const [playerName, setPlayerName] = useState(() => getSavedPlayerName());
+  const [playerName, setPlayerName] = useState(() => userProfile?.name || getSavedPlayerName());
   const [isNewHigh, setIsNewHigh] = useState(false);
   const [hasSaved, setHasSaved] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
+      setPlayerName(userProfile?.name || getSavedPlayerName());
       setHasSaved(false);
       const isHigh = checkIsHighScore(stats.score, mode);
       setIsNewHigh(isHigh);
@@ -144,12 +152,25 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         </div>
 
-        {/* Player Name Input */}
+        {/* Player Name & Avatar Input */}
         <div className="w-full my-3 text-left">
-          <label className="block text-xs font-medium text-slate-300 mb-1">
-            Player Name (for Leaderboard):
-          </label>
-          <div className="flex gap-2">
+          <div className="flex items-center justify-between mb-1">
+            <label className="text-xs font-medium text-slate-300">
+              Player Name (for Leaderboard):
+            </label>
+            {onOpenProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1"
+              >
+                <Palette className="w-3 h-3" />
+                <span>Change Avatar</span>
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5">
+            <PixelAvatar avatar={userProfile?.avatar} size="md" glow />
             <input
               type="text"
               maxLength={15}
@@ -162,39 +183,53 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         </div>
 
         {/* Action Buttons */}
-        <div className="w-full flex flex-col sm:flex-row items-center gap-2.5 mt-2">
-          <button
-            onClick={onPlayAgain}
-            className={`w-full sm:flex-1 py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
-              isGameboy
-                ? 'bg-[#2b3820] text-[#9ba87b]'
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
-            }`}
-          >
-            <RotateCcw className="w-4 h-4" />
-            <span>Play Again</span>
-          </button>
+        <div className="w-full flex flex-col gap-2 mt-2">
+          <div className="flex flex-col sm:flex-row items-center gap-2">
+            <button
+              onClick={onPlayAgain}
+              className={`w-full sm:flex-1 py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
+                isGameboy
+                  ? 'bg-[#2b3820] text-[#9ba87b]'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
+              }`}
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Play Again</span>
+            </button>
 
-          <button
-            onClick={handleSaveAndLeaderboard}
-            className={`w-full sm:flex-1 py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
-              isGameboy
-                ? 'bg-[#1e2816] text-[#9ba87b]'
-                : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/25'
-            }`}
-          >
-            {hasSaved ? (
-              <>
-                <Check className="w-4 h-4" />
-                <span>Saved!</span>
-              </>
-            ) : (
-              <>
-                <Trophy className="w-4 h-4" />
-                <span>Save to Board</span>
-              </>
-            )}
-          </button>
+            <button
+              onClick={handleSaveAndLeaderboard}
+              className={`w-full sm:flex-1 py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
+                isGameboy
+                  ? 'bg-[#1e2816] text-[#9ba87b]'
+                  : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/25'
+              }`}
+            >
+              {hasSaved ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Saved!</span>
+                </>
+              ) : (
+                <>
+                  <Trophy className="w-4 h-4" />
+                  <span>Save to Board</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Interactive Share Score Card Action */}
+          {onOpenShare && (
+            <button
+              type="button"
+              onClick={onOpenShare}
+              className="w-full py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm transition-all shadow-md active:scale-95 bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-400 hover:to-purple-500 text-white shadow-pink-500/20"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>Share Score & Brag on Social Media</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

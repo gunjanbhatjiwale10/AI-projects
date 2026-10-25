@@ -1,0 +1,873 @@
+/**
+ * Blocato® Arcade - User Profile & Pixel Art Avatar Modal
+ * Preset library, AI-generated avatar with Gemini, and interactive 10x10 pixel canvas editor.
+ */
+
+import React, { useState, useRef, useEffect } from 'react';
+import { UserProfile } from '../types/tetris';
+import {
+  PRESET_AVATARS,
+  RETRO_PALETTE,
+  createEmptyAvatarGrid,
+  encodeAvatarGrid,
+  resolveAvatarGrid,
+  saveUserProfile,
+} from '../utils/avatars';
+import { PixelAvatar } from './PixelAvatar';
+import { soundEngine } from '../utils/soundEngine';
+import { AuthUser } from '../types/auth';
+import {
+  X,
+  Sparkles,
+  Palette,
+  Grid,
+  Check,
+  User,
+  RotateCcw,
+  Eraser,
+  PenTool,
+  PaintBucket,
+  AlertCircle,
+  Loader2,
+  Wand2,
+  Share2,
+  LogIn,
+  ShieldCheck,
+  Award,
+  Lock,
+} from 'lucide-react';
+import { ThemeConfig } from '../utils/themes';
+import { CHALLENGE_POOL } from '../utils/dailyChallenge';
+
+interface ProfileModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  userProfile: UserProfile;
+  onProfileUpdated: (updated: UserProfile) => void;
+  themeConfig: ThemeConfig;
+  currentUser?: AuthUser | null;
+  onOpenAuth?: () => void;
+  onOpenShare?: () => void;
+  onOpenDailyChallenge?: () => void;
+}
+
+type TabMode = 'presets' | 'ai' | 'editor' | 'badges';
+
+const SUGGESTED_PROMPTS = [
+  'Cyberpunk samurai with neon mask',
+  'Retro 8-bit dragon with fire breath',
+  'Neon astronaut with golden visor',
+  'Pixel wizard with glowing purple eyes',
+  'Golden phoenix bird with fiery crest',
+  'Retro arcade ghost with teal glow',
+];
+
+const TITLES = [
+  'Arcade Novice',
+  'Line Clearer',
+  'Speed Demon',
+  'T-Spin Specialist',
+  'Arcade Veteran',
+  'Tetra Grandmaster',
+  'Blocato® Champion',
+];
+
+export const ProfileModal: React.FC<ProfileModalProps> = ({
+  isOpen,
+  onClose,
+  userProfile,
+  onProfileUpdated,
+  themeConfig,
+  currentUser,
+  onOpenAuth,
+  onOpenShare,
+  onOpenDailyChallenge,
+}) => {
+  const [activeTab, setActiveTab] = useState<TabMode>('presets');
+  const [name, setName] = useState(userProfile.name);
+  const [title, setTitle] = useState(userProfile.title || 'Arcade Novice');
+  const [selectedAvatar, setSelectedAvatar] = useState(userProfile.avatar);
+
+  // Editor State
+  const [editorGrid, setEditorGrid] = useState<string[][]>(() =>
+    resolveAvatarGrid(userProfile.avatar)
+  );
+  const [selectedColor, setSelectedColor] = useState<string>('#38bdf8'); // Default Neon Cyan
+  const [activeTool, setActiveTool] = useState<'pencil' | 'eraser' | 'bucket'>('pencil');
+  const [isDrawing, setIsDrawing] = useState(false);
+
+  // AI Generator State
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [isAiLoading, setIsAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiGeneratedGrid, setAiGeneratedGrid] = useState<string[][] | null>(null);
+  const [aiCharacterName, setAiCharacterName] = useState<string | null>(null);
+
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+
+  // Sync when modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setName(userProfile.name);
+      setTitle(userProfile.title || 'Arcade Novice');
+      setSelectedAvatar(userProfile.avatar);
+      setEditorGrid(resolveAvatarGrid(userProfile.avatar));
+      setAiError(null);
+    }
+  }, [isOpen, userProfile]);
+
+  if (!isOpen) return null;
+
+  const isGameboy = themeConfig.id === 'gameboy';
+
+  // Handle cell click / drag for pixel art drawing
+  const applyToolToCell = (r: number, c: number) => {
+    setEditorGrid((prev) => {
+      const next = prev.map((row) => [...row]);
+      if (activeTool === 'eraser') {
+        next[r][c] = '';
+      } else if (activeTool === 'pencil') {
+        next[r][c] = selectedColor;
+      } else if (activeTool === 'bucket') {
+        const targetColor = next[r][c];
+        const fillGrid = (startR: number, startC: number, oldColor: string, newColor: string) => {
+          if (oldColor === newColor) return;
+          const queue: [number, number][] = [[startR, startC]];
+          const visited = new Set<string>();
+
+          while (queue.length > 0) {
+            const [cr, cc] = queue.pop()!;
+            const key = `${cr},${cc}`;
+            if (visited.has(key)) continue;
+            visited.add(key);
+
+            if (cr < 0 || cr >= 10 || cc < 0 || cc >= 10) continue;
+            if (next[cr][cc] !== oldColor) continue;
+
+            next[cr][cc] = newColor;
+            queue.push([cr + 1, cc], [cr - 1, cc], [cr, cc + 1], [cr, cc - 1]);
+          }
+        };
+        fillGrid(r, c, targetColor, selectedColor);
+      }
+      return next;
+    });
+  };
+
+  const handleCellPointerDown = (r: number, c: number) => {
+    setIsDrawing(true);
+    applyToolToCell(r, c);
+  };
+
+  const handleCellPointerEnter = (r: number, c: number) => {
+    if (isDrawing && activeTool !== 'bucket') {
+      applyToolToCell(r, c);
+    }
+  };
+
+  const handlePointerUp = () => {
+    setIsDrawing(false);
+  };
+
+  // AI Avatar Generator Handler
+  const handleGenerateAiAvatar = async (promptToUse?: string) => {
+    const textPrompt = (promptToUse || aiPrompt).trim();
+    if (!textPrompt) return;
+
+    soundEngine.playButtonClick();
+    setIsAiLoading(true);
+    setAiError(null);
+
+    try {
+      const res = await fetch('/api/ai-avatar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: textPrompt }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Server responded with ${res.status}`);
+      }
+
+      const data = await res.json();
+      if (!data.grid || !Array.isArray(data.grid) || data.grid.length !== 10) {
+        throw new Error('Invalid grid format returned by AI');
+      }
+
+      setAiGeneratedGrid(data.grid);
+      setAiCharacterName(data.name || 'AI Avatar');
+      soundEngine.playLevelUp();
+    } catch (err: unknown) {
+      console.error('AI Avatar error:', err);
+      const msg = err instanceof Error ? err.message : 'Failed to generate avatar';
+      setAiError(msg);
+    } finally {
+      setIsAiLoading(false);
+    }
+  };
+
+  // Load preset into editor
+  const handleLoadPresetToEditor = (presetId: string) => {
+    const preset = PRESET_AVATARS[presetId];
+    if (preset) {
+      setEditorGrid(preset.grid.map((row) => [...row]));
+      setActiveTab('editor');
+      soundEngine.playButtonClick();
+    }
+  };
+
+  // Apply editor grid as active avatar
+  const handleApplyEditorAvatar = () => {
+    const encoded = encodeAvatarGrid(editorGrid);
+    setSelectedAvatar(encoded);
+    soundEngine.playButtonClick();
+  };
+
+  // Save full profile and close
+  const handleSaveProfile = () => {
+    soundEngine.playButtonClick();
+    const updated = saveUserProfile({
+      name: name.trim() || 'Arcade Player',
+      avatar: selectedAvatar,
+      title: title.trim(),
+    });
+    onProfileUpdated(updated);
+    onClose();
+  };
+
+  return (
+    <div
+      onPointerUp={handlePointerUp}
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+    >
+      <div
+        className={`w-full max-w-xl rounded-2xl flex flex-col max-h-[92vh] shadow-2xl overflow-hidden border ${
+          isGameboy
+            ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816]'
+            : 'bg-slate-900 border-slate-800 text-slate-100'
+        }`}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <User className="w-5 h-5 text-cyan-400" />
+            <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide flex items-center">
+              PLAYER PROFILE <span className="text-cyan-400 text-xs ml-1.5 font-sans">& AVATAR</span>
+            </h2>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Current Profile Card Preview */}
+        <div className="px-4 py-3 bg-slate-950/70 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="relative group shrink-0">
+              <PixelAvatar
+                avatar={selectedAvatar}
+                size="lg"
+                glow
+                className="ring-2 ring-cyan-500/50"
+              />
+            </div>
+
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={15}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Your Name"
+                  className="text-base font-bold text-slate-100 bg-transparent border-b border-slate-700 focus:border-cyan-400 focus:outline-none px-1 py-0.5 w-full max-w-[200px]"
+                />
+                <span className="text-[10px] text-slate-500 font-mono">
+                  {name.length}/15
+                </span>
+              </div>
+
+              <div className="mt-1 flex items-center gap-2 flex-wrap">
+                <select
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="text-xs bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-cyan-400 font-medium focus:outline-none"
+                >
+                  {TITLES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+
+                {currentUser ? (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-mono">
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>Verified: {currentUser.provider.toUpperCase()}</span>
+                    {currentUser.phoneNumber && <span>({currentUser.phoneNumber})</span>}
+                  </span>
+                ) : (
+                  onOpenAuth && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAuth();
+                      }}
+                      className="text-[10px] text-cyan-400 hover:underline flex items-center gap-1"
+                    >
+                      <LogIn className="w-3 h-3" />
+                      <span>Connect FB, X, LinkedIn, Play Store, Apple</span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Share Profile Card Button */}
+          {onOpenShare && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenShare();
+              }}
+              className="py-1.5 px-3 rounded-xl bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 border border-pink-500/30 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all self-start sm:self-auto"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share Gamer Card</span>
+            </button>
+          )}
+        </div>
+
+        {/* Tabs */}
+        <div className="flex border-b border-slate-800 bg-slate-950/40 px-4 pt-2">
+          <button
+            onClick={() => setActiveTab('presets')}
+            className={`flex items-center gap-1.5 px-4 py-2 text-xs font-semibold border-b-2 transition-all ${
+              activeTab === 'presets'
+                ? 'border-cyan-400 text-cyan-400 bg-slate-900/60'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Grid className="w-3.5 h-3.5" />
+            <span>Preset Avatars</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('ai')}
+            className={`flex items-center gap-1.5 px-4 py-2 text-xs font-semibold border-b-2 transition-all ${
+              activeTab === 'ai'
+                ? 'border-purple-400 text-purple-400 bg-slate-900/60'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+            <span>AI Generator</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('editor')}
+            className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold border-b-2 transition-all ${
+              activeTab === 'editor'
+                ? 'border-amber-400 text-amber-400 bg-slate-900/60'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Palette className="w-3.5 h-3.5 text-amber-400" />
+            <span>Pixel Canvas</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('badges')}
+            className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold border-b-2 transition-all ${
+              activeTab === 'badges'
+                ? 'border-yellow-400 text-yellow-400 bg-slate-900/60'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5 text-yellow-400" />
+            <span>Digital Badges</span>
+            {userProfile.badges && userProfile.badges.length > 0 && (
+              <span className="px-1.5 py-0.5 text-[9px] rounded-full bg-yellow-400 text-slate-950 font-black">
+                {userProfile.badges.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Tab Content Body */}
+        <div className="flex-1 overflow-y-auto p-4">
+          {/* TAB 1: PRESETS */}
+          {activeTab === 'presets' && (
+            <div className="space-y-4">
+              <p className="text-xs text-slate-400">
+                Choose an official 8-bit retro avatar to represent your high scores in the Hall of Fame:
+              </p>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {Object.entries(PRESET_AVATARS).map(([key, def]) => {
+                  const isSelected = selectedAvatar === def.id;
+                  return (
+                    <div
+                      key={key}
+                      onClick={() => {
+                        setSelectedAvatar(def.id);
+                        soundEngine.playButtonClick();
+                      }}
+                      className={`relative p-3 rounded-xl border flex flex-col items-center cursor-pointer transition-all ${
+                        isSelected
+                          ? 'border-cyan-400 bg-cyan-500/10 shadow-lg shadow-cyan-500/15'
+                          : 'border-slate-800 bg-slate-950/60 hover:border-slate-700 hover:bg-slate-900/80'
+                      }`}
+                    >
+                      {isSelected && (
+                        <div className="absolute top-2 right-2 p-0.5 rounded-full bg-cyan-400 text-slate-950">
+                          <Check className="w-3 h-3" />
+                        </div>
+                      )}
+
+                      <PixelAvatar directGrid={def.grid} size="lg" glow={isSelected} />
+
+                      <span className="mt-2 text-xs font-semibold text-slate-200 text-center truncate w-full">
+                        {def.name}
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-mono">
+                        {def.category}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleLoadPresetToEditor(key);
+                        }}
+                        className="mt-2 text-[10px] text-cyan-400 hover:underline"
+                      >
+                        Customize in Canvas →
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: AI AVATAR GENERATOR */}
+          {activeTab === 'ai' && (
+            <div className="space-y-4">
+              <div className="p-3 bg-purple-950/30 border border-purple-500/30 rounded-xl text-xs text-purple-200">
+                <strong className="text-purple-300 flex items-center gap-1.5 mb-1 font-semibold">
+                  <Wand2 className="w-4 h-4 text-purple-400" />
+                  Gemini AI Pixel Art Studio
+                </strong>
+                Describe any character, hero, creature, or arcade symbol. Gemini will generate a custom 10x10 retro pixel matrix in real-time.
+              </div>
+
+              {/* Input Form */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Character Prompt:
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={aiPrompt}
+                    onChange={(e) => setAiPrompt(e.target.value)}
+                    placeholder="e.g. Cyberpunk samurai with neon mask..."
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleGenerateAiAvatar();
+                    }}
+                    className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-purple-400"
+                  />
+                  <button
+                    onClick={() => handleGenerateAiAvatar()}
+                    disabled={isAiLoading || !aiPrompt.trim()}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white flex items-center gap-1.5 shadow-md shadow-purple-600/30 transition-all active:scale-95"
+                  >
+                    {isAiLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Crafting...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        <span>Generate</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Prompt Suggestions */}
+              <div>
+                <span className="text-[11px] font-mono text-slate-400 block mb-1.5">
+                  Try one of these prompt ideas:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {SUGGESTED_PROMPTS.map((p) => (
+                    <button
+                      key={p}
+                      onClick={() => {
+                        setAiPrompt(p);
+                        handleGenerateAiAvatar(p);
+                      }}
+                      className="px-2.5 py-1 text-[11px] rounded-lg bg-slate-950 border border-slate-800 text-slate-300 hover:border-purple-500/50 hover:text-purple-300 transition-colors"
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Error Message */}
+              {aiError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{aiError}</span>
+                </div>
+              )}
+
+              {/* AI Generated Result Preview */}
+              {aiGeneratedGrid && (
+                <div className="p-4 rounded-xl bg-slate-950/80 border border-purple-500/40 flex flex-col sm:flex-row items-center justify-between gap-4 mt-4 animate-fade-in">
+                  <div className="flex items-center gap-4">
+                    <PixelAvatar directGrid={aiGeneratedGrid} size="xl" glow />
+                    <div>
+                      <span className="text-xs font-mono text-purple-400 font-bold block">
+                        AI Generated Pixel Art
+                      </span>
+                      <h4 className="text-sm font-bold text-slate-100">
+                        {aiCharacterName || 'Custom AI Character'}
+                      </h4>
+                      <p className="text-[11px] text-slate-400">10x10 retro color matrix</p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+                    <button
+                      onClick={() => {
+                        const encoded = encodeAvatarGrid(aiGeneratedGrid);
+                        setSelectedAvatar(encoded);
+                        soundEngine.playButtonClick();
+                      }}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center gap-1.5 transition-all shadow-md shadow-cyan-500/20"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Use Avatar</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setEditorGrid(aiGeneratedGrid.map((r) => [...r]));
+                        setActiveTab('editor');
+                        soundEngine.playButtonClick();
+                      }}
+                      className="px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center gap-1.5"
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      <span>Tweak in Canvas</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: PIXEL ART CANVAS EDITOR */}
+          {activeTab === 'editor' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+                {/* 10x10 Interactive Grid */}
+                <div
+                  ref={canvasContainerRef}
+                  className="p-2.5 bg-slate-950 rounded-2xl border border-slate-800 shadow-inner select-none touch-none inline-block"
+                >
+                  <div
+                    className="grid grid-cols-10 gap-0.5"
+                    style={{ width: '220px', height: '220px' }}
+                  >
+                    {editorGrid.map((row, r) =>
+                      row.map((cellColor, c) => (
+                        <div
+                          key={`${r}-${c}`}
+                          onPointerDown={() => handleCellPointerDown(r, c)}
+                          onPointerEnter={() => handleCellPointerEnter(r, c)}
+                          className={`w-full h-full rounded-[2px] transition-colors cursor-crosshair border border-slate-800/40 relative ${
+                            !cellColor
+                              ? 'bg-slate-900/50 hover:bg-slate-800'
+                              : 'hover:brightness-110'
+                          }`}
+                          style={{
+                            backgroundColor: cellColor || undefined,
+                          }}
+                        />
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Canvas Controls & Tools */}
+                <div className="flex-1 w-full space-y-3">
+                  {/* Tool Selection */}
+                  <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                    <button
+                      onClick={() => setActiveTool('pencil')}
+                      className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${
+                        activeTool === 'pencil'
+                          ? 'bg-cyan-500 text-slate-950 font-bold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <PenTool className="w-3.5 h-3.5" />
+                      <span>Pencil</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveTool('eraser')}
+                      className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${
+                        activeTool === 'eraser'
+                          ? 'bg-cyan-500 text-slate-950 font-bold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Eraser className="w-3.5 h-3.5" />
+                      <span>Eraser</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveTool('bucket')}
+                      className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${
+                        activeTool === 'bucket'
+                          ? 'bg-cyan-500 text-slate-950 font-bold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <PaintBucket className="w-3.5 h-3.5" />
+                      <span>Fill</span>
+                    </button>
+                  </div>
+
+                  {/* Retro Palette */}
+                  <div>
+                    <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block mb-1.5">
+                      Retro Palette
+                    </span>
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {RETRO_PALETTE.map((p) => {
+                        const isChosen =
+                          activeTool !== 'eraser' && selectedColor === p.hex && p.hex !== '';
+                        const isTrans = p.hex === '';
+                        return (
+                          <button
+                            key={p.name}
+                            type="button"
+                            title={p.name}
+                            onClick={() => {
+                              if (isTrans) {
+                                setActiveTool('eraser');
+                              } else {
+                                setSelectedColor(p.hex);
+                                if (activeTool === 'eraser') setActiveTool('pencil');
+                              }
+                            }}
+                            className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${
+                              isChosen
+                                ? 'scale-110 ring-2 ring-cyan-400 border-white'
+                                : 'border-slate-700 hover:scale-105'
+                            }`}
+                            style={{
+                              backgroundColor: p.hex || '#0f172a',
+                            }}
+                          >
+                            {isTrans && (
+                              <Eraser className="w-3 h-3 text-slate-400" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Actions: Clear & Set as Avatar */}
+                  <div className="flex gap-2 pt-2">
+                    <button
+                      onClick={() => {
+                        setEditorGrid(createEmptyAvatarGrid());
+                        soundEngine.playButtonClick();
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Clear Grid</span>
+                    </button>
+                    <button
+                      onClick={handleApplyEditorAvatar}
+                      className="flex-1 py-1.5 px-3 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center justify-center gap-1.5 shadow-md shadow-amber-500/20"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Set as Avatar</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: DIGITAL BADGES */}
+          {activeTab === 'badges' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between p-3 rounded-xl bg-yellow-500/10 border border-yellow-500/20">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-yellow-500/20 text-yellow-400 flex items-center justify-center text-xl font-bold border border-yellow-500/30">
+                    🏆
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-bold text-yellow-400 uppercase tracking-wider">
+                      Arcade Trophy Showcase
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      Earn unique digital badges by completing 24-hour Daily Challenges!
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-xs font-black text-amber-300 font-mono">
+                    {userProfile.xp || 0} XP
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    {userProfile.badges?.length || 0} Badges Earned
+                  </div>
+                </div>
+              </div>
+
+              {/* Badges Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {CHALLENGE_POOL.map((challenge) => {
+                  const badge = challenge.badgeReward;
+                  const earned = userProfile.badges?.find((b) => b.id === badge.id);
+                  const isEarned = Boolean(earned);
+
+                  return (
+                    <div
+                      key={badge.id}
+                      className={`relative p-3 rounded-xl border transition-all flex items-start gap-3 ${
+                        isEarned
+                          ? 'border-yellow-500/40 bg-yellow-500/5 shadow-md shadow-yellow-500/10'
+                          : 'border-slate-800 bg-slate-950/40 opacity-70'
+                      }`}
+                    >
+                      <div
+                        className={`w-11 h-11 rounded-xl flex items-center justify-center text-2xl flex-shrink-0 border ${
+                          isEarned
+                            ? 'bg-gradient-to-br from-amber-500/20 to-yellow-500/10 border-yellow-500/50 shadow-inner'
+                            : 'bg-slate-900 border-slate-800 grayscale'
+                        }`}
+                        style={{
+                          boxShadow: isEarned ? `0 0 15px ${badge.color}40` : undefined,
+                        }}
+                      >
+                        {badge.icon}
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-1 mb-0.5">
+                          <h5
+                            className={`text-xs font-bold truncate ${
+                              isEarned ? 'text-slate-100' : 'text-slate-400'
+                            }`}
+                          >
+                            {badge.name}
+                          </h5>
+                          <span
+                            className={`text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded ${
+                              badge.rarity === 'legendary'
+                                ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                                : badge.rarity === 'epic'
+                                ? 'bg-purple-500/20 text-purple-400 border border-purple-500/30'
+                                : 'bg-sky-500/20 text-sky-400 border border-sky-500/30'
+                            }`}
+                          >
+                            {badge.rarity}
+                          </span>
+                        </div>
+
+                        <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed">
+                          {badge.description}
+                        </p>
+
+                        <div className="mt-1.5 flex items-center justify-between text-[10px]">
+                          {isEarned ? (
+                            <span className="text-emerald-400 font-semibold flex items-center gap-1 font-mono">
+                              <Check className="w-3 h-3" />
+                              <span>Unlocked</span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-500 flex items-center gap-1 font-mono">
+                              <Lock className="w-3 h-3" />
+                              <span>Daily Challenge Goal</span>
+                            </span>
+                          )}
+                          <span className="text-amber-400 font-mono font-bold">
+                            +{challenge.xpReward} XP
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {onOpenDailyChallenge && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenDailyChallenge();
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all active:scale-[0.98]"
+                  >
+                    <Award className="w-4 h-4" />
+                    <span>View Today's 24-Hour Daily Challenge</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="p-4 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <PixelAvatar avatar={selectedAvatar} size="sm" />
+            <span className="text-xs text-slate-300 font-medium">
+              Ready to display on leaderboard
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleSaveProfile}
+              className="px-5 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center gap-1.5 shadow-md shadow-cyan-500/30 transition-all active:scale-95"
+            >
+              <Check className="w-4 h-4" />
+              <span>Save Profile</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -51,11 +51,57 @@ A fast-paced, retro-modern block puzzle arcade game built for high performance o
 - **Midnight Synth**: Velvet violet and electric pastel aesthetics.
 - **Monochrome Minimal**: Architectural flat dark slate design.
 
-### 6. High Score Leaderboards
+### 6. User Profile & Pixel Art Avatar Studio
+- **Retro Preset Gallery**: 8 hand-crafted 10x10 arcade avatar icons (Shadow Ninja, Cyber Bot 8000, Neon Neko, Chrono Mage, Space Invader, Arcade King, Retro Reaper, Vortex Cyborg).
+- **Interactive 10x10 Pixel Canvas**: Full in-game drawing studio with pencil, eraser, flood fill bucket, custom color palette, and clear grid tools.
+- **Gemini AI Avatar Generator**: Real-time generation of custom 10x10 pixel art character matrices from plain text prompts via Google Gemini (`gemini-3.8-flash`).
+- **Leaderboard Integration**: Avatars render with crisp SVG resolution alongside player names in the Hall of Fame, in header profile badges, and on game-over score cards.
+
+### 7. High Score Leaderboards
 - Dedicated leaderboards for **Marathon**, **Sprint (40L)**, **Ultra (2M)**, and **All-Time**.
-- Pre-seeded Hall of Fame champions to challenge.
+- Pre-seeded Hall of Fame champions to challenge with signature retro avatars.
 - Confetti celebration when a new record is achieved.
 - LocalStorage persistence with JSON backup, export to clipboard, and import capability.
+
+### 8. Social Sign In & Registration
+- **Multi-Platform Authentication**:
+  - **Google Play Games / Store**: Android games identity, XP, and cloud save.
+  - **Apple App Store / ID**: iOS Game Center profile synchronization.
+  - **X (formerly Twitter)**: Connect with `@handle` to share and brag about high scores.
+  - **Facebook Gaming**: Challenge friends and sync tournament ranks.
+  - **LinkedIn Gaming**: Connect professional high scores and executive arcade rankings.
+  - **Email & Password**: Direct registration with **optional mobile phone number** for 2FA recovery & SMS alerts.
+- Verified platform badges and automatic avatar assignment.
+
+### 9. Interactive Score Sharing (Available on Every Page)
+- **HTML5 Canvas Tournament Trading Card**:
+  - Dynamically draws high-resolution (1200×675) arcade scorecard with player avatar, score, level, lines, time, T-spins, and trademark watermark.
+  - 4 customizable aesthetic themes: **Cyber Neon**, **Retro Gold**, **Synthwave**, and **Matrix Phosphor**.
+- **1-Click Social Media Posting**:
+  - **X**: Direct intent URL with custom caption and hashtags.
+  - **Facebook**: Direct feed post creator.
+  - **LinkedIn**: Professional scorecard feed post.
+  - **WhatsApp**: Direct chat card with formatted scores.
+  - **Native Mobile Web Share (`navigator.share`)**: Opens native iOS / Android share sheet with PNG file attached.
+  - **Download Card**: Instant `.png` image export for Instagram, TikTok, Reddit, or Discord.
+- **Universal Access**: Accessible from the universal top header, in-game pause screen, live stats HUD, leaderboard rows, game-over screen, and player profile.
+
+### 10. 24-Hour Rotating Daily Challenge & Digital Badges
+- **Rotating 24-Hour Goals**: New player objectives automatically rotate every 24 hours at midnight UTC (e.g. Reach Level 10 Ascension, Clear 150 Lines, 120,000 Pts High Roller, 4 Quad Clears, 3 T-Spins, 5x Combos).
+- **Live In-Game Metric Tracking**: Automatically tracks gameplay progress across sessions during active gameplay.
+- **Unique Digital Badges**: Unlocks authentic profile badges with rarity tiers (`common`, `rare`, `epic`, `legendary`), dedicated icons, XP bonuses, and date stamps.
+- **Trophy Showcase**: Badges appear in the player's profile under the "Digital Badges" tab and on gamer scorecards.
+
+### 11. Immersive Atmospheric Theme Effects
+- **Classic Arcade (Retro CRT Mode)**: Authentic coin-op arcade monitor effect with animated CRT scanlines, phosphor glow, and curved radial vignette corners.
+- **Midnight Synth**: Deep cosmic violet-indigo nebula background with glowing laser grid floor lines.
+- **Monochrome Minimal**: Stark high-contrast noir dot-matrix texture inspired by vintage computing terminals.
+- **Game Boy (1989)**: 4-shade olive green phosphor LCD matrix.
+- **Cyber Neon**: Obsidian matrix with cyan and magenta neon energy laser auras.
+
+### 12. Arcade Home Screen Portal & ROM Boot Watchdog
+- **Interactive Home Screen**: Pre-game arcade entrance featuring "INSERT COIN / PLAY NOW", game mode selection cards, daily challenge spotlight countdown, and player profile preview.
+- **ROM Boot & Emergency Unfreeze Watchdog**: Animated ROM BIOS boot screen that guarantees the game never gets stuck. An integrated watchdog monitor displays an "Emergency Recover & Unfreeze" failsafe to reset boards and restore smooth gameplay at any time.
 
 ---
 
@@ -136,6 +182,8 @@ npx cap open ios
 │   │   ├── NextQueue.tsx       # Upcoming 4-piece queue preview
 │   │   ├── GameStats.tsx       # HUD score, lines, level & timer
 │   │   ├── TouchControls.tsx   # Thumb-zone virtual arcade controller
+│   │   ├── PixelAvatar.tsx     # Crisp SVG 10x10 retro pixel avatar renderer
+│   │   ├── ProfileModal.tsx    # Player profile, presets, AI generator & pixel canvas
 │   │   ├── LeaderboardModal.tsx# High score leaderboards with JSON backup
 │   │   ├── GameOverModal.tsx   # Results modal with name input & confetti
 │   │   ├── SettingsModal.tsx   # Themes, DAS/ARR, audio & AI voice controls
@@ -146,6 +194,7 @@ npx cap open ios
 │   ├── types/
 │   │   └── tetris.ts           # Types, matrices, and settings definitions
 │   ├── utils/
+│   │   ├── avatars.ts          # Pixel art presets, grid encoder & profile storage
 │   │   ├── tetrisLogic.ts      # SRS kick tables, 7-bag, collisions & scoring
 │   │   ├── soundEngine.ts      # Procedural Web Audio synthesizer & chiptune
 │   │   ├── leaderboard.ts      # LocalStorage high-score manager

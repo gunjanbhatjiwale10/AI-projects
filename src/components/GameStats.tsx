@@ -5,12 +5,14 @@
 import React from 'react';
 import { GameMode, GameStats as GameStatsType } from '../types/tetris';
 import { ThemeConfig } from '../utils/themes';
+import { Share2 } from 'lucide-react';
 
 interface GameStatsProps {
   stats: GameStatsType;
   highScore: number;
   gameMode: GameMode;
   themeConfig: ThemeConfig;
+  onOpenShare?: () => void;
 }
 
 export const GameStats: React.FC<GameStatsProps> = ({
@@ -18,6 +20,7 @@ export const GameStats: React.FC<GameStatsProps> = ({
   highScore,
   gameMode,
   themeConfig,
+  onOpenShare,
 }) => {
   const isGameboy = themeConfig.id === 'gameboy';
 
@@ -118,6 +121,18 @@ export const GameStats: React.FC<GameStatsProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* Share Current Score Card Button */}
+      {onOpenShare && (
+        <button
+          type="button"
+          onClick={onOpenShare}
+          className="mt-1 w-full py-1.5 px-2 rounded-lg bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 border border-pink-500/30 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <Share2 className="w-3 h-3" />
+          <span>Share Run Card</span>
+        </button>
       )}
     </div>
   );

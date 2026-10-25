@@ -3,9 +3,11 @@
  */
 
 import React from 'react';
-import { GameMode, GameStatus, ThemeId } from '../types/tetris';
-import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw, Smartphone } from 'lucide-react';
+import { GameMode, GameStatus, ThemeId, UserProfile } from '../types/tetris';
+import { AuthUser } from '../types/auth';
+import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw, Smartphone, User, Share2, LogIn, LogOut, Home, Calendar } from 'lucide-react';
 import { soundEngine } from '../utils/soundEngine';
+import { PixelAvatar } from './PixelAvatar';
 
 interface HeaderProps {
   currentMode: GameMode;
@@ -21,6 +23,15 @@ interface HeaderProps {
   onOpenSettings: () => void;
   onOpenHelp: () => void;
   onOpenInstall: () => void;
+  userProfile: UserProfile;
+  onOpenProfile: () => void;
+  currentUser: AuthUser | null;
+  onOpenAuth: () => void;
+  onSignOut: () => void;
+  onOpenShare: () => void;
+  onGoHome?: () => void;
+  onOpenDailyChallenge?: () => void;
+  isDailyChallengeCompleted?: boolean;
   theme: ThemeId;
 }
 
@@ -38,6 +49,15 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSettings,
   onOpenHelp,
   onOpenInstall,
+  userProfile,
+  onOpenProfile,
+  currentUser,
+  onOpenAuth,
+  onSignOut,
+  onOpenShare,
+  onGoHome,
+  onOpenDailyChallenge,
+  isDailyChallengeCompleted,
   theme,
 }) => {
   const isPlaying = gameStatus === 'playing';
@@ -59,9 +79,17 @@ export const Header: React.FC<HeaderProps> = ({
         : 'bg-slate-900/90 border-slate-800 text-slate-100 backdrop-blur-md'
     }`}>
       <div className="max-w-7xl mx-auto px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-3">
-        {/* Brand Zone */}
+        {/* Brand Zone / Home Trigger */}
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onGoHome?.();
+            }}
+            title="Go to Home Screen & Mode Select"
+            className="flex items-center gap-2 hover:opacity-85 transition-opacity text-left focus:outline-none"
+          >
             <span className={`text-base sm:text-lg font-extrabold tracking-wider font-arcade flex items-center ${
               isGameboy ? 'text-[#1e2816]' : 'text-cyan-400'
             }`}>
@@ -74,7 +102,7 @@ export const Header: React.FC<HeaderProps> = ({
             }`}>
               ARCADE
             </span>
-          </div>
+          </button>
 
           {/* Quick In-Game Controls (Pause & Restart) */}
           {(isPlaying || isPaused) && (
@@ -184,6 +212,113 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Music className="w-4 h-4" />
           </button>
+
+          {/* Interactive Share Score Button (Accessible on Every View) */}
+          <button
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onOpenShare();
+            }}
+            title="Share Score & Brag Card to Social Media"
+            className={`px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+              isGameboy
+                ? 'bg-[#8b956d] hover:bg-[#7b855d] text-[#1e2816] border border-[#2b3820]'
+                : 'bg-gradient-to-r from-pink-500/20 to-purple-500/20 text-pink-300 border border-pink-500/40 hover:from-pink-500/30 hover:to-purple-500/30 hover:text-white shadow-sm shadow-pink-500/10'
+            }`}
+          >
+            <Share2 className="w-3.5 h-3.5 text-pink-400" />
+            <span className="hidden sm:inline">Share</span>
+          </button>
+
+          {/* User Profile & Auth Trigger */}
+          {currentUser ? (
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onOpenProfile();
+                }}
+                title={`${currentUser.displayName} (${currentUser.provider.toUpperCase()}) - Edit Profile`}
+                className={`px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                  isGameboy
+                    ? 'bg-[#8b956d] hover:bg-[#7b855d] text-[#1e2816] border border-[#2b3820]/40'
+                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-cyan-500/40'
+                }`}
+              >
+                <PixelAvatar avatar={currentUser.avatar || userProfile.avatar} size="xs" bordered={false} />
+                <span className="hidden sm:inline font-mono truncate max-w-[70px] md:max-w-[90px]">
+                  {currentUser.displayName}
+                </span>
+                <span className="text-[9px] px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 font-mono font-bold uppercase">
+                  {currentUser.provider === 'playstore' ? 'PLAY' : currentUser.provider === 'appstore' ? 'APPLE' : currentUser.provider}
+                </span>
+              </button>
+
+              <button
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onSignOut();
+                }}
+                title="Sign Out"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onOpenAuth();
+                }}
+                title="Sign In / Register with Facebook, LinkedIn, X, Play Store, Apple"
+                className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm ${
+                  isGameboy
+                    ? 'bg-[#2b3820] text-[#9ba87b]'
+                    : 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40'
+                }`}
+              >
+                <LogIn className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Sign In</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onOpenProfile();
+                }}
+                title="Player Profile & Avatar"
+                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 transition-colors"
+              >
+                <PixelAvatar avatar={userProfile.avatar} size="xs" bordered={false} />
+              </button>
+            </div>
+          )}
+
+          {/* Daily Challenge Trigger */}
+          {onOpenDailyChallenge && (
+            <button
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onOpenDailyChallenge();
+              }}
+              title="Today's 24-Hour Daily Challenge & Badges"
+              className={`px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                isDailyChallengeCompleted
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 animate-pulse'
+              }`}
+            >
+              <Calendar className="w-4 h-4 text-amber-400" />
+              <span className="hidden sm:inline">Daily Goal</span>
+              {isDailyChallengeCompleted ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              ) : (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+              )}
+            </button>
+          )}
 
           {/* Leaderboard Trigger */}
           <button

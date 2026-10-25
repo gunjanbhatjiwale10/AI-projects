@@ -15,7 +15,7 @@ import {
 } from '../types/tetris';
 import { BOARD_COLS, BOARD_TOTAL_ROWS, BUFFER_ROWS, TETROMINO_SHAPES } from '../utils/tetrisLogic';
 import { THEMES, ThemeConfig } from '../utils/themes';
-import { Play } from 'lucide-react';
+import { Play, Share2 } from 'lucide-react';
 
 interface TetrisBoardProps {
   board: BoardMatrix;
@@ -36,6 +36,7 @@ interface TetrisBoardProps {
   onRotateCW?: () => void;
   onHold?: () => void;
   gestureEnabled: boolean;
+  onOpenShare?: () => void;
 }
 
 export const TetrisBoard: React.FC<TetrisBoardProps> = ({
@@ -56,6 +57,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   onRotateCW,
   onHold,
   gestureEnabled,
+  onOpenShare,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
@@ -380,17 +382,30 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
             <span className="font-arcade text-base sm:text-lg text-amber-400 mb-4 tracking-wider">
               PAUSED
             </span>
-            <button
-              onClick={onResumeGame}
-              className={`px-5 py-2 rounded-xl font-semibold flex items-center gap-2 text-sm shadow-md transition-transform active:scale-95 ${
-                isGameboy
-                  ? 'bg-[#2b3820] text-[#9ba87b]'
-                  : 'bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-amber-500/20'
-              }`}
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Resume (P)</span>
-            </button>
+            <div className="flex flex-col gap-2 w-full max-w-[180px]">
+              <button
+                onClick={onResumeGame}
+                className={`w-full py-2 px-4 rounded-xl font-semibold flex items-center justify-center gap-2 text-sm shadow-md transition-transform active:scale-95 ${
+                  isGameboy
+                    ? 'bg-[#2b3820] text-[#9ba87b]'
+                    : 'bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-amber-500/20'
+                }`}
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Resume (P)</span>
+              </button>
+
+              {onOpenShare && (
+                <button
+                  type="button"
+                  onClick={onOpenShare}
+                  className="w-full py-2 px-3 rounded-xl font-medium flex items-center justify-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-pink-300 border border-pink-500/30 transition-transform active:scale-95"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-pink-400" />
+                  <span>Share Run</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

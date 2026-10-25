@@ -167,6 +167,50 @@ Include frequencies in Hz. Duration in 16th notes (2 = eighth, 4 = quarter). Kee
   }
 });
 
+// API Route: Generate AI 10x10 Pixel-Art Avatar
+app.post('/api/ai-avatar', async (req, res) => {
+  try {
+    const { prompt = 'retro arcade warrior' } = req.body;
+
+    if (!ai) {
+      return res.status(503).json({ error: 'Gemini API key is not configured.' });
+    }
+
+    const aiPrompt = `You are an expert 8-bit retro arcade pixel artist.
+Create a 10x10 pixel art avatar character based on the prompt: "${prompt}".
+Requirements:
+1. Return a JSON object with:
+{
+  "name": "Short character title",
+  "grid": [
+    // exactly 10 arrays, each containing 10 hex color strings (e.g. "#38bdf8", "#0f172a", "#f43f5e", or "" for transparent)
+  ]
+}
+2. The grid MUST have dimensions 10 rows by 10 columns.
+3. Use vibrant, high-contrast arcade colors. Use "" (empty string) for transparent outer background. Ensure character features (eyes, face/mask, silhouette) are recognizable in pixel art.`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: aiPrompt,
+      config: {
+        responseMimeType: 'application/json',
+      },
+    });
+
+    const text = response.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) {
+      return res.status(500).json({ error: 'Empty avatar response' });
+    }
+
+    const data = JSON.parse(text);
+    return res.json(data);
+  } catch (error: unknown) {
+    console.error('Error generating AI avatar:', error);
+    const msg = error instanceof Error ? error.message : 'Avatar generation failed';
+    return res.status(500).json({ error: msg });
+  }
+});
+
 // Setup Vite middleware in dev or static files in production
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {

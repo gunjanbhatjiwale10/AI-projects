@@ -12,8 +12,10 @@ import {
   exportScoresAsJSON,
   importScoresFromJSON,
 } from '../utils/leaderboard';
-import { Trophy, X, Download, Upload, RotateCcw, Medal, Search, Check } from 'lucide-react';
+import { Trophy, X, Download, Upload, RotateCcw, Medal, Search, Check, User, Share2 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
+import { PixelAvatar } from './PixelAvatar';
+import { soundEngine } from '../utils/soundEngine';
 
 interface LeaderboardModalProps {
   isOpen: boolean;
@@ -21,6 +23,8 @@ interface LeaderboardModalProps {
   currentMode: GameMode;
   themeConfig: ThemeConfig;
   highlightScoreId?: string;
+  onOpenProfile?: () => void;
+  onShareScore?: (entry: ScoreEntry) => void;
 }
 
 export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
@@ -29,6 +33,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   currentMode: initialMode,
   themeConfig,
   highlightScoreId,
+  onOpenProfile,
+  onShareScore,
 }) => {
   const [activeTab, setActiveTab] = useState<GameMode | 'all'>(initialMode);
   const [searchQuery, setSearchQuery] = useState('');
@@ -210,13 +216,14 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                         )}
                       </div>
 
-                      {/* Player Name */}
-                      <div className="col-span-4 flex items-center gap-1.5 truncate">
+                      {/* Player Name & Avatar */}
+                      <div className="col-span-4 flex items-center gap-2 truncate">
+                        <PixelAvatar avatar={entry.avatar} size="xs" />
                         <span className="font-semibold text-slate-200 truncate">
                           {entry.playerName}
                         </span>
                         {entry.isLocalPlayer && (
-                          <span className="text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-400 font-mono">
+                          <span className="text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-400 font-mono shrink-0">
                             YOU
                           </span>
                         )}
@@ -244,9 +251,23 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                         {entry.level}
                       </div>
 
-                      {/* Date */}
-                      <div className="col-span-2 text-right font-mono text-[11px] text-slate-400 truncate">
-                        {entry.date}
+                      {/* Date & Interactive Share Action */}
+                      <div className="col-span-2 flex items-center justify-end gap-1.5 font-mono text-[11px] text-slate-400">
+                        <span className="hidden sm:inline truncate">{entry.date}</span>
+                        {onShareScore && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              soundEngine.playButtonClick();
+                              onShareScore(entry);
+                            }}
+                            title={`Share ${entry.playerName}'s score of ${entry.score.toLocaleString()}`}
+                            className="p-1 rounded hover:bg-cyan-500/20 text-cyan-400 hover:text-cyan-300 transition-colors"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -317,6 +338,17 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               <Upload className="w-3.5 h-3.5" />
               <span>Import</span>
             </button>
+            {onOpenProfile && (
+              <button
+                onClick={() => {
+                  onOpenProfile();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center gap-1.5 transition-colors font-medium"
+              >
+                <User className="w-3.5 h-3.5" />
+                <span>My Profile & Avatar</span>
+              </button>
+            )}
           </div>
 
           <button

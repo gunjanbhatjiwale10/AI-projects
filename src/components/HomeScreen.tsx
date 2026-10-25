@@ -1,0 +1,355 @@
+/**
+ * Blocato® Arcade - Home Screen & Intro Portal
+ * High-energy retro arcade intro page featuring game modes, today's daily challenge,
+ * Hall of Fame preview, and one-click play.
+ */
+
+import React from 'react';
+import { GameMode, UserProfile } from '../types/tetris';
+import { DailyChallenge } from '../types/challenge';
+import { PixelAvatar } from './PixelAvatar';
+import { soundEngine } from '../utils/soundEngine';
+import {
+  Play,
+  Calendar,
+  Trophy,
+  Award,
+  Sparkles,
+  Zap,
+  Clock,
+  Compass,
+  ArrowRight,
+  Flame,
+  ShieldCheck,
+  Smartphone,
+} from 'lucide-react';
+import { ThemeConfig } from '../utils/themes';
+
+interface HomeScreenProps {
+  onPlayMode: (mode: GameMode) => void;
+  onOpenDailyChallenge: () => void;
+  onOpenLeaderboard: () => void;
+  onOpenProfile: () => void;
+  onOpenHowToPlay: () => void;
+  userProfile: UserProfile;
+  dailyChallenge: DailyChallenge;
+  themeConfig: ThemeConfig;
+  topScore: number;
+}
+
+export const HomeScreen: React.FC<HomeScreenProps> = ({
+  onPlayMode,
+  onOpenDailyChallenge,
+  onOpenLeaderboard,
+  onOpenProfile,
+  onOpenHowToPlay,
+  userProfile,
+  dailyChallenge,
+  themeConfig,
+  topScore,
+}) => {
+  const isGameboy = themeConfig.id === 'gameboy';
+
+  const modes: {
+    id: GameMode;
+    title: string;
+    tagline: string;
+    desc: string;
+    badge: string;
+    accent: string;
+  }[] = [
+    {
+      id: 'marathon',
+      title: 'Marathon',
+      tagline: 'Classic 15 Levels',
+      desc: 'Climb 15 levels of increasing gravity, master wall kicks, and survive the ultimate test of endurance.',
+      badge: 'STANDARD GUIDELINE',
+      accent: '#38bdf8',
+    },
+    {
+      id: 'sprint',
+      title: 'Sprint 40L',
+      tagline: '40-Line Speedrun',
+      desc: 'Race against the millisecond clock to clear 40 lines as fast as humanly possible.',
+      badge: 'SPEEDRUN LEAGUE',
+      accent: '#f59e0b',
+    },
+    {
+      id: 'ultra',
+      title: 'Ultra 2M',
+      tagline: '2-Minute Score Attack',
+      desc: 'You have exactly 120 seconds to maximize T-spins, back-to-back quads, and high-multiplier combos.',
+      badge: 'BLITZ TIME-ATTACK',
+      accent: '#ec4899',
+    },
+    {
+      id: 'zen',
+      title: 'Zen Mode',
+      tagline: 'Endless Free Play',
+      desc: 'Relaxed practice mode with zero gravity rush, infinite floor resets, and stress-free block placing.',
+      badge: 'PRACTICE & FLOW',
+      accent: '#10b981',
+    },
+  ];
+
+  const progressPercent = Math.min(
+    100,
+    Math.round((dailyChallenge.currentValue / dailyChallenge.targetValue) * 100)
+  );
+
+  return (
+    <div className="w-full max-w-5xl mx-auto px-4 py-4 sm:py-6 flex flex-col gap-6 animate-fade-in">
+      {/* 1. Hero Arcade Marquee Banner */}
+      <div
+        className={`p-6 sm:p-8 rounded-3xl border text-center relative overflow-hidden shadow-2xl flex flex-col items-center justify-center ${
+          isGameboy
+            ? 'bg-[#8b956d] border-4 border-[#2b3820] text-[#1e2816]'
+            : 'bg-slate-900/90 border-slate-800 text-slate-100'
+        }`}
+      >
+        {/* Decorative Grid Lines */}
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(56,189,248,0.15),transparent_70%)] pointer-events-none" />
+
+        {/* Brand Tag */}
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono font-bold tracking-wider uppercase mb-3 bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>AUTHENTIC GUIDELINE ARCADE PUZZLE</span>
+        </div>
+
+        {/* Big Arcade Title */}
+        <h1 className="text-3xl sm:text-5xl md:text-6xl font-extrabold font-arcade tracking-wider mb-2 flex items-center justify-center">
+          BLOCATO<span className="text-amber-400 text-xl sm:text-3xl ml-1 font-sans">®</span>
+          <span className="text-xs sm:text-sm font-mono uppercase tracking-widest text-cyan-400 ml-2 self-start py-1 px-2 rounded bg-cyan-500/20 border border-cyan-500/40">
+            ARCADE
+          </span>
+        </h1>
+
+        <p className="max-w-xl text-xs sm:text-sm text-slate-300 font-sans leading-relaxed mb-6">
+          High-performance guideline puzzle engine with Super Rotation System (SRS), dual procedural audio, 24-hour daily challenges, and real-time social tournament sharing.
+        </p>
+
+        {/* Big Retro Coin-Op Start Button */}
+        <button
+          onClick={() => {
+            soundEngine.playLevelUp();
+            onPlayMode('marathon');
+          }}
+          className={`py-3.5 px-8 sm:px-10 rounded-2xl font-arcade text-sm sm:text-base font-bold flex items-center gap-3 transition-all duration-200 transform hover:scale-105 active:scale-95 shadow-xl ${
+            isGameboy
+              ? 'bg-[#2b3820] text-[#9ba87b] hover:bg-[#1e2816]'
+              : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 shadow-cyan-500/30 ring-2 ring-cyan-400/50'
+          }`}
+        >
+          <Play className="w-5 h-5 fill-current" />
+          <span>INSERT COIN · PLAY MARATHON</span>
+        </button>
+
+        <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mt-2.5 animate-pulse">
+          PRESS SPACEBAR OR CLICK TO START
+        </span>
+      </div>
+
+      {/* 2. Highlights Row: Daily Challenge & Player Profile */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* 24-Hour Daily Challenge Spotlight */}
+        <div
+          onClick={() => {
+            soundEngine.playButtonClick();
+            onOpenDailyChallenge();
+          }}
+          className={`p-4 sm:p-5 rounded-2xl border cursor-pointer transition-all hover:scale-[1.01] flex flex-col justify-between ${
+            dailyChallenge.completed
+              ? 'bg-emerald-950/20 border-emerald-500/40 hover:border-emerald-500/60 shadow-lg shadow-emerald-500/10'
+              : 'bg-slate-900/80 border-amber-500/30 hover:border-amber-500/60 shadow-lg shadow-amber-500/10'
+          }`}
+        >
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                <Calendar className="w-4 h-4" />
+                TODAY'S 24H CHALLENGE
+              </span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                {dailyChallenge.completed ? 'COMPLETED' : 'IN PROGRESS'}
+              </span>
+            </div>
+
+            <h3 className="text-sm sm:text-base font-bold text-slate-100">
+              {dailyChallenge.title}
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5 line-clamp-2">
+              {dailyChallenge.description}
+            </p>
+
+            {/* Progress Bar */}
+            <div className="mt-3 space-y-1">
+              <div className="flex justify-between text-[11px] font-mono text-slate-300">
+                <span>Progress:</span>
+                <span className="font-bold">
+                  {dailyChallenge.currentValue} / {dailyChallenge.targetValue} ({progressPercent}%)
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    dailyChallenge.completed
+                      ? 'bg-emerald-400'
+                      : 'bg-gradient-to-r from-amber-400 to-orange-400'
+                  }`}
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-lg">{dailyChallenge.badgeReward.icon}</span>
+              <span className="text-xs font-bold text-slate-200">
+                Reward: {dailyChallenge.badgeReward.name} Badge
+              </span>
+            </div>
+            <span className="text-xs text-cyan-400 font-semibold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
+              View Goal →
+            </span>
+          </div>
+        </div>
+
+        {/* Player Profile & Trophy Status */}
+        <div
+          onClick={() => {
+            soundEngine.playButtonClick();
+            onOpenProfile();
+          }}
+          className={`p-4 sm:p-5 rounded-2xl border cursor-pointer transition-all hover:scale-[1.01] flex flex-col justify-between ${
+            isGameboy
+              ? 'bg-[#8b956d] border-2 border-[#2b3820]'
+              : 'bg-slate-900/80 border-slate-800 hover:border-cyan-500/50 shadow-lg'
+          }`}
+        >
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                <Award className="w-4 h-4" />
+                PLAYER PROFILE & TROPHIES
+              </span>
+              <span className="text-[10px] font-mono text-slate-400">
+                TOP: {topScore.toLocaleString()} PTS
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3.5 mt-2">
+              <PixelAvatar avatar={userProfile.avatar} size="lg" glow />
+              <div>
+                <h3 className="text-base font-bold text-slate-100 flex items-center gap-1.5">
+                  <span>{userProfile.name}</span>
+                </h3>
+                <span className="text-xs text-cyan-400 font-mono font-medium block">
+                  {userProfile.title || 'Arcade Veteran'}
+                </span>
+                <span className="text-[11px] text-slate-400 mt-0.5 block font-mono">
+                  Badges Earned: {userProfile.badges?.length || 0} · XP: {userProfile.xp || 0}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between">
+            <span className="text-xs text-slate-400">
+              Customize avatar & view unlocked badges
+            </span>
+            <span className="text-xs text-cyan-400 font-semibold flex items-center gap-1">
+              Edit Profile →
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Game Mode Cards Grid */}
+      <div>
+        <div className="flex items-center justify-between mb-3 px-1">
+          <h2 className="text-sm font-bold font-mono uppercase tracking-wider text-slate-300 flex items-center gap-2">
+            <Compass className="w-4 h-4 text-cyan-400" />
+            SELECT ARCADE GAME MODE
+          </h2>
+          <span className="text-[11px] text-slate-400">
+            SRS Guideline Standard
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {modes.map((m) => (
+            <div
+              key={m.id}
+              onClick={() => {
+                soundEngine.playLevelUp();
+                onPlayMode(m.id);
+              }}
+              className={`p-4 rounded-2xl border cursor-pointer transition-all hover:scale-[1.02] flex flex-col justify-between group ${
+                isGameboy
+                  ? 'bg-[#8b956d] border-2 border-[#2b3820] hover:bg-[#7b855d]'
+                  : 'bg-slate-900/70 border-slate-800/90 hover:border-cyan-500/60 hover:bg-slate-800/80 shadow-md'
+              }`}
+            >
+              <div>
+                <span
+                  className="text-[9px] px-2 py-0.5 rounded font-mono font-bold uppercase tracking-wider block mb-2 w-max"
+                  style={{
+                    backgroundColor: `${m.accent}20`,
+                    color: m.accent,
+                    borderColor: `${m.accent}40`,
+                    borderWidth: '1px',
+                  }}
+                >
+                  {m.badge}
+                </span>
+
+                <h3 className="text-base font-bold text-slate-100 group-hover:text-cyan-300 transition-colors">
+                  {m.title}
+                </h3>
+                <span className="text-xs font-mono text-slate-400 block mb-2">
+                  {m.tagline}
+                </span>
+
+                <p className="text-xs text-slate-400 line-clamp-3 leading-relaxed">
+                  {m.desc}
+                </p>
+              </div>
+
+              <div className="mt-4 pt-2 border-t border-slate-800/60 flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-200 group-hover:text-cyan-400 flex items-center gap-1">
+                  Play Now
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-cyan-400 group-hover:translate-x-1 transition-all" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 4. Bottom Quick Nav Bar */}
+      <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+        <button
+          onClick={() => {
+            soundEngine.playButtonClick();
+            onOpenLeaderboard();
+          }}
+          className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 flex items-center gap-1.5 transition-colors"
+        >
+          <Trophy className="w-4 h-4 text-amber-400" />
+          <span>Hall of Fame Leaderboard</span>
+        </button>
+
+        <button
+          onClick={() => {
+            soundEngine.playButtonClick();
+            onOpenHowToPlay();
+          }}
+          className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 flex items-center gap-1.5 transition-colors"
+        >
+          <span>Game Rules & Guideline Controls</span>
+        </button>
+      </div>
+    </div>
+  );
+};

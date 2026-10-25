@@ -73,3 +73,66 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(71, 85, 105, 1);
 }
+
+/* ==========================================================================
+   THEME ATMOSPHERIC PAGE EFFECTS
+   ========================================================================== */
+
+/* 1. Classic Arcade Retro Mode: CRT Scanlines & Curved Coin-Op Vignette */
+.theme-arcade-effect {
+  position: relative;
+  background-color: #030712;
+}
+.theme-arcade-effect::before {
+  content: " ";
+  display: block;
+  position: fixed;
+  top: 0; left: 0; bottom: 0; right: 0;
+  background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.3) 50%),
+              linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.03));
+  z-index: 39;
+  background-size: 100% 3px, 6px 100%;
+  pointer-events: none;
+  opacity: 0.75;
+}
+.theme-arcade-effect::after {
+  content: " ";
+  display: block;
+  position: fixed;
+  top: 0; left: 0; bottom: 0; right: 0;
+  background: radial-gradient(circle at center, transparent 60%, rgba(0, 0, 0, 0.7) 100%);
+  z-index: 40;
+  pointer-events: none;
+}
+
+/* 2. Midnight Synthwave: Deep Cosmic Purple & Electric Nebula Glow */
+.theme-midnight-effect {
+  background: radial-gradient(ellipse at 50% -10%, #3b0764 0%, #17072b 50%, #05010a 100%) fixed !important;
+  position: relative;
+}
+.theme-midnight-effect::before {
+  content: "";
+  position: fixed;
+  bottom: 0; left: 0; right: 0; height: 240px;
+  background: linear-gradient(to top, rgba(217, 70, 239, 0.12), transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 3. Monochrome Minimal: Stark High-Contrast Noir Dot-Matrix */
+.theme-minimal-effect {
+  background-color: #050505 !important;
+  background-image: radial-gradient(#262626 1.2px, transparent 1.2px);
+  background-size: 24px 24px;
+}
+
+/* 4. Game Boy LCD */
+.theme-gameboy-effect {
+  background-color: #8b956d !important;
+  color: #1e2816 !important;
+}
+
+/* 5. Cyber Neon */
+.theme-neon-effect {
+  background: radial-gradient(ellipse at 50% 0%, #082f49 0%, #030712 65%, #020617 100%) fixed !important;
+}
