@@ -54,6 +54,8 @@ export interface GameSettings {
   musicVolume: number; // 0 to 1
   soundEnabled: boolean;
   musicEnabled: boolean;
+  musicMode: 'menu_only' | 'always' | 'off'; // 'menu_only' = BGM while game is running in menu, button sounds only while playing
+  aiVoiceEnabled: boolean;
   ghostPiece: boolean;
   gridLines: boolean;
   screenShake: boolean;

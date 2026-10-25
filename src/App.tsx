@@ -57,6 +57,8 @@ const DEFAULT_SETTINGS: GameSettings = {
   musicVolume: 0.35,
   soundEnabled: true,
   musicEnabled: true,
+  musicMode: 'menu_only',
+  aiVoiceEnabled: true,
   ghostPiece: true,
   gridLines: true,
   screenShake: true,
@@ -155,17 +157,41 @@ export default function App() {
   const gameStatusRef = useRef<GameStatus>(gameStatus);
   gameStatusRef.current = gameStatus;
 
-  // Initialize Audio
+  // Initialize & Synchronize Audio State
   useEffect(() => {
     soundEngine.setSoundVolume(settings.soundVolume);
     soundEngine.setMusicVolume(settings.musicVolume);
     soundEngine.setSoundEnabled(settings.soundEnabled);
-    soundEngine.setMusicEnabled(settings.musicEnabled);
+    soundEngine.setAIVoiceEnabled(settings.aiVoiceEnabled);
+    soundEngine.setMusicEnabled(settings.musicEnabled && settings.musicMode !== 'off');
+
+    // Dynamic music behavior as requested:
+    // When game is running (menu/idle/paused), play atmospheric ambient music.
+    // When game is playing, stop background music so audio focuses on button sounds!
+    if (gameStatus === 'playing') {
+      if (settings.musicEnabled && settings.musicMode === 'always') {
+        soundEngine.startMusic('classic_korobeiniki');
+      } else {
+        // 'menu_only' mode: stop music so while game is playing we use sound for buttons only!
+        soundEngine.stopMusic();
+      }
+    } else if (gameStatus === 'idle' || gameStatus === 'paused') {
+      if (settings.musicEnabled && settings.musicMode !== 'off') {
+        soundEngine.startMusic('menu_ambient');
+      } else {
+        soundEngine.stopMusic();
+      }
+    } else {
+      soundEngine.stopMusic();
+    }
   }, [
     settings.soundVolume,
     settings.musicVolume,
     settings.soundEnabled,
     settings.musicEnabled,
+    settings.musicMode,
+    settings.aiVoiceEnabled,
+    gameStatus,
   ]);
 
   // Save Settings
@@ -265,12 +291,18 @@ export default function App() {
     setGameStatus('playing');
     gameStatusRef.current = 'playing';
 
-    if (settings.musicEnabled) {
-      soundEngine.startMusic();
+    // AI voice announcement
+    soundEngine.playAIVoice('ready_go');
+
+    if (settings.musicEnabled && settings.musicMode === 'always') {
+      soundEngine.startMusic('classic_korobeiniki');
+    } else {
+      // In default 'menu_only' mode, background music is silenced while playing
+      soundEngine.stopMusic();
     }
 
     spawnPiece();
-  }, [ensureNextQueue, settings.musicEnabled, spawnPiece]);
+  }, [ensureNextQueue, settings.musicEnabled, settings.musicMode, spawnPiece]);
 
   // Lock Active Piece and Process Clears
   const lockActivePiece = useCallback(() => {
@@ -336,17 +368,22 @@ export default function App() {
         soundEngine.playClear(linesCount, linesCount === 4, isTSpin);
         if (linesCount === 4) {
           triggerScreenShake();
+          soundEngine.playAIVoice(prev.backToBack ? 'back_to_back' : 'tetris');
           triggerBanner(
             'TETRIS!',
             prev.backToBack ? 'BACK-TO-BACK +50%' : `+${points.toLocaleString()} PTS`,
             '#eab308'
           );
         } else if (isTSpin) {
+          soundEngine.playAIVoice('tspin');
           triggerBanner(
             `T-SPIN ${linesCount === 2 ? 'DOUBLE' : linesCount === 3 ? 'TRIPLE' : 'SINGLE'}!`,
             `+${points.toLocaleString()} PTS`,
             '#a855f7'
           );
+        } else if (newCombo > 2) {
+          soundEngine.playAIVoice('combo');
+          triggerBanner(`COMBO x${newCombo}!`, `+${points.toLocaleString()} PTS`, '#38bdf8');
         } else if (newCombo > 1) {
           triggerBanner(`COMBO x${newCombo}!`, `+${points.toLocaleString()} PTS`, '#38bdf8');
         }
@@ -354,6 +391,7 @@ export default function App() {
 
       if (newLevel > prev.level && gameMode !== 'zen') {
         soundEngine.playLevelUp();
+        soundEngine.playAIVoice('level_up');
         triggerBanner(`LEVEL ${newLevel}!`, 'GRAVITY INCREASED', '#10b981');
       }
 
@@ -390,8 +428,10 @@ export default function App() {
 
     if (isVictory) {
       soundEngine.playLevelUp();
+      soundEngine.playAIVoice('new_record');
     } else {
       soundEngine.playGameOver();
+      soundEngine.playAIVoice('game_over');
     }
 
     if (dropTimerRef.current) {

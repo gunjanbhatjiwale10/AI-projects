@@ -2,10 +2,11 @@
  * Tetris Arcade - Settings & Customization Modal
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { GameSettings, ThemeId } from '../types/tetris';
 import { THEMES } from '../utils/themes';
-import { X, Volume2, Music, Sliders, Smartphone, Palette, Eye } from 'lucide-react';
+import { X, Volume2, Music, Sliders, Smartphone, Palette, Eye, Mic, Sparkles } from 'lucide-react';
+import { soundEngine } from '../utils/soundEngine';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -20,10 +21,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onUpdateSettings,
 }) => {
+  const [testingVoice, setTestingVoice] = useState(false);
+
   if (!isOpen) return null;
 
   const currentTheme = THEMES[settings.theme];
   const isGameboy = settings.theme === 'gameboy';
+
+  const handleTestVoice = async () => {
+    setTestingVoice(true);
+    await soundEngine.playAIVoice('tetris');
+    setTimeout(() => setTestingVoice(false), 1500);
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
@@ -87,19 +96,121 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Audio Settings */}
+          {/* Audio & Music Mode Settings */}
           <div className="pt-4 border-t border-slate-800/80">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
               <Volume2 className="w-4 h-4 text-cyan-400" />
-              <span>Audio & Synth Music</span>
+              <span>Audio, Synth Music & AI Voice</span>
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-3.5">
+              {/* Music Behavior Selector (User Requested) */}
+              <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+                <span className="text-xs font-semibold block text-slate-200 mb-1">
+                  Music & Button Sounds Behavior:
+                </span>
+                <span className="text-[11px] text-slate-400 block mb-2.5">
+                  Configure how music behaves between menu running and active play.
+                </span>
+
+                <div className="space-y-1.5">
+                  <label className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900/60 border border-slate-800/80 cursor-pointer hover:border-slate-700">
+                    <input
+                      type="radio"
+                      name="musicMode"
+                      value="menu_only"
+                      checked={settings.musicMode === 'menu_only'}
+                      onChange={() => onUpdateSettings({ musicMode: 'menu_only' })}
+                      className="mt-0.5 accent-cyan-500"
+                    />
+                    <div>
+                      <span className="text-xs font-medium text-slate-200 block">
+                        Ambient Menu Music · Playing Uses Button Sounds Only (Recommended)
+                      </span>
+                      <span className="text-[10px] text-slate-400 block">
+                        Plays ambient retro synth music when game is running in menu; silences background music during play so buttons & drops take center stage!
+                      </span>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900/60 border border-slate-800/80 cursor-pointer hover:border-slate-700">
+                    <input
+                      type="radio"
+                      name="musicMode"
+                      value="always"
+                      checked={settings.musicMode === 'always'}
+                      onChange={() => onUpdateSettings({ musicMode: 'always' })}
+                      className="mt-0.5 accent-cyan-500"
+                    />
+                    <div>
+                      <span className="text-xs font-medium text-slate-200 block">
+                        Continuous 8-Bit Chiptune Everywhere
+                      </span>
+                      <span className="text-[10px] text-slate-400 block">
+                        Theme A (Korobeiniki) music loops continuously while playing.
+                      </span>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900/60 border border-slate-800/80 cursor-pointer hover:border-slate-700">
+                    <input
+                      type="radio"
+                      name="musicMode"
+                      value="off"
+                      checked={settings.musicMode === 'off'}
+                      onChange={() => onUpdateSettings({ musicMode: 'off' })}
+                      className="mt-0.5 accent-cyan-500"
+                    />
+                    <div>
+                      <span className="text-xs font-medium text-slate-200 block">
+                        Buttons Only Everywhere (No Music)
+                      </span>
+                      <span className="text-[10px] text-slate-400 block">
+                        Only plays button clicks, movements, drops, and clears.
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* AI Voice Announcer */}
+              <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Mic className="w-4 h-4 text-purple-400 shrink-0" />
+                  <div>
+                    <span className="text-xs font-semibold block text-slate-200">
+                      Gemini AI Voice Announcer
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Hype arcade commentary on Tetrises, T-Spins, combos & level ups
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleTestVoice}
+                    disabled={testingVoice}
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/30 hover:bg-purple-500/30 transition-all flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>{testingVoice ? 'Playing...' : 'Test Voice'}</span>
+                  </button>
+
+                  <input
+                    type="checkbox"
+                    checked={settings.aiVoiceEnabled}
+                    onChange={(e) => onUpdateSettings({ aiVoiceEnabled: e.target.checked })}
+                    className="w-4 h-4 accent-purple-500 rounded"
+                  />
+                </div>
+              </div>
+
               {/* Sound FX Volume */}
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2 text-xs">
                   <Volume2 className="w-4 h-4 text-slate-400" />
-                  <span>Sound FX</span>
+                  <span>Button & Movement SFX</span>
                 </div>
                 <div className="flex items-center gap-3">
                   <input
@@ -126,7 +237,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2 text-xs">
                   <Music className="w-4 h-4 text-slate-400" />
-                  <span>8-Bit Music (Theme A)</span>
+                  <span>Synth Music Volume</span>
                 </div>
                 <div className="flex items-center gap-3">
                   <input

@@ -5,6 +5,7 @@
 import React from 'react';
 import { GameMode, GameStatus, ThemeId } from '../types/tetris';
 import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw, Smartphone } from 'lucide-react';
+import { soundEngine } from '../utils/soundEngine';
 
 interface HeaderProps {
   currentMode: GameMode;
@@ -79,7 +80,10 @@ export const Header: React.FC<HeaderProps> = ({
           {(isPlaying || isPaused) && (
             <div className="flex items-center gap-1.5 ml-2">
               <button
-                onClick={onTogglePause}
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onTogglePause();
+                }}
                 title={isPaused ? 'Resume Game (P)' : 'Pause Game (P)'}
                 className={`p-1.5 rounded text-xs font-medium flex items-center gap-1 transition-all ${
                   isGameboy
@@ -94,7 +98,10 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
 
               <button
-                onClick={onRestart}
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onRestart();
+                }}
                 title="Restart Game (R)"
                 className={`p-1.5 rounded text-xs font-medium flex items-center gap-1 transition-all ${
                   isGameboy
@@ -118,7 +125,10 @@ export const Header: React.FC<HeaderProps> = ({
             return (
               <button
                 key={mode.id}
-                onClick={() => onSelectMode(mode.id)}
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onSelectMode(mode.id);
+                }}
                 className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded transition-all whitespace-nowrap ${
                   active
                     ? isGameboy
@@ -139,7 +149,10 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-2">
           {/* Sound FX Toggle */}
           <button
-            onClick={onToggleSound}
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onToggleSound();
+            }}
             title={soundEnabled ? 'Mute Sound FX' : 'Enable Sound FX'}
             aria-label={soundEnabled ? 'Mute Sound FX' : 'Enable Sound FX'}
             className={`p-2 rounded-lg transition-colors ${
@@ -155,9 +168,12 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Music Toggle */}
           <button
-            onClick={onToggleMusic}
-            title={musicEnabled ? 'Stop 8-Bit Music' : 'Play 8-Bit Music'}
-            aria-label={musicEnabled ? 'Stop 8-Bit Music' : 'Play 8-Bit Music'}
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onToggleMusic();
+            }}
+            title={musicEnabled ? 'Stop Music' : 'Play Music'}
+            aria-label={musicEnabled ? 'Stop Music' : 'Play Music'}
             className={`p-2 rounded-lg transition-colors ${
               isGameboy
                 ? 'hover:bg-[#8b956d] text-[#1e2816]'
@@ -171,7 +187,10 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Leaderboard Trigger */}
           <button
-            onClick={onOpenLeaderboard}
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onOpenLeaderboard();
+            }}
             title="High Score Leaderboard"
             className={`px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
               isGameboy
@@ -185,7 +204,10 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Install / Mobile App Trigger */}
           <button
-            onClick={onOpenInstall}
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onOpenInstall();
+            }}
             title="Install as Android / iOS App"
             aria-label="Install as Android / iOS App"
             className={`px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
@@ -200,7 +222,10 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Settings Trigger */}
           <button
-            onClick={onOpenSettings}
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onOpenSettings();
+            }}
             title="Game Settings"
             aria-label="Game Settings"
             className={`p-2 rounded-lg transition-colors ${
@@ -212,7 +237,10 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Help / Guide Trigger */}
           <button
-            onClick={onOpenHelp}
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onOpenHelp();
+            }}
             title="How to Play & Controls"
             aria-label="How to Play & Controls"
             className={`p-2 rounded-lg transition-colors ${

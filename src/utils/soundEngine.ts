@@ -1,7 +1,10 @@
 /**
- * Tetris Arcade - Procedural Web Audio Synthesizer & 8-Bit Chiptune Player
- * Zero external audio files required - works 100% offline and hermetically.
+ * Tetris Arcade - Procedural Audio Engine & Gemini AI Voice Announcer
+ * Features distinct menu/running ambient music, focused gameplay button sounds,
+ * and AI voice callouts generated via Gemini TTS.
  */
+
+export type MusicTrack = 'menu_ambient' | 'classic_korobeiniki';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -9,97 +12,75 @@ class SoundEngine {
   private musicVolume = 0.35;
   private soundEnabled = true;
   private musicEnabled = true;
+  private aiVoiceEnabled = true;
 
-  // Background music state
+  // Music state
+  private activeTrack: MusicTrack = 'menu_ambient';
   private musicPlaying = false;
   private musicTimer: number | null = null;
   private musicStep = 0;
   private musicGainNode: GainNode | null = null;
 
-  // Korobeiniki Melody (Note frequency in Hz, duration in 16th notes)
-  // E4, B3, C4, D4, C4, B3, A3, A3, C4, E4, D4, C4, B3, C4, D4, E4, C4, A3, A3
-  private melodyNotes: [number, number][] = [
-    [659.25, 4], // E5
-    [493.88, 2], // B4
-    [523.25, 2], // C5
-    [587.33, 4], // D5
-    [523.25, 2], // C5
-    [493.88, 2], // B4
-    [440.00, 4], // A4
-    [440.00, 2], // A4
-    [523.25, 2], // C5
-    [659.25, 4], // E5
-    [587.33, 2], // D5
-    [523.25, 2], // C5
-    [493.88, 6], // B4
-    [523.25, 2], // C5
-    [587.33, 4], // D5
-    [659.25, 4], // E5
-    [523.25, 4], // C5
-    [440.00, 4], // A4
-    [440.00, 4], // A4
-    [0, 2],      // rest
+  // In-memory cache for base64 AI voice clips (ready_go, tetris, tspin, etc.)
+  private voiceAudioCache = new Map<string, HTMLAudioElement>();
 
-    [587.33, 6], // D5
-    [698.46, 2], // F5
-    [880.00, 4], // A5
-    [783.99, 2], // G5
-    [698.46, 2], // F5
-    [659.25, 6], // E5
-    [523.25, 2], // C5
-    [659.25, 4], // E5
-    [587.33, 2], // D5
-    [523.25, 2], // C5
-    [493.88, 4], // B4
-    [493.88, 2], // B4
-    [523.25, 2], // C5
-    [587.33, 4], // D5
-    [659.25, 4], // E5
-    [523.25, 4], // C5
-    [440.00, 4], // A4
-    [440.00, 4], // A4
-    [0, 4],      // rest
+  // Track 1: Classic Korobeiniki Melody
+  private korobeinikiMelody: [number, number][] = [
+    [659.25, 4], [493.88, 2], [523.25, 2], [587.33, 4], [523.25, 2], [493.88, 2],
+    [440.00, 4], [440.00, 2], [523.25, 2], [659.25, 4], [587.33, 2], [523.25, 2],
+    [493.88, 6], [523.25, 2], [587.33, 4], [659.25, 4], [523.25, 4], [440.00, 4],
+    [440.00, 4], [0, 2],
+    [587.33, 6], [698.46, 2], [880.00, 4], [783.99, 2], [698.46, 2], [659.25, 6],
+    [523.25, 2], [659.25, 4], [587.33, 2], [523.25, 2], [493.88, 4], [493.88, 2],
+    [523.25, 2], [587.33, 4], [659.25, 4], [523.25, 4], [440.00, 4], [440.00, 4], [0, 4],
   ];
 
-  // Bass accompaniment (Root notes)
-  private bassNotes: [number, number][] = [
-    [164.81, 4], // E3
-    [246.94, 4], // B3
-    [164.81, 4], // E3
-    [246.94, 4], // B3
-    [220.00, 4], // A3
-    [164.81, 4], // E3
-    [220.00, 4], // A3
-    [164.81, 4], // E3
-    [246.94, 4], // B3
-    [164.81, 4], // E3
-    [246.94, 4], // B3
-    [164.81, 4], // E3
-    [220.00, 4], // A3
-    [164.81, 4], // E3
-    [220.00, 8], // A3
+  private korobeinikiBass: [number, number][] = [
+    [164.81, 4], [246.94, 4], [164.81, 4], [246.94, 4], [220.00, 4], [164.81, 4],
+    [220.00, 4], [164.81, 4], [246.94, 4], [164.81, 4], [246.94, 4], [164.81, 4],
+    [220.00, 4], [164.81, 4], [220.00, 8],
+    [146.83, 4], [220.00, 4], [146.83, 4], [220.00, 4], [164.81, 4], [246.94, 4],
+    [164.81, 4], [246.94, 4], [246.94, 4], [164.81, 4], [246.94, 4], [164.81, 4],
+    [220.00, 4], [164.81, 4], [220.00, 8],
+  ];
 
-    [146.83, 4], // D3
-    [220.00, 4], // A3
-    [146.83, 4], // D3
-    [220.00, 4], // A3
-    [164.81, 4], // E3
-    [246.94, 4], // B3
-    [164.81, 4], // E3
-    [246.94, 4], // B3
-    [246.94, 4], // B3
-    [164.81, 4], // E3
-    [246.94, 4], // B3
-    [164.81, 4], // E3
-    [220.00, 4], // A3
-    [164.81, 4], // E3
-    [220.00, 8], // A3
+  // Track 2: Menu / Running Ambient Synthwave Melody (Chill & Atmospheric)
+  // Am9 -> Fmaj7 -> Cmaj7 -> G6 progression (A4, C5, E5, G5, B4, C5, E5...)
+  private ambientMelody: [number, number][] = [
+    [440.00, 8], // A4
+    [523.25, 4], // C5
+    [659.25, 4], // E5
+    [587.33, 8], // D5
+    [493.88, 4], // B4
+    [523.25, 4], // C5
+    [349.23, 8], // F4
+    [440.00, 4], // A4
+    [523.25, 4], // C5
+    [392.00, 8], // G4
+    [493.88, 4], // B4
+    [587.33, 4], // D5
+    [523.25, 8], // C5
+    [659.25, 4], // E5
+    [783.99, 4], // G5
+    [493.88, 8], // B4
+    [392.00, 8], // G4
+  ];
+
+  private ambientBass: [number, number][] = [
+    [110.00, 16], // A2
+    [146.83, 16], // D3
+    [87.31, 16],  // F2
+    [98.00, 16],  // G2
+    [130.81, 16], // C3
+    [98.00, 16],  // G2
   ];
 
   private getContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
       }
@@ -112,6 +93,8 @@ class SoundEngine {
 
   public init() {
     this.getContext();
+    this.preloadAIVoice('ready_go');
+    this.preloadAIVoice('tetris');
   }
 
   public setSoundVolume(v: number) {
@@ -121,7 +104,7 @@ class SoundEngine {
   public setMusicVolume(v: number) {
     this.musicVolume = Math.max(0, Math.min(1, v));
     if (this.musicGainNode && this.ctx) {
-      this.musicGainNode.gain.setValueAtTime(this.musicVolume * 0.25, this.ctx.currentTime);
+      this.musicGainNode.gain.setValueAtTime(this.musicVolume * 0.22, this.ctx.currentTime);
     }
   }
 
@@ -133,12 +116,101 @@ class SoundEngine {
     this.musicEnabled = enabled;
     if (!enabled && this.musicPlaying) {
       this.stopMusic();
-    } else if (enabled && !this.musicPlaying) {
-      this.startMusic();
     }
   }
 
-  // --- Sound Effects ---
+  public setAIVoiceEnabled(enabled: boolean) {
+    this.aiVoiceEnabled = enabled;
+  }
+
+  // Preload AI voices in background
+  public async preloadAIVoice(cue: string) {
+    if (typeof window === 'undefined' || this.voiceAudioCache.has(cue)) return;
+    try {
+      const res = await fetch('/api/ai-voice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cue }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.audio) {
+          const audio = new Audio(`data:audio/wav;base64,${data.audio}`);
+          this.voiceAudioCache.set(cue, audio);
+        }
+      }
+    } catch {
+      // Ignore background preload failure
+    }
+  }
+
+  // Play AI Voice Announcement with fallback
+  public async playAIVoice(cue: string) {
+    if (!this.aiVoiceEnabled || !this.soundEnabled) return;
+
+    if (this.voiceAudioCache.has(cue)) {
+      try {
+        const audio = this.voiceAudioCache.get(cue)!;
+        audio.currentTime = 0;
+        audio.volume = Math.min(1, this.soundVolume * 1.2);
+        await audio.play();
+        return;
+      } catch {
+        // Fallback to synthetic SFX
+      }
+    }
+
+    // Try fetching from server
+    try {
+      const res = await fetch('/api/ai-voice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cue }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.audio) {
+          const audio = new Audio(`data:audio/wav;base64,${data.audio}`);
+          audio.volume = Math.min(1, this.soundVolume * 1.2);
+          this.voiceAudioCache.set(cue, audio);
+          await audio.play();
+          return;
+        }
+      }
+    } catch {
+      // Fallback
+    }
+
+    // Fallback synth sound if offline or no key
+    if (cue === 'ready_go') this.playLevelUp();
+    else if (cue === 'tetris') this.playClear(4, true, false);
+    else if (cue === 'tspin') this.playClear(2, false, true);
+    else if (cue === 'game_over') this.playGameOver();
+  }
+
+  // --- Focused Interactive Button SFX ---
+
+  public playButtonClick() {
+    if (!this.soundEnabled) return;
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(480, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(320, ctx.currentTime + 0.03);
+
+    gain.gain.setValueAtTime(this.soundVolume * 0.2, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.03);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start();
+    osc.stop(ctx.currentTime + 0.03);
+  }
 
   public playMove() {
     if (!this.soundEnabled) return;
@@ -149,17 +221,17 @@ class SoundEngine {
     const gain = ctx.createGain();
 
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(320, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(160, ctx.currentTime + 0.04);
+    osc.frequency.setValueAtTime(360, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(180, ctx.currentTime + 0.035);
 
-    gain.gain.setValueAtTime(this.soundVolume * 0.2, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.04);
+    gain.gain.setValueAtTime(this.soundVolume * 0.22, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.035);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
 
     osc.start();
-    osc.stop(ctx.currentTime + 0.04);
+    osc.stop(ctx.currentTime + 0.035);
   }
 
   public playRotate() {
@@ -171,17 +243,17 @@ class SoundEngine {
     const gain = ctx.createGain();
 
     osc.type = 'square';
-    osc.frequency.setValueAtTime(440, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.06);
+    osc.frequency.setValueAtTime(460, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(920, ctx.currentTime + 0.05);
 
-    gain.gain.setValueAtTime(this.soundVolume * 0.18, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.06);
+    gain.gain.setValueAtTime(this.soundVolume * 0.2, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
 
     osc.start();
-    osc.stop(ctx.currentTime + 0.06);
+    osc.stop(ctx.currentTime + 0.05);
   }
 
   public playSoftDrop() {
@@ -193,17 +265,17 @@ class SoundEngine {
     const gain = ctx.createGain();
 
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(140, ctx.currentTime);
-    osc.frequency.linearRampToValueAtTime(90, ctx.currentTime + 0.03);
+    osc.frequency.setValueAtTime(150, ctx.currentTime);
+    osc.frequency.linearRampToValueAtTime(95, ctx.currentTime + 0.025);
 
-    gain.gain.setValueAtTime(this.soundVolume * 0.15, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.03);
+    gain.gain.setValueAtTime(this.soundVolume * 0.16, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.025);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
 
     osc.start();
-    osc.stop(ctx.currentTime + 0.03);
+    osc.stop(ctx.currentTime + 0.025);
   }
 
   public playHardDrop() {
@@ -215,10 +287,10 @@ class SoundEngine {
     const gain = ctx.createGain();
 
     osc.type = 'square';
-    osc.frequency.setValueAtTime(180, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(45, ctx.currentTime + 0.12);
+    osc.frequency.setValueAtTime(200, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(40, ctx.currentTime + 0.12);
 
-    gain.gain.setValueAtTime(this.soundVolume * 0.4, ctx.currentTime);
+    gain.gain.setValueAtTime(this.soundVolume * 0.45, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
 
     osc.connect(gain);
@@ -238,10 +310,10 @@ class SoundEngine {
 
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(260, ctx.currentTime);
-    osc.frequency.linearRampToValueAtTime(520, ctx.currentTime + 0.05);
-    osc.frequency.linearRampToValueAtTime(390, ctx.currentTime + 0.1);
+    osc.frequency.linearRampToValueAtTime(540, ctx.currentTime + 0.05);
+    osc.frequency.linearRampToValueAtTime(400, ctx.currentTime + 0.1);
 
-    gain.gain.setValueAtTime(this.soundVolume * 0.25, ctx.currentTime);
+    gain.gain.setValueAtTime(this.soundVolume * 0.28, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.1);
 
     osc.connect(gain);
@@ -257,14 +329,14 @@ class SoundEngine {
     if (!ctx) return;
 
     const baseNotes = isTetris
-      ? [523.25, 659.25, 783.99, 1046.5] // C5, E5, G5, C6 (Triumphant Quad)
+      ? [523.25, 659.25, 783.99, 1046.5]
       : isTSpin
-      ? [440, 554.37, 659.25, 880]       // A chord (Electric T-spin)
+      ? [440, 554.37, 659.25, 880]
       : lines === 3
-      ? [523.25, 659.25, 783.99]         // Triple
+      ? [523.25, 659.25, 783.99]
       : lines === 2
-      ? [523.25, 659.25]                 // Double
-      : [523.25];                        // Single
+      ? [523.25, 659.25]
+      : [523.25];
 
     const stepDuration = isTetris ? 0.08 : 0.06;
 
@@ -341,19 +413,31 @@ class SoundEngine {
     });
   }
 
-  // --- Procedural 8-Bit Background Chiptune ---
+  // --- Background Music System with Track Switching ---
 
-  public startMusic() {
-    if (!this.musicEnabled || this.musicPlaying) return;
+  public setTrack(track: MusicTrack) {
+    const wasPlaying = this.musicPlaying;
+    this.stopMusic();
+    this.activeTrack = track;
+    if (wasPlaying && this.musicEnabled) {
+      this.startMusic();
+    }
+  }
+
+  public startMusic(track?: MusicTrack) {
+    if (!this.musicEnabled) return;
+    if (track) {
+      this.activeTrack = track;
+    }
     const ctx = this.getContext();
     if (!ctx) return;
 
+    this.stopMusic();
     this.musicPlaying = true;
     this.musicStep = 0;
 
-    // Master music gain node
     this.musicGainNode = ctx.createGain();
-    this.musicGainNode.gain.setValueAtTime(this.musicVolume * 0.25, ctx.currentTime);
+    this.musicGainNode.gain.setValueAtTime(this.musicVolume * 0.22, ctx.currentTime);
     this.musicGainNode.connect(ctx.destination);
 
     this.scheduleNextMusicBar();
@@ -376,21 +460,25 @@ class SoundEngine {
     const ctx = this.getContext();
     if (!ctx || !this.musicGainNode) return;
 
-    // Tempo: 140 BPM, 1 beat = 60/140 = 0.428s, 1 sixteenth note = ~0.107s
-    const sixteenth = 0.107;
+    const isAmbient = this.activeTrack === 'menu_ambient';
+    const melodyList = isAmbient ? this.ambientMelody : this.korobeinikiMelody;
+    const bassList = isAmbient ? this.ambientBass : this.korobeinikiBass;
 
-    const [melodyFreq, melodyLen] = this.melodyNotes[this.musicStep % this.melodyNotes.length];
+    // Ambient track is gentler and slower (BPM 105 vs 140)
+    const sixteenth = isAmbient ? 0.142 : 0.107;
+
+    const [melodyFreq, melodyLen] = melodyList[this.musicStep % melodyList.length];
     const durationSec = melodyLen * sixteenth;
 
     if (melodyFreq > 0) {
       const osc = ctx.createOscillator();
       const noteGain = ctx.createGain();
 
-      osc.type = 'square';
+      osc.type = isAmbient ? 'sine' : 'square';
       osc.frequency.setValueAtTime(melodyFreq, ctx.currentTime);
 
       noteGain.gain.setValueAtTime(0.001, ctx.currentTime);
-      noteGain.gain.linearRampToValueAtTime(0.8, ctx.currentTime + 0.015);
+      noteGain.gain.linearRampToValueAtTime(isAmbient ? 0.5 : 0.8, ctx.currentTime + 0.02);
       noteGain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationSec - 0.01);
 
       osc.connect(noteGain);
@@ -400,9 +488,9 @@ class SoundEngine {
       osc.stop(ctx.currentTime + durationSec);
     }
 
-    // Accompanying bass note
-    const bassIdx = Math.floor((this.musicStep * 2) % this.bassNotes.length);
-    const [bassFreq, bassLen] = this.bassNotes[bassIdx];
+    // Accompanying bass
+    const bassIdx = Math.floor((this.musicStep / 2) % bassList.length);
+    const [bassFreq, bassLen] = bassList[bassIdx];
     if (bassFreq > 0 && this.musicStep % 2 === 0) {
       const bassOsc = ctx.createOscillator();
       const bassGain = ctx.createGain();
@@ -410,9 +498,9 @@ class SoundEngine {
       bassOsc.type = 'triangle';
       bassOsc.frequency.setValueAtTime(bassFreq, ctx.currentTime);
 
-      const bassDur = bassLen * sixteenth * 0.5;
+      const bassDur = bassLen * sixteenth * 0.8;
       bassGain.gain.setValueAtTime(0.001, ctx.currentTime);
-      bassGain.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 0.02);
+      bassGain.gain.linearRampToValueAtTime(isAmbient ? 0.6 : 0.9, ctx.currentTime + 0.03);
       bassGain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + bassDur);
 
       bassOsc.connect(bassGain);
