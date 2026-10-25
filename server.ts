@@ -21,12 +21,12 @@ const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
 // Voice phrases mapping for retro arcade announcements
 const VOICE_SCRIPTS: Record<string, { text: string; voice: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr'; style: string }> = {
   ready_go: {
-    text: "Ready! Go!",
+    text: "Ready! Go! Welcome to Blocato!",
     voice: "Fenrir",
     style: "Energetic retro video game arcade tournament announcer shouting excitedly",
   },
   tetris: {
-    text: "TETRIS! Quad line clear!",
+    text: "BLOCATO! Quad line clear!",
     voice: "Zephyr",
     style: "Hyped arcade fighting game announcer shouting triumphantly",
   },
@@ -184,7 +184,7 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Tetris Arcade server listening on http://0.0.0.0:${port}`);
+    console.log(`Blocato® Arcade server listening on http://0.0.0.0:${port}`);
   });
 }
 

@@ -182,7 +182,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       Gemini AI Voice Announcer
                     </span>
                     <span className="text-[10px] text-slate-400">
-                      Hype arcade commentary on Tetrises, T-Spins, combos & level ups
+                      Hype arcade commentary on Blocatos, T-Spins, combos & level ups
                     </span>
                   </div>
                 </div>
@@ -194,7 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/30 hover:bg-purple-500/30 transition-all flex items-center gap-1"
                   >
                     <Sparkles className="w-3 h-3" />
-                    <span>{testingVoice ? 'Playing...' : 'Test Voice'}</span>
+                    <span>{testingVoice ? 'Playing...' : 'Test Voice (Blocato!)'}</span>
                   </button>
 
                   <input

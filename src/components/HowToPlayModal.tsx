@@ -32,9 +32,11 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({
       >
         {/* Header */}
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-800/80">
-          <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide text-cyan-400">
-            HOW TO PLAY
-          </h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide text-cyan-400">
+              BLOCATO<span className="text-amber-400 text-xs">®</span> GUIDE
+            </h2>
+          </div>
           <button
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
@@ -138,7 +140,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({
                 <strong className="text-slate-100 font-mono">500 × Level pts</strong>
               </div>
               <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800">
-                <span className="text-amber-400 block font-semibold">Tetris (4 lines):</span>
+                <span className="text-amber-400 block font-semibold">Blocato (4 lines):</span>
                 <strong className="text-amber-400 font-mono">800 × Level pts (1.5× B2B)</strong>
               </div>
             </div>
@@ -159,9 +161,19 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({
                 <strong className="text-slate-200">Lock Delay:</strong> Once a piece touches the ground, you have 0.5s to slide or rotate it before it locks.
               </li>
               <li>
-                <strong className="text-slate-200">Back-to-Back:</strong> Consecutive Tetrises or T-Spins earn a +50% score multiplier!
+                <strong className="text-slate-200">Back-to-Back:</strong> Consecutive Blocato quads or T-Spins earn a +50% score multiplier!
               </li>
             </ul>
+          </div>
+
+          {/* Legal Registered Trademark Notice */}
+          <div className="pt-3 border-t border-slate-800/80 text-[10px] text-slate-500 font-mono leading-normal">
+            <p className="font-semibold text-slate-400 mb-0.5">TRADEMARK & LEGAL NOTICE:</p>
+            <p>
+              BLOCATO® is a registered trademark of Gunjan Bhatjiwale. All rights reserved. 
+              The unique name, branding, sound design, and presentation are protected under trademark and copyright laws. 
+              Unauthorized copying, cloning, or distribution is strictly prohibited without prior written permission.
+            </p>
           </div>
         </div>
 

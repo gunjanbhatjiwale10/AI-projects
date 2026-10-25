@@ -62,8 +62,8 @@
     <rect x="180" y="240" width="60" height="60" rx="8" fill="url(#roseBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
   </g>
 
-  <!-- Arcade Title Accents at Bottom -->
-  <text x="256" y="445" font-family="'Outfit', sans-serif" font-weight="800" font-size="34" fill="#38bdf8" text-anchor="middle" letter-spacing="6">
-    ARCADE
+  <!-- Brand Title at Bottom -->
+  <text x="256" y="445" font-family="'Outfit', sans-serif" font-weight="800" font-size="32" fill="#38bdf8" text-anchor="middle" letter-spacing="4">
+    BLOCATO®
   </text>
 </svg>

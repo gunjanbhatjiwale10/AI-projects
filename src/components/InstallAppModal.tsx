@@ -48,8 +48,8 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
   const capacitorCommands = `# 1. Install Capacitor
 npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/ios
 
-# 2. Initialize project
-npx cap init "Tetris Arcade" "com.tetrisarcade.app" --web-dir dist
+# 2. Initialize project for Blocato®
+npx cap init "Blocato Arcade" "com.blocato.app" --web-dir dist
 
 # 3. Build web applet
 npm run build
@@ -127,7 +127,7 @@ npx cap open ios`;
                 <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
                   <span>
-                    Tetris Arcade is currently running as an installed standalone app!
+                    Blocato® is currently running as an installed standalone app!
                   </span>
                 </div>
               )}
@@ -140,14 +140,14 @@ npx cap open ios`;
                     <span>Instant 1-Tap Installation Available</span>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    Your browser supports direct installation. Install Tetris Arcade to your home screen for full-screen play and offline gameplay.
+                    Your browser supports direct installation. Install Blocato® to your home screen for full-screen play and offline gameplay.
                   </p>
                   <button
                     onClick={handleInstallClick}
                     className="w-full py-2.5 px-4 rounded-xl font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center gap-2 text-xs shadow-md shadow-cyan-500/20 active:scale-95 transition-all"
                   >
                     <Download className="w-4 h-4" />
-                    <span>Install Tetris Arcade App</span>
+                    <span>Install Blocato® App</span>
                   </button>
                 </div>
               )}
@@ -180,7 +180,7 @@ npx cap open ios`;
                   <div className="flex items-start gap-2">
                     <span className="font-mono text-cyan-400 font-bold">4.</span>
                     <span>
-                      Tap <strong>Add</strong> in the top-right corner. Tetris Arcade will launch full-screen from your home screen with zero browser bars!
+                      Tap <strong>Add</strong> in the top-right corner. Blocato® will launch full-screen from your home screen with zero browser bars!
                     </span>
                   </div>
                 </div>
@@ -254,6 +254,14 @@ npx cap open ios`;
                   <div>• <strong>Google Play Store:</strong> Package via Android Studio or Google Bubblewrap TWA as an .AAB bundle.</div>
                   <div>• <strong>Apple App Store:</strong> Archive in Xcode using your Apple Developer account into an .IPA binary.</div>
                   <div>• <strong>Touch & Audio:</strong> All touch controls, Web Audio sounds, and localStorage high scores translate 1:1 natively.</div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/90 border border-amber-500/30 text-[10px] text-slate-400 font-mono space-y-1">
+                  <div className="text-amber-400 font-bold flex items-center gap-1.5">
+                    <span>REGISTERED TRADEMARK DECLARATION</span>
+                  </div>
+                  <div>BLOCATO® is a proprietary registered trademark of Gunjan Bhatjiwale. All rights reserved worldwide.</div>
+                  <div>Any unauthorized publishing, trademark infringement, store submission, or cloning of the Blocato® name, game design, assets, or identity without express written authorization will be subject to immediate legal enforcement and DMCA takedown.</div>
                 </div>
               </div>
             </>

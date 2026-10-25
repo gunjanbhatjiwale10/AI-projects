@@ -131,7 +131,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <span className="font-bold font-mono text-sm">{formatDuration(stats.timeElapsed)}</span>
           </div>
           <div className="pt-2 border-t border-slate-800">
-            <span className="text-[10px] text-slate-400 uppercase font-mono block">Tetrises</span>
+            <span className="text-[10px] text-slate-400 uppercase font-mono block">Blocatos</span>
             <span className="font-bold font-mono text-amber-400">{stats.tetrises}</span>
           </div>
           <div className="pt-2 border-t border-slate-800">

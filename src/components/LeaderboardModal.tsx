@@ -106,8 +106,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-800/80">
           <div className="flex items-center gap-2.5">
             <Trophy className="w-5 h-5 text-amber-400" />
-            <h2 className="text-lg font-bold font-arcade tracking-wide">
-              LEADERBOARD
+            <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide flex items-center">
+              BLOCATO<span className="text-amber-400 text-xs ml-0.5">®</span> LEADERBOARD
             </h2>
           </div>
           <button

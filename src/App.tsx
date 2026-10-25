@@ -370,7 +370,7 @@ export default function App() {
           triggerScreenShake();
           soundEngine.playAIVoice(prev.backToBack ? 'back_to_back' : 'tetris');
           triggerBanner(
-            'TETRIS!',
+            'BLOCATO!',
             prev.backToBack ? 'BACK-TO-BACK +50%' : `+${points.toLocaleString()} PTS`,
             '#eab308'
           );
@@ -907,8 +907,8 @@ export default function App() {
         </div>
       </main>
 
-      {/* 3. Bottom Ergonomic Touch Controls (Visible on touch screens / mobile) */}
-      <footer className="w-full shrink-0 py-1 border-t border-slate-800/40 bg-slate-950/70 backdrop-blur-md">
+      {/* 3. Bottom Ergonomic Touch Controls & Registered Trademark Notice */}
+      <footer className="w-full shrink-0 py-1 border-t border-slate-800/40 bg-slate-950/70 backdrop-blur-md flex flex-col items-center">
         <TouchControls
           onMoveLeft={() => moveHorizontal(-1)}
           onMoveRight={() => moveHorizontal(1)}
@@ -923,6 +923,9 @@ export default function App() {
           dasMs={settings.das}
           arrMs={settings.arr}
         />
+        <div className="w-full text-center px-4 py-1 text-[10px] font-mono text-slate-500 border-t border-slate-800/30">
+          BLOCATO<span className="text-amber-500/80">®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved. Unauthorized cloning or distribution requires prior written permission.
+        </div>
       </footer>
 
       {/* Modals & Dialogs */}

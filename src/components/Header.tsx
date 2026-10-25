@@ -62,10 +62,10 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Brand Zone */}
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
-            <span className={`text-base sm:text-lg font-extrabold tracking-wider font-arcade ${
+            <span className={`text-base sm:text-lg font-extrabold tracking-wider font-arcade flex items-center ${
               isGameboy ? 'text-[#1e2816]' : 'text-cyan-400'
             }`}>
-              TETRIS
+              BLOCATO<span className="text-[11px] font-sans font-bold text-amber-400 ml-0.5">®</span>
             </span>
             <span className={`text-xs px-1.5 py-0.5 rounded font-mono font-bold tracking-tight uppercase ${
               isGameboy 
