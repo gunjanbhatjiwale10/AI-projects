@@ -1,0 +1,399 @@
+/**
+ * Tetris Arcade - Matrix Rendering Component
+ * Visible 10x20 grid with ghost piece projection, line clear flash animations,
+ * screen shake, and floating combo notifications.
+ */
+
+import React, { useRef, useEffect } from 'react';
+import {
+  ActivePiece,
+  BoardMatrix,
+  GameMode,
+  GameStatus,
+  Point,
+  TetrominoType,
+} from '../types/tetris';
+import { BOARD_COLS, BOARD_TOTAL_ROWS, BUFFER_ROWS, TETROMINO_SHAPES } from '../utils/tetrisLogic';
+import { THEMES, ThemeConfig } from '../utils/themes';
+import { Play } from 'lucide-react';
+
+interface TetrisBoardProps {
+  board: BoardMatrix;
+  activePiece: ActivePiece | null;
+  ghostPos: Point | null;
+  clearingRows: number[];
+  screenShake: boolean;
+  gameStatus: GameStatus;
+  gameMode: GameMode;
+  themeConfig: ThemeConfig;
+  floatingText: { id: string; text: string; subtext?: string; color: string } | null;
+  onStartGame: () => void;
+  onResumeGame: () => void;
+  // Touch gestures handlers
+  onSwipeMove?: (dx: number) => void;
+  onHardDrop?: () => void;
+  onSoftDrop?: () => void;
+  onRotateCW?: () => void;
+  onHold?: () => void;
+  gestureEnabled: boolean;
+}
+
+export const TetrisBoard: React.FC<TetrisBoardProps> = ({
+  board,
+  activePiece,
+  ghostPos,
+  clearingRows,
+  screenShake,
+  gameStatus,
+  gameMode,
+  themeConfig,
+  floatingText,
+  onStartGame,
+  onResumeGame,
+  onSwipeMove,
+  onHardDrop,
+  onSoftDrop,
+  onRotateCW,
+  onHold,
+  gestureEnabled,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const touchLastMoveRef = useRef<number>(0);
+
+  // Compute composite visible grid (20 rows x 10 cols)
+  // Rows 4 to 23 of total 24 rows
+  const visibleRowsCount = 20;
+  const startRow = BUFFER_ROWS; // 4
+
+  // Prepare 20x10 cell display data
+  const renderCells: {
+    type: TetrominoType | null;
+    isGhost: boolean;
+    isActive: boolean;
+    isClearing: boolean;
+  }[][] = Array.from({ length: visibleRowsCount }, () =>
+    Array.from({ length: BOARD_COLS }, () => ({
+      type: null,
+      isGhost: false,
+      isActive: false,
+      isClearing: false,
+    }))
+  );
+
+  // 1. Populate locked cells from board
+  for (let r = 0; r < visibleRowsCount; r++) {
+    const boardY = startRow + r;
+    const isRowClearing = clearingRows.includes(boardY);
+
+    for (let c = 0; c < BOARD_COLS; c++) {
+      const cellVal = board[boardY][c];
+      if (cellVal !== null) {
+        renderCells[r][c] = {
+          type: cellVal,
+          isGhost: false,
+          isActive: false,
+          isClearing: isRowClearing,
+        };
+      }
+    }
+  }
+
+  // 2. Overlay ghost piece
+  if (ghostPos && activePiece && gameStatus === 'playing') {
+    const shape = TETROMINO_SHAPES[activePiece.type][activePiece.rotation];
+    const size = shape.length;
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (shape[r][c]) {
+          const targetY = ghostPos.y + r - startRow;
+          const targetX = ghostPos.x + c;
+          if (targetY >= 0 && targetY < visibleRowsCount && targetX >= 0 && targetX < BOARD_COLS) {
+            // Only draw ghost on empty cells
+            if (!renderCells[targetY][targetX].type) {
+              renderCells[targetY][targetX] = {
+                type: activePiece.type,
+                isGhost: true,
+                isActive: false,
+                isClearing: false,
+              };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Overlay active piece
+  if (activePiece && (gameStatus === 'playing' || gameStatus === 'paused')) {
+    const shape = TETROMINO_SHAPES[activePiece.type][activePiece.rotation];
+    const size = shape.length;
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (shape[r][c]) {
+          const targetY = activePiece.position.y + r - startRow;
+          const targetX = activePiece.position.x + c;
+          if (targetY >= 0 && targetY < visibleRowsCount && targetX >= 0 && targetX < BOARD_COLS) {
+            renderCells[targetY][targetX] = {
+              type: activePiece.type,
+              isGhost: false,
+              isActive: true,
+              isClearing: false,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // Handle touch gesture listeners on the board container
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !gestureEnabled) return;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        touchStartRef.current = {
+          x: e.touches[0].clientX,
+          y: e.touches[0].clientY,
+          time: Date.now(),
+        };
+        touchLastMoveRef.current = e.touches[0].clientX;
+      } else if (e.touches.length === 2) {
+        // Two finger tap -> Hold piece
+        onHold?.();
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!touchStartRef.current || e.touches.length !== 1) return;
+      e.preventDefault(); // Prevent pull-to-refresh / scrolling
+
+      const currentX = e.touches[0].clientX;
+      const currentY = e.touches[0].clientY;
+      const diffX = currentX - touchLastMoveRef.current;
+      const cellThreshold = 26; // px per column move
+
+      if (Math.abs(diffX) >= cellThreshold) {
+        const steps = Math.trunc(diffX / cellThreshold);
+        onSwipeMove?.(steps);
+        touchLastMoveRef.current = currentX;
+      }
+
+      // Check for continuous soft drop drag downwards
+      const totalDiffY = currentY - touchStartRef.current.y;
+      if (totalDiffY > 36) {
+        onSoftDrop?.();
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (!touchStartRef.current) return;
+      const endX = e.changedTouches[0].clientX;
+      const endY = e.changedTouches[0].clientY;
+      const dt = Date.now() - touchStartRef.current.time;
+      const dx = endX - touchStartRef.current.x;
+      const dy = endY - touchStartRef.current.y;
+      const absDx = Math.abs(dx);
+      const absDy = Math.abs(dy);
+
+      // Fast flick downwards -> Hard drop
+      if (dy > 60 && dt < 250 && absDy > absDx * 1.5) {
+        onHardDrop?.();
+      } else if (dy < -50 && dt < 300 && absDy > absDx * 1.5) {
+        // Swipe up -> Hold
+        onHold?.();
+      } else if (absDx < 14 && absDy < 14 && dt < 220) {
+        // Tap -> Rotate Clockwise
+        onRotateCW?.();
+      }
+
+      touchStartRef.current = null;
+    };
+
+    el.addEventListener('touchstart', handleTouchStart, { passive: false });
+    el.addEventListener('touchmove', handleTouchMove, { passive: false });
+    el.addEventListener('touchend', handleTouchEnd, { passive: false });
+
+    return () => {
+      el.removeEventListener('touchstart', handleTouchStart);
+      el.removeEventListener('touchmove', handleTouchMove);
+      el.removeEventListener('touchend', handleTouchEnd);
+    };
+  }, [gestureEnabled, onSwipeMove, onHardDrop, onSoftDrop, onRotateCW, onHold]);
+
+  const isGameboy = themeConfig.id === 'gameboy';
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative select-none flex flex-col items-center justify-center p-2 rounded-xl transition-all ${
+        screenShake ? 'animate-screen-shake' : ''
+      } ${
+        isGameboy
+          ? 'bg-[#8b956d] border-4 border-[#2b3820] shadow-inner'
+          : 'bg-slate-900/90 border border-slate-800 shadow-2xl shadow-cyan-950/20'
+      }`}
+      style={{ touchAction: 'none' }}
+    >
+      {/* 10 x 20 Matrix Grid */}
+      <div
+        className="grid grid-cols-10 gap-[1px] relative rounded overflow-hidden"
+        style={{
+          backgroundColor: themeConfig.boardBg,
+          width: 'min(76vw, 300px)',
+          height: 'min(152vw, 600px)',
+          border: `2px solid ${isGameboy ? '#2b3820' : 'rgba(56, 189, 248, 0.25)'}`,
+        }}
+      >
+        {renderCells.map((row, rIdx) =>
+          row.map((cell, cIdx) => {
+            const pieceColor = cell.type ? themeConfig.colors[cell.type] : null;
+
+            if (cell.isClearing) {
+              return (
+                <div
+                  key={`${rIdx}-${cIdx}`}
+                  className="w-full h-full animate-flash-line rounded-xs"
+                  style={{ backgroundColor: '#ffffff' }}
+                />
+              );
+            }
+
+            if (cell.isActive && pieceColor) {
+              return (
+                <div
+                  key={`${rIdx}-${cIdx}`}
+                  className="w-full h-full relative rounded-xs transition-transform"
+                  style={{
+                    backgroundColor: pieceColor.primary,
+                    boxShadow: pieceColor.glow ? `0 0 8px ${pieceColor.glow}` : undefined,
+                  }}
+                >
+                  {/* Subtle inner bevel highlight */}
+                  <div className="absolute inset-0 border-t border-l border-white/40 pointer-events-none rounded-xs" />
+                  <div className="absolute inset-0 border-b border-r border-black/40 pointer-events-none rounded-xs" />
+                </div>
+              );
+            }
+
+            if (cell.isGhost && pieceColor) {
+              return (
+                <div
+                  key={`${rIdx}-${cIdx}`}
+                  className="w-full h-full relative rounded-xs"
+                  style={{
+                    border: `1.5px dashed ${pieceColor.primary}`,
+                    backgroundColor: isGameboy ? 'rgba(43, 56, 32, 0.2)' : 'rgba(255, 255, 255, 0.05)',
+                  }}
+                />
+              );
+            }
+
+            if (cell.type && pieceColor) {
+              // Locked static piece
+              return (
+                <div
+                  key={`${rIdx}-${cIdx}`}
+                  className="w-full h-full relative rounded-xs"
+                  style={{
+                    backgroundColor: pieceColor.primary,
+                  }}
+                >
+                  <div className="absolute inset-0 border-t border-l border-white/30 pointer-events-none rounded-xs" />
+                  <div className="absolute inset-0 border-b border-r border-black/50 pointer-events-none rounded-xs" />
+                </div>
+              );
+            }
+
+            // Empty background cell
+            return (
+              <div
+                key={`${rIdx}-${cIdx}`}
+                className="w-full h-full rounded-xs transition-colors"
+                style={{
+                  backgroundColor: themeConfig.emptyCellBg,
+                  border: `0.5px solid ${themeConfig.gridLineColor}`,
+                }}
+              />
+            );
+          })
+        )}
+
+        {/* Floating Combo / Clear Banner */}
+        {floatingText && (
+          <div className="absolute inset-x-0 top-1/3 flex flex-col items-center justify-center pointer-events-none z-30 animate-drop-impact">
+            <div
+              className="px-3 py-1.5 rounded-lg text-sm sm:text-base font-extrabold font-arcade tracking-wider shadow-lg text-center"
+              style={{
+                backgroundColor: 'rgba(15, 23, 42, 0.92)',
+                color: floatingText.color || '#38bdf8',
+                border: `2px solid ${floatingText.color || '#38bdf8'}`,
+                boxShadow: `0 0 20px ${floatingText.color || '#38bdf8'}80`,
+              }}
+            >
+              <div>{floatingText.text}</div>
+              {floatingText.subtext && (
+                <div className="text-[10px] font-sans font-semibold tracking-normal text-slate-300 mt-0.5">
+                  {floatingText.subtext}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Idle Start Overlay */}
+        {gameStatus === 'idle' && (
+          <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-xs flex flex-col items-center justify-center p-4 text-center z-20">
+            <div className="mb-3">
+              <span className="font-arcade text-lg sm:text-xl text-cyan-400 block tracking-widest animate-pulse">
+                READY
+              </span>
+              <span className="text-xs text-slate-400 mt-1 block">
+                Mode: <strong className="text-slate-200 capitalize">{gameMode}</strong>
+              </span>
+            </div>
+
+            <button
+              onClick={onStartGame}
+              className={`px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-lg transition-transform active:scale-95 ${
+                isGameboy
+                  ? 'bg-[#2b3820] text-[#9ba87b] hover:bg-[#1e2816]'
+                  : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/30'
+              }`}
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>START GAME</span>
+            </button>
+
+            <div className="mt-4 text-[11px] text-slate-400 hidden sm:block max-w-[220px]">
+              Use <kbd className="px-1 py-0.5 bg-slate-800 rounded text-cyan-300">Space</kbd> to drop,{' '}
+              <kbd className="px-1 py-0.5 bg-slate-800 rounded text-cyan-300">↑</kbd> to rotate,{' '}
+              <kbd className="px-1 py-0.5 bg-slate-800 rounded text-cyan-300">C</kbd> to hold
+            </div>
+          </div>
+        )}
+
+        {/* Paused Overlay */}
+        {gameStatus === 'paused' && (
+          <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-xs flex flex-col items-center justify-center p-4 text-center z-20">
+            <span className="font-arcade text-base sm:text-lg text-amber-400 mb-4 tracking-wider">
+              PAUSED
+            </span>
+            <button
+              onClick={onResumeGame}
+              className={`px-5 py-2 rounded-xl font-semibold flex items-center gap-2 text-sm shadow-md transition-transform active:scale-95 ${
+                isGameboy
+                  ? 'bg-[#2b3820] text-[#9ba87b]'
+                  : 'bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-amber-500/20'
+              }`}
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Resume (P)</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

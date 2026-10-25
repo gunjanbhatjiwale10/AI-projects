@@ -1,0 +1,6 @@
+{
+  "name": "Tetris Arcade",
+  "description": "Fast-paced web Tetris with responsive touch and keyboard controls, customizable themes, 8-bit sound effects, and high score leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

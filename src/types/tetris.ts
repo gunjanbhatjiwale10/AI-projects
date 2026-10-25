@@ -1,0 +1,93 @@
+/**
+ * Tetris Arcade - Core Type Definitions & Guidelines
+ */
+
+export type TetrominoType = 'I' | 'J' | 'L' | 'O' | 'S' | 'T' | 'Z';
+
+export type Rotation = 0 | 1 | 2 | 3; // 0 = 0°, 1 = 90° CW, 2 = 180°, 3 = 270° CCW
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export type CellValue = TetrominoType | null;
+
+export type BoardMatrix = CellValue[][]; // 24 rows x 10 cols (rows 0-3 hidden buffer, 4-23 visible)
+
+export interface ActivePiece {
+  type: TetrominoType;
+  rotation: Rotation;
+  position: Point; // Top-left anchor in the 24x10 grid
+}
+
+export type GameMode = 'marathon' | 'sprint' | 'ultra' | 'zen';
+
+export type GameStatus = 'idle' | 'playing' | 'paused' | 'gameover' | 'victory';
+
+export interface LineClearEvent {
+  count: number;
+  lines: number[]; // row indices cleared
+  isTetris: boolean;
+  isTSpin: boolean;
+  isBackToBack: boolean;
+  combo: number;
+  pointsEarned: number;
+}
+
+export interface ScoreEntry {
+  id: string;
+  playerName: string;
+  score: number;
+  lines: number;
+  level: number;
+  mode: GameMode;
+  timeMs: number;
+  date: string;
+  isLocalPlayer?: boolean;
+}
+
+export type ThemeId = 'neon' | 'arcade' | 'gameboy' | 'midnight' | 'minimal';
+
+export interface GameSettings {
+  soundVolume: number; // 0 to 1
+  musicVolume: number; // 0 to 1
+  soundEnabled: boolean;
+  musicEnabled: boolean;
+  ghostPiece: boolean;
+  gridLines: boolean;
+  screenShake: boolean;
+  hapticFeedback: boolean;
+  theme: ThemeId;
+  das: number; // Delayed Auto Shift (ms)
+  arr: number; // Auto Repeat Rate (ms)
+  touchLayout: 'compact' | 'split' | 'classic';
+  gestureControls: boolean;
+  keyBindings: {
+    moveLeft: string;
+    moveRight: string;
+    softDrop: string;
+    hardDrop: string;
+    rotateCW: string;
+    rotateCCW: string;
+    hold: string;
+    pause: string;
+    restart: string;
+  };
+}
+
+export interface GameStats {
+  score: number;
+  lines: number;
+  level: number;
+  combo: number;
+  backToBack: boolean;
+  singles: number;
+  doubles: number;
+  triples: number;
+  tetrises: number;
+  tSpins: number;
+  maxCombo: number;
+  piecesDropped: number;
+  timeElapsed: number; // milliseconds
+}

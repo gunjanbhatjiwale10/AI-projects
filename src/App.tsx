@@ -1,0 +1,918 @@
+/**
+ * Tetris Arcade - Main Application Entry Point
+ * Complete Guideline Mechanics, SRS, Procedural Audio, Touch D-Pad, and High Score Leaderboard.
+ */
+
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  ActivePiece,
+  BoardMatrix,
+  GameMode,
+  GameSettings,
+  GameStats as GameStatsType,
+  GameStatus,
+  Point,
+  TetrominoType,
+  ThemeId,
+} from './types/tetris';
+import {
+  BOARD_COLS,
+  BOARD_TOTAL_ROWS,
+  BUFFER_ROWS,
+  BagRandomizer,
+  calculateScore,
+  clearLinesFromMatrix,
+  createEmptyBoard,
+  findCompletedLines,
+  getDropInterval,
+  getGhostPosition,
+  getSpawnPosition,
+  isTSpinMove,
+  isValidPosition,
+  lockPieceToMatrix,
+  tryRotate,
+} from './utils/tetrisLogic';
+import { soundEngine } from './utils/soundEngine';
+import {
+  getScoresByMode,
+  saveScoreEntry,
+  getSavedPlayerName,
+} from './utils/leaderboard';
+import { THEMES } from './utils/themes';
+
+import { Header } from './components/Header';
+import { TetrisBoard } from './components/TetrisBoard';
+import { HoldQueue } from './components/HoldQueue';
+import { NextQueue } from './components/NextQueue';
+import { GameStats } from './components/GameStats';
+import { TouchControls } from './components/TouchControls';
+import { LeaderboardModal } from './components/LeaderboardModal';
+import { GameOverModal } from './components/GameOverModal';
+import { SettingsModal } from './components/SettingsModal';
+import { HowToPlayModal } from './components/HowToPlayModal';
+
+const DEFAULT_SETTINGS: GameSettings = {
+  soundVolume: 0.5,
+  musicVolume: 0.35,
+  soundEnabled: true,
+  musicEnabled: true,
+  ghostPiece: true,
+  gridLines: true,
+  screenShake: true,
+  hapticFeedback: true,
+  theme: 'neon',
+  das: 150,
+  arr: 40,
+  touchLayout: 'split',
+  gestureControls: true,
+  keyBindings: {
+    moveLeft: 'ArrowLeft',
+    moveRight: 'ArrowRight',
+    softDrop: 'ArrowDown',
+    hardDrop: 'Space',
+    rotateCW: 'ArrowUp',
+    rotateCCW: 'KeyZ',
+    hold: 'KeyC',
+    pause: 'KeyP',
+    restart: 'KeyR',
+  },
+};
+
+const INITIAL_STATS: GameStatsType = {
+  score: 0,
+  lines: 0,
+  level: 1,
+  combo: -1,
+  backToBack: false,
+  singles: 0,
+  doubles: 0,
+  triples: 0,
+  tetrises: 0,
+  tSpins: 0,
+  maxCombo: 0,
+  piecesDropped: 0,
+  timeElapsed: 0,
+};
+
+export default function App() {
+  // Settings State
+  const [settings, setSettings] = useState<GameSettings>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const stored = localStorage.getItem('tetris_arcade_settings_v1');
+        if (stored) return { ...DEFAULT_SETTINGS, ...JSON.parse(stored) };
+      } catch {
+        // fallback
+      }
+    }
+    return DEFAULT_SETTINGS;
+  });
+
+  // Game Core States
+  const [gameMode, setGameMode] = useState<GameMode>('marathon');
+  const [gameStatus, setGameStatus] = useState<GameStatus>('idle');
+  const [board, setBoard] = useState<BoardMatrix>(() => createEmptyBoard());
+  const [activePiece, setActivePiece] = useState<ActivePiece | null>(null);
+  const [holdPiece, setHoldPiece] = useState<TetrominoType | null>(null);
+  const [canHold, setCanHold] = useState(true);
+  const [stats, setStats] = useState<GameStatsType>(INITIAL_STATS);
+  const [clearingRows, setClearingRows] = useState<number[]>([]);
+  const [screenShake, setScreenShake] = useState(false);
+  const [floatingText, setFloatingText] = useState<{
+    id: string;
+    text: string;
+    subtext?: string;
+    color: string;
+  } | null>(null);
+
+  // Modals
+  const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [lastSavedScoreId, setLastSavedScoreId] = useState<string | undefined>();
+
+  // Refs for loop & physics
+  const bagRef = useRef<BagRandomizer>(new BagRandomizer());
+  const nextQueueRef = useRef<TetrominoType[]>([]);
+  const [nextQueueDisplay, setNextQueueDisplay] = useState<TetrominoType[]>([]);
+  const lockTimerRef = useRef<number | null>(null);
+  const lockResetsCountRef = useRef(0);
+  const lastMoveWasRotateRef = useRef(false);
+  const dropTimerRef = useRef<number | null>(null);
+  const gameClockRef = useRef<number | null>(null);
+  const gameStartTimeRef = useRef<number>(0);
+  const statsRef = useRef<GameStatsType>(INITIAL_STATS);
+  statsRef.current = stats;
+
+  const activePieceRef = useRef<ActivePiece | null>(null);
+  activePieceRef.current = activePiece;
+
+  const boardRef = useRef<BoardMatrix>(board);
+  boardRef.current = board;
+
+  const gameStatusRef = useRef<GameStatus>(gameStatus);
+  gameStatusRef.current = gameStatus;
+
+  // Initialize Audio
+  useEffect(() => {
+    soundEngine.setSoundVolume(settings.soundVolume);
+    soundEngine.setMusicVolume(settings.musicVolume);
+    soundEngine.setSoundEnabled(settings.soundEnabled);
+    soundEngine.setMusicEnabled(settings.musicEnabled);
+  }, [
+    settings.soundVolume,
+    settings.musicVolume,
+    settings.soundEnabled,
+    settings.musicEnabled,
+  ]);
+
+  // Save Settings
+  const handleUpdateSettings = (partial: Partial<GameSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...partial };
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('tetris_arcade_settings_v1', JSON.stringify(next));
+      }
+      return next;
+    });
+  };
+
+  // High score for HUD
+  const topScore = React.useMemo(() => {
+    const list = getScoresByMode(gameMode);
+    return list.length > 0 ? list[0].score : 0;
+  }, [gameMode, gameStatus]);
+
+  // Floating banner trigger
+  const triggerBanner = (text: string, subtext?: string, color = '#38bdf8') => {
+    setFloatingText({ id: Math.random().toString(), text, subtext, color });
+    window.setTimeout(() => {
+      setFloatingText(null);
+    }, 1200);
+  };
+
+  // Screen shake trigger
+  const triggerScreenShake = () => {
+    if (!settings.screenShake) return;
+    setScreenShake(true);
+    window.setTimeout(() => setScreenShake(false), 160);
+  };
+
+  // Refill next queue buffer
+  const ensureNextQueue = useCallback(() => {
+    while (nextQueueRef.current.length < 7) {
+      nextQueueRef.current.push(bagRef.current.next());
+    }
+    setNextQueueDisplay([...nextQueueRef.current]);
+  }, []);
+
+  // Spawn next piece
+  const spawnPiece = useCallback(() => {
+    ensureNextQueue();
+    const type = nextQueueRef.current.shift()!;
+    setNextQueueDisplay([...nextQueueRef.current]);
+
+    const pos = getSpawnPosition(type);
+    const piece: ActivePiece = {
+      type,
+      rotation: 0,
+      position: pos,
+    };
+
+    lastMoveWasRotateRef.current = false;
+    lockResetsCountRef.current = 0;
+    if (lockTimerRef.current) {
+      window.clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+
+    // Check if spawn position is blocked -> GAME OVER
+    if (!isValidPosition(boardRef.current, piece.type, piece.rotation, piece.position)) {
+      handleGameOver(false);
+      return;
+    }
+
+    setActivePiece(piece);
+    setCanHold(true);
+  }, [ensureNextQueue]);
+
+  // Start / Reset Game
+  const handleStartGame = useCallback(() => {
+    soundEngine.init();
+    bagRef.current = new BagRandomizer();
+    nextQueueRef.current = [];
+    ensureNextQueue();
+
+    const empty = createEmptyBoard();
+    setBoard(empty);
+    boardRef.current = empty;
+
+    setHoldPiece(null);
+    setCanHold(true);
+    setClearingRows([]);
+    setFloatingText(null);
+
+    const initialStats: GameStatsType = {
+      ...INITIAL_STATS,
+      timeElapsed: 0,
+    };
+    setStats(initialStats);
+    statsRef.current = initialStats;
+
+    gameStartTimeRef.current = Date.now();
+    setGameStatus('playing');
+    gameStatusRef.current = 'playing';
+
+    if (settings.musicEnabled) {
+      soundEngine.startMusic();
+    }
+
+    spawnPiece();
+  }, [ensureNextQueue, settings.musicEnabled, spawnPiece]);
+
+  // Lock Active Piece and Process Clears
+  const lockActivePiece = useCallback(() => {
+    const piece = activePieceRef.current;
+    if (!piece) return;
+
+    if (lockTimerRef.current) {
+      window.clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+
+    const currentBoard = boardRef.current;
+    const isTSpin = isTSpinMove(
+      currentBoard,
+      piece,
+      lastMoveWasRotateRef.current
+    );
+
+    // Lock into board
+    const newBoard = lockPieceToMatrix(currentBoard, piece);
+    setActivePiece(null);
+    activePieceRef.current = null;
+
+    // Check completed lines
+    const completedLines = findCompletedLines(newBoard);
+    const linesCount = completedLines.length;
+
+    // Update stats
+    setStats((prev) => {
+      const newLines = prev.lines + linesCount;
+      const newLevel =
+        gameMode === 'zen'
+          ? 1
+          : Math.floor(newLines / 10) + 1;
+
+      const newCombo = linesCount > 0 ? prev.combo + 1 : -1;
+      const { points, isB2B } = calculateScore(
+        linesCount,
+        prev.level,
+        isTSpin,
+        prev.backToBack,
+        newCombo
+      );
+
+      const nextStats: GameStatsType = {
+        ...prev,
+        score: prev.score + points,
+        lines: newLines,
+        level: newLevel,
+        combo: newCombo,
+        backToBack: linesCount > 0 ? isB2B : prev.backToBack,
+        singles: prev.singles + (linesCount === 1 ? 1 : 0),
+        doubles: prev.doubles + (linesCount === 2 ? 1 : 0),
+        triples: prev.triples + (linesCount === 3 ? 1 : 0),
+        tetrises: prev.tetrises + (linesCount === 4 ? 1 : 0),
+        tSpins: prev.tSpins + (isTSpin ? 1 : 0),
+        maxCombo: Math.max(prev.maxCombo, newCombo),
+        piecesDropped: prev.piecesDropped + 1,
+      };
+
+      // Sound & Banner Feedback
+      if (linesCount > 0) {
+        soundEngine.playClear(linesCount, linesCount === 4, isTSpin);
+        if (linesCount === 4) {
+          triggerScreenShake();
+          triggerBanner(
+            'TETRIS!',
+            prev.backToBack ? 'BACK-TO-BACK +50%' : `+${points.toLocaleString()} PTS`,
+            '#eab308'
+          );
+        } else if (isTSpin) {
+          triggerBanner(
+            `T-SPIN ${linesCount === 2 ? 'DOUBLE' : linesCount === 3 ? 'TRIPLE' : 'SINGLE'}!`,
+            `+${points.toLocaleString()} PTS`,
+            '#a855f7'
+          );
+        } else if (newCombo > 1) {
+          triggerBanner(`COMBO x${newCombo}!`, `+${points.toLocaleString()} PTS`, '#38bdf8');
+        }
+      }
+
+      if (newLevel > prev.level && gameMode !== 'zen') {
+        soundEngine.playLevelUp();
+        triggerBanner(`LEVEL ${newLevel}!`, 'GRAVITY INCREASED', '#10b981');
+      }
+
+      // Check sprint completion (40 lines)
+      if (gameMode === 'sprint' && newLines >= 40) {
+        window.setTimeout(() => handleGameOver(true), 300);
+      }
+
+      return nextStats;
+    });
+
+    if (linesCount > 0) {
+      // Trigger flash animation
+      setClearingRows(completedLines);
+      window.setTimeout(() => {
+        const clearedBoard = clearLinesFromMatrix(newBoard, completedLines);
+        setBoard(clearedBoard);
+        boardRef.current = clearedBoard;
+        setClearingRows([]);
+        spawnPiece();
+      }, 180);
+    } else {
+      setBoard(newBoard);
+      boardRef.current = newBoard;
+      spawnPiece();
+    }
+  }, [gameMode, spawnPiece]);
+
+  // Handle Game Over / Victory
+  const handleGameOver = useCallback((isVictory: boolean) => {
+    setGameStatus(isVictory ? 'victory' : 'gameover');
+    gameStatusRef.current = isVictory ? 'victory' : 'gameover';
+    soundEngine.stopMusic();
+
+    if (isVictory) {
+      soundEngine.playLevelUp();
+    } else {
+      soundEngine.playGameOver();
+    }
+
+    if (dropTimerRef.current) {
+      window.clearInterval(dropTimerRef.current);
+      dropTimerRef.current = null;
+    }
+    if (lockTimerRef.current) {
+      window.clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+  }, []);
+
+  // Soft Drop step (1 row down)
+  const softDrop = useCallback(() => {
+    const piece = activePieceRef.current;
+    if (!piece || gameStatusRef.current !== 'playing') return false;
+
+    const nextPos: Point = { x: piece.position.x, y: piece.position.y + 1 };
+    if (isValidPosition(boardRef.current, piece.type, piece.rotation, nextPos)) {
+      setActivePiece({ ...piece, position: nextPos });
+      lastMoveWasRotateRef.current = false;
+      setStats((prev) => ({ ...prev, score: prev.score + 1 }));
+      soundEngine.playSoftDrop();
+      return true;
+    } else {
+      // Piece hit bottom / obstacle: begin lock delay (500ms)
+      if (!lockTimerRef.current) {
+        lockTimerRef.current = window.setTimeout(() => {
+          lockActivePiece();
+        }, 500);
+      }
+      return false;
+    }
+  }, [lockActivePiece]);
+
+  // Hard Drop Slam (instant drop to ghost position)
+  const hardDrop = useCallback(() => {
+    const piece = activePieceRef.current;
+    if (!piece || gameStatusRef.current !== 'playing') return;
+
+    const ghost = getGhostPosition(boardRef.current, piece);
+    const dropDistance = ghost.y - piece.position.y;
+
+    if (dropDistance > 0) {
+      setStats((prev) => ({ ...prev, score: prev.score + dropDistance * 2 }));
+    }
+
+    setActivePiece({ ...piece, position: ghost });
+    activePieceRef.current = { ...piece, position: ghost };
+
+    soundEngine.playHardDrop();
+    triggerScreenShake();
+    lockActivePiece();
+  }, [lockActivePiece]);
+
+  // Move Horizontally
+  const moveHorizontal = useCallback((dx: number) => {
+    const piece = activePieceRef.current;
+    if (!piece || gameStatusRef.current !== 'playing') return;
+
+    const nextPos: Point = { x: piece.position.x + dx, y: piece.position.y };
+    if (isValidPosition(boardRef.current, piece.type, piece.rotation, nextPos)) {
+      setActivePiece({ ...piece, position: nextPos });
+      lastMoveWasRotateRef.current = false;
+      soundEngine.playMove();
+
+      // Lock delay reset rule: if on floor, reset lock delay timer up to 15 times
+      const isGrounded = !isValidPosition(boardRef.current, piece.type, piece.rotation, {
+        x: nextPos.x,
+        y: nextPos.y + 1,
+      });
+
+      if (isGrounded && lockResetsCountRef.current < 15) {
+        lockResetsCountRef.current++;
+        if (lockTimerRef.current) {
+          window.clearTimeout(lockTimerRef.current);
+          lockTimerRef.current = window.setTimeout(() => {
+            lockActivePiece();
+          }, 500);
+        }
+      }
+    }
+  }, [lockActivePiece]);
+
+  // Rotate Piece
+  const rotatePiece = useCallback((direction: 1 | -1) => {
+    const piece = activePieceRef.current;
+    if (!piece || gameStatusRef.current !== 'playing') return;
+
+    const rotated = tryRotate(boardRef.current, piece, direction);
+    if (rotated) {
+      setActivePiece({
+        ...piece,
+        rotation: rotated.newRotation,
+        position: rotated.newPosition,
+      });
+      lastMoveWasRotateRef.current = true;
+      soundEngine.playRotate();
+
+      // Reset lock delay on rotation
+      const isGrounded = !isValidPosition(
+        boardRef.current,
+        piece.type,
+        rotated.newRotation,
+        {
+          x: rotated.newPosition.x,
+          y: rotated.newPosition.y + 1,
+        }
+      );
+
+      if (isGrounded && lockResetsCountRef.current < 15) {
+        lockResetsCountRef.current++;
+        if (lockTimerRef.current) {
+          window.clearTimeout(lockTimerRef.current);
+          lockTimerRef.current = window.setTimeout(() => {
+            lockActivePiece();
+          }, 500);
+        }
+      }
+    }
+  }, [lockActivePiece]);
+
+  // Hold Piece
+  const holdCurrentPiece = useCallback(() => {
+    const piece = activePieceRef.current;
+    if (!piece || !canHold || gameStatusRef.current !== 'playing') return;
+
+    soundEngine.playHold();
+    setCanHold(false);
+
+    if (lockTimerRef.current) {
+      window.clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+
+    if (holdPiece === null) {
+      setHoldPiece(piece.type);
+      spawnPiece();
+    } else {
+      const swappedType = holdPiece;
+      setHoldPiece(piece.type);
+      const pos = getSpawnPosition(swappedType);
+      setActivePiece({
+        type: swappedType,
+        rotation: 0,
+        position: pos,
+      });
+      lastMoveWasRotateRef.current = false;
+      lockResetsCountRef.current = 0;
+    }
+  }, [canHold, holdPiece, spawnPiece]);
+
+  // Pause / Resume Toggle
+  const handleTogglePause = useCallback(() => {
+    if (gameStatus === 'playing') {
+      setGameStatus('paused');
+      gameStatusRef.current = 'paused';
+      soundEngine.pauseMusic();
+      if (dropTimerRef.current) {
+        window.clearInterval(dropTimerRef.current);
+        dropTimerRef.current = null;
+      }
+    } else if (gameStatus === 'paused') {
+      setGameStatus('playing');
+      gameStatusRef.current = 'playing';
+      if (settings.musicEnabled) {
+        soundEngine.startMusic();
+      }
+    }
+  }, [gameStatus, settings.musicEnabled]);
+
+  // Mode Change
+  const handleSelectMode = (mode: GameMode) => {
+    setGameMode(mode);
+    setGameStatus('idle');
+    gameStatusRef.current = 'idle';
+    soundEngine.stopMusic();
+    setStats(INITIAL_STATS);
+    setHoldPiece(null);
+    setBoard(createEmptyBoard());
+    setActivePiece(null);
+  };
+
+  // Save Score & Open Leaderboard
+  const handleSaveScoreAndOpenLeaderboard = (playerName: string) => {
+    const saved = saveScoreEntry({
+      playerName: playerName.trim() || getSavedPlayerName(),
+      score: stats.score,
+      lines: stats.lines,
+      level: stats.level,
+      mode: gameMode,
+      timeMs: stats.timeElapsed,
+      date: new Date().toISOString().split('T')[0],
+    });
+    setLastSavedScoreId(saved.id);
+    setIsLeaderboardOpen(true);
+  };
+
+  // Keyboard Handler with Key Repeat Guard
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Ignore typing inside inputs/textareas
+      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (gameStatusRef.current === 'idle') {
+          handleStartGame();
+          return;
+        }
+        if (gameStatusRef.current === 'playing') {
+          hardDrop();
+          return;
+        }
+      }
+
+      if (e.code === 'KeyP' || e.code === 'Escape') {
+        e.preventDefault();
+        handleTogglePause();
+        return;
+      }
+
+      if (e.code === 'KeyR') {
+        e.preventDefault();
+        handleStartGame();
+        return;
+      }
+
+      if (gameStatusRef.current !== 'playing') return;
+
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        e.preventDefault();
+        moveHorizontal(-1);
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+        e.preventDefault();
+        moveHorizontal(1);
+      } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+        e.preventDefault();
+        softDrop();
+      } else if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'KeyX') {
+        e.preventDefault();
+        rotatePiece(1);
+      } else if (e.code === 'KeyZ' || e.code === 'ControlLeft' || e.code === 'ControlRight') {
+        e.preventDefault();
+        rotatePiece(-1);
+      } else if (e.code === 'KeyC' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        e.preventDefault();
+        holdCurrentPiece();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    hardDrop,
+    handleTogglePause,
+    handleStartGame,
+    moveHorizontal,
+    softDrop,
+    rotatePiece,
+    holdCurrentPiece,
+  ]);
+
+  // Main Drop & Game Timer Loop
+  useEffect(() => {
+    if (gameStatus !== 'playing') return;
+
+    const interval = getDropInterval(stats.level, gameMode);
+
+    dropTimerRef.current = window.setInterval(() => {
+      softDrop();
+    }, interval);
+
+    // High resolution clock tracker for ms elapsed
+    gameClockRef.current = window.setInterval(() => {
+      const now = Date.now();
+      const dt = 100;
+      setStats((prev) => {
+        const nextTime = prev.timeElapsed + dt;
+
+        // Ultra Mode 2-Minute (120s) timer expiration check
+        if (gameMode === 'ultra' && nextTime >= 120000) {
+          handleGameOver(false);
+        }
+
+        return {
+          ...prev,
+          timeElapsed: nextTime,
+        };
+      });
+    }, 100);
+
+    return () => {
+      if (dropTimerRef.current) {
+        window.clearInterval(dropTimerRef.current);
+        dropTimerRef.current = null;
+      }
+      if (gameClockRef.current) {
+        window.clearInterval(gameClockRef.current);
+        gameClockRef.current = null;
+      }
+    };
+  }, [gameStatus, stats.level, gameMode, softDrop, handleGameOver]);
+
+  // Compute Ghost Piece Position
+  const ghostPos = React.useMemo(() => {
+    if (!settings.ghostPiece || !activePiece || gameStatus !== 'playing') {
+      return null;
+    }
+    return getGhostPosition(board, activePiece);
+  }, [settings.ghostPiece, activePiece, board, gameStatus]);
+
+  const currentThemeConfig = THEMES[settings.theme];
+  const isGameboy = settings.theme === 'gameboy';
+
+  return (
+    <div
+      className={`min-h-screen flex flex-col justify-between transition-colors overflow-x-hidden ${
+        isGameboy
+          ? 'bg-[#8b956d] text-[#1e2816]'
+          : 'bg-slate-950 text-slate-100'
+      }`}
+    >
+      {/* 1. Universal Top Navigation Bar */}
+      <Header
+        currentMode={gameMode}
+        onSelectMode={handleSelectMode}
+        gameStatus={gameStatus}
+        onTogglePause={handleTogglePause}
+        onRestart={handleStartGame}
+        soundEnabled={settings.soundEnabled}
+        onToggleSound={() =>
+          handleUpdateSettings({ soundEnabled: !settings.soundEnabled })
+        }
+        musicEnabled={settings.musicEnabled}
+        onToggleMusic={() =>
+          handleUpdateSettings({ musicEnabled: !settings.musicEnabled })
+        }
+        onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+        onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenHelp={() => setIsHelpOpen(true)}
+        theme={settings.theme}
+      />
+
+      {/* 2. Main Playfield & Arcade Cabinet Grid */}
+      <main className="flex-1 flex flex-col items-center justify-center p-2 sm:p-4 max-w-7xl mx-auto w-full">
+        <div className="w-full flex flex-col lg:flex-row items-center lg:items-start justify-center gap-4 lg:gap-8">
+          {/* Left Wing (Desktop): Hold Queue & Quick Guide */}
+          <div className="hidden lg:flex flex-col gap-4 w-44 items-end">
+            <HoldQueue
+              holdPiece={holdPiece}
+              canHold={canHold}
+              themeConfig={currentThemeConfig}
+              onHoldClick={holdCurrentPiece}
+            />
+
+            {/* Quick Keyboard Guide */}
+            <div
+              className={`p-3 rounded-xl w-full text-[11px] select-none ${
+                isGameboy
+                  ? 'bg-[#8b956d] border border-[#2b3820]/40 text-[#1e2816]'
+                  : 'bg-slate-900/60 border border-slate-800 text-slate-400'
+              }`}
+            >
+              <span className="font-bold font-mono uppercase tracking-wider block mb-2 text-slate-300">
+                Controls
+              </span>
+              <div className="space-y-1.5 font-mono">
+                <div className="flex justify-between">
+                  <span>Move</span>
+                  <span className="text-cyan-400 font-bold">← / →</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Rotate</span>
+                  <span className="text-cyan-400 font-bold">↑ / Z</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Soft Drop</span>
+                  <span className="text-cyan-400 font-bold">↓</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Hard Drop</span>
+                  <span className="text-rose-400 font-bold">Space</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Hold</span>
+                  <span className="text-amber-400 font-bold">C</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Mobile Top Bar (Hold & Next Mini previews for Mobile) */}
+          <div className="flex lg:hidden items-center justify-between w-full max-w-[320px] px-1 gap-2 mb-1">
+            <HoldQueue
+              holdPiece={holdPiece}
+              canHold={canHold}
+              themeConfig={currentThemeConfig}
+              onHoldClick={holdCurrentPiece}
+            />
+
+            {/* Mobile Compact Stats */}
+            <div
+              className={`px-3 py-2 rounded-xl flex-1 flex flex-col items-center justify-center text-center ${
+                isGameboy
+                  ? 'bg-[#8b956d] border-2 border-[#2b3820]'
+                  : 'bg-slate-900/90 border border-slate-800'
+              }`}
+            >
+              <span className="text-[10px] uppercase font-mono text-slate-400">
+                Score
+              </span>
+              <div className="text-lg font-bold font-mono tabular-nums text-amber-400">
+                {stats.score.toLocaleString()}
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300 mt-0.5">
+                <span>Lv {stats.level}</span>
+                <span>·</span>
+                <span className="text-cyan-400">
+                  {gameMode === 'sprint' ? `${stats.lines}/40` : `${stats.lines}L`}
+                </span>
+              </div>
+            </div>
+
+            <NextQueue
+              queue={nextQueueDisplay}
+              themeConfig={currentThemeConfig}
+              count={2}
+            />
+          </div>
+
+          {/* Center Column: Tetris Matrix Playfield */}
+          <div className="flex flex-col items-center">
+            <TetrisBoard
+              board={board}
+              activePiece={activePiece}
+              ghostPos={ghostPos}
+              clearingRows={clearingRows}
+              screenShake={screenShake}
+              gameStatus={gameStatus}
+              gameMode={gameMode}
+              themeConfig={currentThemeConfig}
+              floatingText={floatingText}
+              onStartGame={handleStartGame}
+              onResumeGame={handleTogglePause}
+              onSwipeMove={(dx) => moveHorizontal(dx)}
+              onHardDrop={hardDrop}
+              onSoftDrop={softDrop}
+              onRotateCW={() => rotatePiece(1)}
+              onHold={holdCurrentPiece}
+              gestureEnabled={settings.gestureControls}
+            />
+          </div>
+
+          {/* Right Wing (Desktop): Next Queue & Game Stats */}
+          <div className="hidden lg:flex flex-col gap-4 w-44">
+            <NextQueue
+              queue={nextQueueDisplay}
+              themeConfig={currentThemeConfig}
+              count={4}
+            />
+
+            <GameStats
+              stats={stats}
+              highScore={topScore}
+              gameMode={gameMode}
+              themeConfig={currentThemeConfig}
+            />
+          </div>
+        </div>
+      </main>
+
+      {/* 3. Bottom Ergonomic Touch Controls (Visible on touch screens / mobile) */}
+      <footer className="w-full shrink-0 py-1 border-t border-slate-800/40 bg-slate-950/70 backdrop-blur-md">
+        <TouchControls
+          onMoveLeft={() => moveHorizontal(-1)}
+          onMoveRight={() => moveHorizontal(1)}
+          onSoftDrop={softDrop}
+          onHardDrop={hardDrop}
+          onRotateCW={() => rotatePiece(1)}
+          onRotateCCW={() => rotatePiece(-1)}
+          onHold={holdCurrentPiece}
+          themeConfig={currentThemeConfig}
+          hapticEnabled={settings.hapticFeedback}
+          layout={settings.touchLayout}
+          dasMs={settings.das}
+          arrMs={settings.arr}
+        />
+      </footer>
+
+      {/* Modals & Dialogs */}
+      <LeaderboardModal
+        isOpen={isLeaderboardOpen}
+        onClose={() => setIsLeaderboardOpen(false)}
+        currentMode={gameMode}
+        themeConfig={currentThemeConfig}
+        highlightScoreId={lastSavedScoreId}
+      />
+
+      <GameOverModal
+        isOpen={gameStatus === 'gameover' || gameStatus === 'victory'}
+        isVictory={gameStatus === 'victory'}
+        stats={stats}
+        mode={gameMode}
+        themeConfig={currentThemeConfig}
+        onPlayAgain={handleStartGame}
+        onSaveScoreAndOpenLeaderboard={handleSaveScoreAndOpenLeaderboard}
+      />
+
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+      />
+
+      <HowToPlayModal
+        isOpen={isHelpOpen}
+        onClose={() => setIsHelpOpen(false)}
+        themeConfig={currentThemeConfig}
+      />
+    </div>
+  );
+}
