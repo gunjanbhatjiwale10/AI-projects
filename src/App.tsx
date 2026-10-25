@@ -61,6 +61,7 @@ import { InstallAppModal } from './components/InstallAppModal';
 import { HomeScreen } from './components/HomeScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { DailyChallengeModal } from './components/DailyChallengeModal';
+import { TermsModal } from './components/TermsModal';
 import { getDailyChallenge, recordChallengeProgress } from './utils/dailyChallenge';
 import { DailyChallenge, Badge } from './types/challenge';
 
@@ -170,6 +171,26 @@ export default function App() {
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isInstallOpen, setIsInstallOpen] = useState(false);
   const [lastSavedScoreId, setLastSavedScoreId] = useState<string | undefined>();
+
+  // Terms & Conditions Agreement State
+  const [hasAgreedToTerms, setHasAgreedToTerms] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('blocato_terms_agreed_v1') === 'true';
+    }
+    return false;
+  });
+  const [isTermsOpen, setIsTermsOpen] = useState(false);
+  const [pendingModeStart, setPendingModeStart] = useState<GameMode | null>(null);
+
+  // Guest games limit tracker (after 2 games, sign up / sign in is mandatory!)
+  const [guestGamesCount, setGuestGamesCount] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('blocato_guest_games_count_v1');
+      return stored ? parseInt(stored, 10) : 0;
+    }
+    return 0;
+  });
+  const [isAuthMandatory, setIsAuthMandatory] = useState(false);
 
   // Refs for loop & physics
   const bagRef = useRef<BagRandomizer>(new BagRandomizer());
@@ -341,6 +362,50 @@ export default function App() {
     spawnPiece();
   }, [ensureNextQueue, settings.musicEnabled, settings.musicMode, spawnPiece]);
 
+  // Guarded Start Game: Checks Terms agreement and 2-game guest limitation
+  const requestStartGame = useCallback(
+    (mode?: GameMode) => {
+      const targetMode = mode || gameMode;
+      if (mode && mode !== gameMode) {
+        setGameMode(targetMode);
+      }
+
+      // Step 1: User must agree to all terms and conditions before start of game
+      const termsAgreed =
+        hasAgreedToTerms ||
+        (typeof window !== 'undefined' &&
+          localStorage.getItem('blocato_terms_agreed_v1') === 'true');
+
+      if (!termsAgreed) {
+        setPendingModeStart(targetMode);
+        setIsTermsOpen(true);
+        return;
+      }
+
+      // Step 2: After 2 games sign up is mandatory, only sign in candidate is available to play game
+      if (!currentUser) {
+        const playedCount = parseInt(
+          (typeof window !== 'undefined' &&
+            localStorage.getItem('blocato_guest_games_count_v1')) ||
+            String(guestGamesCount),
+          10
+        );
+
+        if (playedCount >= 2) {
+          setAuthMode('signup');
+          setIsAuthMandatory(true);
+          setIsAuthOpen(true);
+          soundEngine.playGameOver();
+          return;
+        }
+      }
+
+      // Start game
+      handleStartGame();
+    },
+    [gameMode, hasAgreedToTerms, currentUser, guestGamesCount, handleStartGame]
+  );
+
   // Lock Active Piece and Process Clears
   const lockActivePiece = useCallback(() => {
     const piece = activePieceRef.current;
@@ -400,25 +465,45 @@ export default function App() {
         piecesDropped: prev.piecesDropped + 1,
       };
 
-      // Sound & Banner Feedback
+      // Sound & Banner Feedback for Line Wipes (1x, 2x, 3x, 4x Multipliers)
       if (linesCount > 0) {
         soundEngine.playClear(linesCount, linesCount === 4, isTSpin);
         if (linesCount === 4) {
           triggerScreenShake();
           soundEngine.playAIVoice(prev.backToBack ? 'back_to_back' : 'tetris');
           triggerBanner(
-            'BLOCATO!',
-            prev.backToBack ? 'BACK-TO-BACK +50%' : `+${points.toLocaleString()} PTS`,
+            'QUAD BLOCATO (4x)!',
+            prev.backToBack ? `4x WIPE · BACK-TO-BACK +50% (+${points.toLocaleString()} PTS)` : `4x LINE WIPE (+${points.toLocaleString()} PTS)`,
             '#eab308'
+          );
+        } else if (linesCount === 3) {
+          triggerBanner(
+            'TRIPLE WIPE (3x)!',
+            `3x LINE WIPE (+${points.toLocaleString()} PTS)`,
+            '#c084fc'
+          );
+        } else if (linesCount === 2) {
+          triggerBanner(
+            'DOUBLE WIPE (2x)!',
+            `2x LINE WIPE (+${points.toLocaleString()} PTS)`,
+            '#38bdf8'
+          );
+        } else if (linesCount === 1) {
+          triggerBanner(
+            'SINGLE WIPE (1x)!',
+            `1x LINE WIPE (+${points.toLocaleString()} PTS)`,
+            '#38bdf8'
           );
         } else if (isTSpin) {
           soundEngine.playAIVoice('tspin');
           triggerBanner(
-            `T-SPIN ${linesCount === 2 ? 'DOUBLE' : linesCount === 3 ? 'TRIPLE' : 'SINGLE'}!`,
+            `T-SPIN WIPE!`,
             `+${points.toLocaleString()} PTS`,
             '#a855f7'
           );
-        } else if (newCombo > 2) {
+        }
+
+        if (newCombo > 2) {
           soundEngine.playAIVoice('combo');
           triggerBanner(`COMBO x${newCombo}!`, `+${points.toLocaleString()} PTS`, '#38bdf8');
         } else if (newCombo > 1) {
@@ -486,6 +571,19 @@ export default function App() {
     gameStatusRef.current = isVictory ? 'victory' : 'gameover';
     soundEngine.stopMusic();
 
+    // Increment guest game count if player is not authenticated
+    if (!currentUser) {
+      setGuestGamesCount((prev) => {
+        const next = prev + 1;
+        try {
+          localStorage.setItem('blocato_guest_games_count_v1', String(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    }
+
     if (isVictory) {
       soundEngine.playLevelUp();
       soundEngine.playAIVoice('new_record');
@@ -502,7 +600,7 @@ export default function App() {
       window.clearTimeout(lockTimerRef.current);
       lockTimerRef.current = null;
     }
-  }, []);
+  }, [currentUser]);
 
   // Soft Drop step (1 row down)
   const softDrop = useCallback(() => {
@@ -856,7 +954,7 @@ export default function App() {
         onSelectMode={handleSelectMode}
         gameStatus={gameStatus}
         onTogglePause={handleTogglePause}
-        onRestart={handleStartGame}
+        onRestart={() => requestStartGame(gameMode)}
         soundEnabled={settings.soundEnabled}
         onToggleSound={() =>
           handleUpdateSettings({ soundEnabled: !settings.soundEnabled })
@@ -874,6 +972,7 @@ export default function App() {
         currentUser={currentUser}
         onOpenAuth={() => {
           setAuthMode('signin');
+          setIsAuthMandatory(false);
           setIsAuthOpen(true);
         }}
         onSignOut={handleSignOut}
@@ -887,15 +986,19 @@ export default function App() {
       {/* 2. Main Viewport: Home Screen or Active Arcade Playfield */}
       {currentView === 'home' ? (
         <HomeScreen
-          onPlayMode={(mode) => {
-            setGameMode(mode);
-            handleStartGame();
-            setCurrentView('game');
-          }}
+          onPlayMode={(mode) => requestStartGame(mode)}
           onOpenDailyChallenge={() => setIsChallengeOpen(true)}
           onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
           onOpenProfile={() => setIsProfileOpen(true)}
           onOpenHowToPlay={() => setIsHelpOpen(true)}
+          onOpenTerms={() => setIsTermsOpen(true)}
+          onOpenAuth={() => {
+            setAuthMode('signup');
+            setIsAuthMandatory(!currentUser && guestGamesCount >= 2);
+            setIsAuthOpen(true);
+          }}
+          currentUser={currentUser}
+          guestGamesPlayed={guestGamesCount}
           userProfile={userProfile}
           dailyChallenge={dailyChallenge}
           themeConfig={currentThemeConfig}

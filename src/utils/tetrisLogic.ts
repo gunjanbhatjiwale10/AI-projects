@@ -435,44 +435,41 @@ export function getDropInterval(level: number, mode: string = 'marathon'): numbe
   return Math.max(20, Math.floor(Math.pow(0.8 - (clampedLevel - 1) * 0.007, clampedLevel - 1) * 1000));
 }
 
-// Scoring calculations following guideline
+// Revised line wipe scoring multipliers: 1 line = 1x, 2 line = 2x, 3 line = 3x, 4 line = 4x
+export const LINE_WIPE_MULTIPLIERS: Record<number, number> = {
+  1: 1, // 1 line = 1x
+  2: 2, // 2 lines = 2x
+  3: 3, // 3 lines = 3x
+  4: 4, // 4 lines = 4x
+};
+
+export const BASE_LINE_WIPE_POINTS = 100; // Base score per 1x wipe per level
+
+// Scoring calculations based on line wipes
 export function calculateScore(
   linesCleared: number,
   level: number,
   isTSpin: boolean,
   isBackToBack: boolean,
   combo: number
-): { points: number; isB2B: boolean } {
+): { points: number; isB2B: boolean; wipeMultiplier: number } {
   let basePoints = 0;
   let newB2B = false;
+  const wipeMultiplier = linesCleared >= 1 && linesCleared <= 4 ? LINE_WIPE_MULTIPLIERS[linesCleared] : 0;
 
   if (isTSpin) {
-    if (linesCleared === 0) basePoints = 100 * level;
-    else if (linesCleared === 1) {
-      basePoints = 800 * level;
-      newB2B = true;
-    } else if (linesCleared === 2) {
-      basePoints = 1200 * level;
-      newB2B = true;
-    } else if (linesCleared === 3) {
-      basePoints = 1600 * level;
+    if (linesCleared === 0) {
+      basePoints = 100 * level;
+    } else {
+      // T-Spin line wipe: wipe multiplier * base points + T-Spin master bonus
+      basePoints = (wipeMultiplier * BASE_LINE_WIPE_POINTS + 400) * level;
       newB2B = true;
     }
   } else {
-    switch (linesCleared) {
-      case 1:
-        basePoints = 100 * level;
-        break;
-      case 2:
-        basePoints = 300 * level;
-        break;
-      case 3:
-        basePoints = 500 * level;
-        break;
-      case 4:
-        basePoints = 800 * level;
-        newB2B = true;
-        break;
+    // Scoring based on line wipes: 1 line = 1x, 2 line = 2x, 3 line = 3x, 4 line = 4x
+    basePoints = wipeMultiplier * BASE_LINE_WIPE_POINTS * level;
+    if (linesCleared === 4) {
+      newB2B = true;
     }
   }
 
@@ -486,5 +483,6 @@ export function calculateScore(
   return {
     points: basePoints + comboBonus,
     isB2B: newB2B,
+    wipeMultiplier,
   };
 }

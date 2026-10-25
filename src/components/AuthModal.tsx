@@ -33,6 +33,7 @@ interface AuthModalProps {
   onAuthSuccess: (user: AuthUser) => void;
   themeConfig: ThemeConfig;
   initialMode?: 'signin' | 'signup';
+  isMandatory?: boolean;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -41,8 +42,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onAuthSuccess,
   themeConfig,
   initialMode = 'signin',
+  isMandatory = false,
 }) => {
-  const [tab, setTab] = useState<'signin' | 'signup'>(initialMode);
+  const [tab, setTab] = useState<'signin' | 'signup'>(isMandatory ? 'signup' : initialMode);
 
   // Form fields
   const [name, setName] = useState('');
@@ -151,6 +153,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <CloseIcon className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Mandatory Sign In Notice if guest games exceeded */}
+        {isMandatory && (
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-200">
+            <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-amber-300 block font-bold">Mandatory Registration Required</strong>
+              <span>You have completed your 2 free guest games. Sign in or register below to continue playing. Only signed-in candidates are eligible to play!</span>
+            </div>
+          </div>
+        )}
 
         {/* Tab Toggle: Sign In vs Sign Up */}
         <div className="flex border-b border-slate-800 bg-slate-950/40 p-1">

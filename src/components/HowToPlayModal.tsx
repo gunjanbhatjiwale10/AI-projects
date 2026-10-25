@@ -123,25 +123,25 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({
           <div className="pt-3 border-t border-slate-800/80">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5">
               <Award className="w-4 h-4 text-amber-400" />
-              <span>Scoring Rules</span>
+              <span>Line Wipe Scoring Multipliers</span>
             </div>
 
             <div className="grid grid-cols-2 gap-2 text-[11px]">
               <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800">
-                <span className="text-slate-400 block">Single (1 line):</span>
-                <strong className="text-slate-100 font-mono">100 × Level pts</strong>
+                <span className="text-slate-400 block font-semibold">1 Line Wipe (1x):</span>
+                <strong className="text-cyan-300 font-mono">100 × Level pts (1x)</strong>
               </div>
               <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800">
-                <span className="text-slate-400 block">Double (2 lines):</span>
-                <strong className="text-slate-100 font-mono">300 × Level pts</strong>
+                <span className="text-slate-400 block font-semibold">2 Line Wipe (2x):</span>
+                <strong className="text-sky-300 font-mono">200 × Level pts (2x)</strong>
               </div>
               <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800">
-                <span className="text-slate-400 block">Triple (3 lines):</span>
-                <strong className="text-slate-100 font-mono">500 × Level pts</strong>
+                <span className="text-slate-400 block font-semibold">3 Line Wipe (3x):</span>
+                <strong className="text-purple-300 font-mono">300 × Level pts (3x)</strong>
               </div>
-              <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800">
-                <span className="text-amber-400 block font-semibold">Blocato (4 lines):</span>
-                <strong className="text-amber-400 font-mono">800 × Level pts (1.5× B2B)</strong>
+              <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30">
+                <span className="text-amber-400 block font-bold">4 Line Wipe (4x Quad):</span>
+                <strong className="text-amber-300 font-mono">400 × Level pts (4x + B2B)</strong>
               </div>
             </div>
           </div>

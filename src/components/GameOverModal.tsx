@@ -7,7 +7,7 @@ import React, { useState, useEffect } from 'react';
 import confetti from 'canvas-confetti';
 import { GameMode, GameStats, UserProfile } from '../types/tetris';
 import { getSavedPlayerName, setSavedPlayerName, checkIsHighScore } from '../utils/leaderboard';
-import { Trophy, RotateCcw, Award, Check, Palette, Share2 } from 'lucide-react';
+import { Trophy, RotateCcw, Award, Check, Palette, Share2, Lock } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { PixelAvatar } from './PixelAvatar';
 
@@ -22,6 +22,8 @@ interface GameOverModalProps {
   userProfile?: UserProfile;
   onOpenProfile?: () => void;
   onOpenShare?: () => void;
+  isGuestLimitReached?: boolean;
+  onOpenAuth?: () => void;
 }
 
 export const GameOverModal: React.FC<GameOverModalProps> = ({
@@ -35,6 +37,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   userProfile,
   onOpenProfile,
   onOpenShare,
+  isGuestLimitReached = false,
+  onOpenAuth,
 }) => {
   const [playerName, setPlayerName] = useState(() => userProfile?.name || getSavedPlayerName());
   const [isNewHigh, setIsNewHigh] = useState(false);
@@ -182,19 +186,46 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         </div>
 
+        {/* Guest limit reached notice */}
+        {isGuestLimitReached && (
+          <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
+            <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>Guest Limit Reached (2/2):</strong> Sign in or sign up is mandatory to play again.
+            </span>
+          </div>
+        )}
+
         {/* Action Buttons */}
         <div className="w-full flex flex-col gap-2 mt-2">
           <div className="flex flex-col sm:flex-row items-center gap-2">
             <button
-              onClick={onPlayAgain}
+              onClick={() => {
+                if (isGuestLimitReached && onOpenAuth) {
+                  onOpenAuth();
+                } else {
+                  onPlayAgain();
+                }
+              }}
               className={`w-full sm:flex-1 py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
-                isGameboy
+                isGuestLimitReached
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/25'
+                  : isGameboy
                   ? 'bg-[#2b3820] text-[#9ba87b]'
                   : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
               }`}
             >
-              <RotateCcw className="w-4 h-4" />
-              <span>Play Again</span>
+              {isGuestLimitReached ? (
+                <>
+                  <Lock className="w-4 h-4" />
+                  <span>Sign In to Play</span>
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Play Again</span>
+                </>
+              )}
             </button>
 
             <button

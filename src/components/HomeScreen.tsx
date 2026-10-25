@@ -22,8 +22,12 @@ import {
   Flame,
   ShieldCheck,
   Smartphone,
+  Lock,
+  FileText,
+  CheckCircle2,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
+import { AuthUser } from '../types/auth';
 
 interface HomeScreenProps {
   onPlayMode: (mode: GameMode) => void;
@@ -31,6 +35,10 @@ interface HomeScreenProps {
   onOpenLeaderboard: () => void;
   onOpenProfile: () => void;
   onOpenHowToPlay: () => void;
+  onOpenTerms?: () => void;
+  onOpenAuth?: () => void;
+  currentUser?: AuthUser | null;
+  guestGamesPlayed?: number;
   userProfile: UserProfile;
   dailyChallenge: DailyChallenge;
   themeConfig: ThemeConfig;
@@ -43,12 +51,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenLeaderboard,
   onOpenProfile,
   onOpenHowToPlay,
+  onOpenTerms,
+  onOpenAuth,
+  currentUser,
+  guestGamesPlayed = 0,
   userProfile,
   dailyChallenge,
   themeConfig,
   topScore,
 }) => {
   const isGameboy = themeConfig.id === 'gameboy';
+  const isGuestLimitReached = !currentUser && guestGamesPlayed >= 2;
 
   const modes: {
     id: GameMode;
@@ -124,28 +137,66 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </span>
         </h1>
 
-        <p className="max-w-xl text-xs sm:text-sm text-slate-300 font-sans leading-relaxed mb-6">
-          High-performance guideline puzzle engine with Super Rotation System (SRS), dual procedural audio, 24-hour daily challenges, and real-time social tournament sharing.
+        <p className="max-w-xl text-xs sm:text-sm text-slate-300 font-sans leading-relaxed mb-4">
+          High-performance guideline puzzle engine with Super Rotation System (SRS), dual procedural audio, line wipe multipliers (1x, 2x, 3x, 4x), 24-hour daily challenges, and social tournaments.
         </p>
 
+        {/* Account & Guest Pass Status Pill */}
+        <div className="mb-5">
+          {currentUser ? (
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Signed In: {currentUser.name} ({currentUser.provider.toUpperCase()}) · Unlimited Arcade Play</span>
+            </span>
+          ) : isGuestLimitReached ? (
+            <button
+              onClick={() => {
+                soundEngine.playButtonClick();
+                if (onOpenAuth) onOpenAuth();
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition-all cursor-pointer shadow-lg shadow-rose-500/10"
+            >
+              <Lock className="w-3.5 h-3.5 text-rose-400 animate-pulse" />
+              <span>2/2 Guest Games Completed · Registration Mandatory to Play</span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              <span>🎟️ Free Guest Pass: {2 - guestGamesPlayed}/2 Games Left</span>
+            </span>
+          )}
+        </div>
+
         {/* Big Retro Coin-Op Start Button */}
-        <button
-          onClick={() => {
-            soundEngine.playLevelUp();
-            onPlayMode('marathon');
-          }}
-          className={`py-3.5 px-8 sm:px-10 rounded-2xl font-arcade text-sm sm:text-base font-bold flex items-center gap-3 transition-all duration-200 transform hover:scale-105 active:scale-95 shadow-xl ${
-            isGameboy
-              ? 'bg-[#2b3820] text-[#9ba87b] hover:bg-[#1e2816]'
-              : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 shadow-cyan-500/30 ring-2 ring-cyan-400/50'
-          }`}
-        >
-          <Play className="w-5 h-5 fill-current" />
-          <span>INSERT COIN · PLAY MARATHON</span>
-        </button>
+        {isGuestLimitReached ? (
+          <button
+            onClick={() => {
+              soundEngine.playButtonClick();
+              if (onOpenAuth) onOpenAuth();
+            }}
+            className="py-3.5 px-8 sm:px-10 rounded-2xl font-arcade text-sm sm:text-base font-bold flex items-center gap-3 transition-all duration-200 transform hover:scale-105 active:scale-95 shadow-xl bg-gradient-to-r from-amber-500 to-rose-600 hover:from-amber-400 hover:to-rose-500 text-slate-950 shadow-rose-500/30 ring-2 ring-rose-400/50 cursor-pointer"
+          >
+            <Lock className="w-5 h-5 fill-current" />
+            <span>SIGN IN / SIGN UP MANDATORY TO PLAY</span>
+          </button>
+        ) : (
+          <button
+            onClick={() => {
+              soundEngine.playLevelUp();
+              onPlayMode('marathon');
+            }}
+            className={`py-3.5 px-8 sm:px-10 rounded-2xl font-arcade text-sm sm:text-base font-bold flex items-center gap-3 transition-all duration-200 transform hover:scale-105 active:scale-95 shadow-xl ${
+              isGameboy
+                ? 'bg-[#2b3820] text-[#9ba87b] hover:bg-[#1e2816]'
+                : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 shadow-cyan-500/30 ring-2 ring-cyan-400/50'
+            }`}
+          >
+            <Play className="w-5 h-5 fill-current" />
+            <span>INSERT COIN · PLAY MARATHON</span>
+          </button>
+        )}
 
         <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mt-2.5 animate-pulse">
-          PRESS SPACEBAR OR CLICK TO START
+          {isGuestLimitReached ? 'SIGN IN REQUIRED TO ACCESS ARCADES' : 'PRESS SPACEBAR OR CLICK TO START'}
         </span>
       </div>
 
@@ -349,6 +400,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         >
           <span>Game Rules & Guideline Controls</span>
         </button>
+
+        {onOpenTerms && (
+          <button
+            onClick={() => {
+              soundEngine.playButtonClick();
+              onOpenTerms();
+            }}
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 flex items-center gap-1.5 transition-colors"
+          >
+            <FileText className="w-4 h-4 text-cyan-400" />
+            <span>Terms & Conditions</span>
+          </button>
+        )}
       </div>
     </div>
   );
