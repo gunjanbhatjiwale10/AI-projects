@@ -4,7 +4,7 @@
 
 import React from 'react';
 import { GameMode, GameStatus, ThemeId } from '../types/tetris';
-import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw } from 'lucide-react';
+import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw, Smartphone } from 'lucide-react';
 
 interface HeaderProps {
   currentMode: GameMode;
@@ -19,6 +19,7 @@ interface HeaderProps {
   onOpenLeaderboard: () => void;
   onOpenSettings: () => void;
   onOpenHelp: () => void;
+  onOpenInstall: () => void;
   theme: ThemeId;
 }
 
@@ -35,6 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenLeaderboard,
   onOpenSettings,
   onOpenHelp,
+  onOpenInstall,
   theme,
 }) => {
   const isPlaying = gameStatus === 'playing';
@@ -179,6 +181,21 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Trophy className="w-4 h-4 text-amber-400" />
             <span className="hidden sm:inline">Leaderboard</span>
+          </button>
+
+          {/* Install / Mobile App Trigger */}
+          <button
+            onClick={onOpenInstall}
+            title="Install as Android / iOS App"
+            aria-label="Install as Android / iOS App"
+            className={`px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+              isGameboy
+                ? 'hover:bg-[#8b956d] text-[#1e2816]'
+                : 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/20'
+            }`}
+          >
+            <Smartphone className="w-4 h-4 text-cyan-400" />
+            <span className="hidden md:inline">Install App</span>
           </button>
 
           {/* Settings Trigger */}

@@ -50,6 +50,7 @@ import { LeaderboardModal } from './components/LeaderboardModal';
 import { GameOverModal } from './components/GameOverModal';
 import { SettingsModal } from './components/SettingsModal';
 import { HowToPlayModal } from './components/HowToPlayModal';
+import { InstallAppModal } from './components/InstallAppModal';
 
 const DEFAULT_SETTINGS: GameSettings = {
   soundVolume: 0.5,
@@ -129,6 +130,7 @@ export default function App() {
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [isInstallOpen, setIsInstallOpen] = useState(false);
   const [lastSavedScoreId, setLastSavedScoreId] = useState<string | undefined>();
 
   // Refs for loop & physics
@@ -733,6 +735,7 @@ export default function App() {
         onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenHelp={() => setIsHelpOpen(true)}
+        onOpenInstall={() => setIsInstallOpen(true)}
         theme={settings.theme}
       />
 
@@ -911,6 +914,12 @@ export default function App() {
       <HowToPlayModal
         isOpen={isHelpOpen}
         onClose={() => setIsHelpOpen(false)}
+        themeConfig={currentThemeConfig}
+      />
+
+      <InstallAppModal
+        isOpen={isInstallOpen}
+        onClose={() => setIsInstallOpen(false)}
         themeConfig={currentThemeConfig}
       />
     </div>

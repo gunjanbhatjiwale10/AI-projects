@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Background Gradient -->
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="70%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </radialGradient>
+
+    <!-- Block Gradients -->
+    <linearGradient id="cyanBlock" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67e8f9"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="purpleBlock" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d8b4fe"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+    <linearGradient id="yellowBlock" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="100%" stop-color="#eab308"/>
+    </linearGradient>
+    <linearGradient id="roseBlock" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fca5a5"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+
+    <!-- Filters for Neon Glow -->
+    <filter id="neonGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+
+  <!-- Background Base -->
+  <rect width="512" height="512" rx="112" fill="url(#bgGlow)"/>
+  <rect width="504" height="504" x="4" y="4" rx="108" fill="none" stroke="#38bdf8" stroke-width="4" stroke-opacity="0.3"/>
+
+  <!-- Tetris Blocks Composite Formation in Center -->
+  <g transform="translate(76, 76)" filter="url(#neonGlow)">
+    <!-- T-Piece (Purple) -->
+    <!-- Center top -->
+    <rect x="120" y="60" width="60" height="60" rx="8" fill="url(#purpleBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <!-- Center bottom row -->
+    <rect x="60" y="120" width="60" height="60" rx="8" fill="url(#purpleBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="120" y="120" width="60" height="60" rx="8" fill="url(#purpleBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="180" y="120" width="60" height="60" rx="8" fill="url(#purpleBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+
+    <!-- I-Piece (Cyan - 4 blocks) -->
+    <rect x="240" y="60" width="60" height="60" rx="8" fill="url(#cyanBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="240" y="120" width="60" height="60" rx="8" fill="url(#cyanBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="240" y="180" width="60" height="60" rx="8" fill="url(#cyanBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="240" y="240" width="60" height="60" rx="8" fill="url(#cyanBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+
+    <!-- O-Piece (Yellow 2x2) -->
+    <rect x="60" y="180" width="60" height="60" rx="8" fill="url(#yellowBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="120" y="180" width="60" height="60" rx="8" fill="url(#yellowBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="60" y="240" width="60" height="60" rx="8" fill="url(#yellowBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="120" y="240" width="60" height="60" rx="8" fill="url(#yellowBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+
+    <!-- Z-Piece (Rose) -->
+    <rect x="180" y="180" width="60" height="60" rx="8" fill="url(#roseBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+    <rect x="180" y="240" width="60" height="60" rx="8" fill="url(#roseBlock)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.6"/>
+  </g>
+
+  <!-- Arcade Title Accents at Bottom -->
+  <text x="256" y="445" font-family="'Outfit', sans-serif" font-weight="800" font-size="34" fill="#38bdf8" text-anchor="middle" letter-spacing="6">
+    ARCADE
+  </text>
+</svg>
