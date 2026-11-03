@@ -144,6 +144,9 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({
                 <strong className="text-amber-300 font-mono">400 × Level pts (4x + B2B)</strong>
               </div>
             </div>
+            <p className="text-[10px] text-cyan-400 font-mono mt-1.5">
+              * Score is calculated after line wipes only. Points are not awarded for dropping objects.
+            </p>
           </div>
 
           {/* Pro Tips */}

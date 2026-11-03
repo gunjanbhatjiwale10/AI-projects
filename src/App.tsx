@@ -593,7 +593,7 @@ export default function App() {
     }
   }, [currentUser]);
 
-  // Soft Drop step (1 row down)
+  // Soft Drop step (1 row down) - No points awarded on drop; points calculated after line wipes only
   const softDrop = useCallback(() => {
     const piece = activePieceRef.current;
     if (!piece || gameStatusRef.current !== 'playing') return false;
@@ -602,7 +602,6 @@ export default function App() {
     if (isValidPosition(boardRef.current, piece.type, piece.rotation, nextPos)) {
       setActivePiece({ ...piece, position: nextPos });
       lastMoveWasRotateRef.current = false;
-      setStats((prev) => ({ ...prev, score: prev.score + 1 }));
       soundEngine.playSoftDrop();
       return true;
     } else {
@@ -616,17 +615,12 @@ export default function App() {
     }
   }, [lockActivePiece]);
 
-  // Hard Drop Slam (instant drop to ghost position)
+  // Hard Drop Slam (instant drop to ghost position) - Points calculated after line wipes only
   const hardDrop = useCallback(() => {
     const piece = activePieceRef.current;
     if (!piece || gameStatusRef.current !== 'playing') return;
 
     const ghost = getGhostPosition(boardRef.current, piece);
-    const dropDistance = ghost.y - piece.position.y;
-
-    if (dropDistance > 0) {
-      setStats((prev) => ({ ...prev, score: prev.score + dropDistance * 2 }));
-    }
 
     setActivePiece({ ...piece, position: ghost });
     activePieceRef.current = { ...piece, position: ghost };

@@ -445,7 +445,7 @@ export const LINE_WIPE_MULTIPLIERS: Record<number, number> = {
 
 export const BASE_LINE_WIPE_POINTS = 100; // Base score per 1x wipe per level
 
-// Scoring calculations based on line wipes
+// Scoring calculations: score is calculated after line wipes only (1 line 1x, 2 line 2x, 3 line 3x, 4 line 4x)
 export function calculateScore(
   linesCleared: number,
   level: number,
@@ -453,31 +453,35 @@ export function calculateScore(
   isBackToBack: boolean,
   combo: number
 ): { points: number; isB2B: boolean; wipeMultiplier: number } {
-  let basePoints = 0;
+  // Score should be calculated after line wipes only! Zero points if no lines wiped.
+  if (linesCleared <= 0) {
+    return {
+      points: 0,
+      isB2B: isBackToBack,
+      wipeMultiplier: 0,
+    };
+  }
+
+  const wipeMultiplier =
+    linesCleared >= 1 && linesCleared <= 4 ? LINE_WIPE_MULTIPLIERS[linesCleared] : linesCleared;
   let newB2B = false;
-  const wipeMultiplier = linesCleared >= 1 && linesCleared <= 4 ? LINE_WIPE_MULTIPLIERS[linesCleared] : 0;
+
+  // Base score per line wipe: 1 line = 1x (100*lvl), 2 lines = 2x (200*lvl), 3 lines = 3x (300*lvl), 4 lines = 4x (400*lvl)
+  let basePoints = wipeMultiplier * BASE_LINE_WIPE_POINTS * level;
 
   if (isTSpin) {
-    if (linesCleared === 0) {
-      basePoints = 100 * level;
-    } else {
-      // T-Spin line wipe: wipe multiplier * base points + T-Spin master bonus
-      basePoints = (wipeMultiplier * BASE_LINE_WIPE_POINTS + 400) * level;
-      newB2B = true;
-    }
-  } else {
-    // Scoring based on line wipes: 1 line = 1x, 2 line = 2x, 3 line = 3x, 4 line = 4x
-    basePoints = wipeMultiplier * BASE_LINE_WIPE_POINTS * level;
-    if (linesCleared === 4) {
-      newB2B = true;
-    }
+    // T-Spin line wipe: wipe multiplier * base points + T-Spin master bonus
+    basePoints = (wipeMultiplier * BASE_LINE_WIPE_POINTS + 400) * level;
+    newB2B = true;
+  } else if (linesCleared === 4) {
+    newB2B = true;
   }
 
   if (newB2B && isBackToBack) {
     basePoints = Math.floor(basePoints * 1.5);
   }
 
-  // Combo bonus: 50 * combo * level
+  // Combo bonus on consecutive line wipes
   const comboBonus = combo > 0 ? 50 * combo * level : 0;
 
   return {
