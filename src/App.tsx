@@ -62,6 +62,8 @@ import { HomeScreen } from './components/HomeScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { DailyChallengeModal } from './components/DailyChallengeModal';
 import { TermsModal } from './components/TermsModal';
+import { GameDetailsModal } from './components/GameDetailsModal';
+import { Home, SlidersHorizontal, Pause, Play, RotateCcw } from 'lucide-react';
 import { getDailyChallenge, recordChallengeProgress } from './utils/dailyChallenge';
 import { DailyChallenge, Badge } from './types/challenge';
 
@@ -170,6 +172,7 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isInstallOpen, setIsInstallOpen] = useState(false);
+  const [isGameDetailsOpen, setIsGameDetailsOpen] = useState(false);
   const [lastSavedScoreId, setLastSavedScoreId] = useState<string | undefined>();
 
   // Terms & Conditions Agreement State
@@ -362,7 +365,7 @@ export default function App() {
     spawnPiece();
   }, [ensureNextQueue, settings.musicEnabled, settings.musicMode, spawnPiece]);
 
-  // Guarded Start Game: Checks Terms agreement and 2-game guest limitation
+  // Guarded Start Game: Checks 2-game guest limitation (terms are accepted during sign in, not before)
   const requestStartGame = useCallback(
     (mode?: GameMode) => {
       const targetMode = mode || gameMode;
@@ -370,19 +373,7 @@ export default function App() {
         setGameMode(targetMode);
       }
 
-      // Step 1: User must agree to all terms and conditions before start of game
-      const termsAgreed =
-        hasAgreedToTerms ||
-        (typeof window !== 'undefined' &&
-          localStorage.getItem('blocato_terms_agreed_v1') === 'true');
-
-      if (!termsAgreed) {
-        setPendingModeStart(targetMode);
-        setIsTermsOpen(true);
-        return;
-      }
-
-      // Step 2: After 2 games sign up is mandatory, only sign in candidate is available to play game
+      // After 2 games sign up is mandatory, only signed-in candidate is available to play game
       if (!currentUser) {
         const playedCount = parseInt(
           (typeof window !== 'undefined' &&
@@ -400,10 +391,10 @@ export default function App() {
         }
       }
 
-      // Start game
+      // Start game directly
       handleStartGame();
     },
-    [gameMode, hasAgreedToTerms, currentUser, guestGamesCount, handleStartGame]
+    [gameMode, currentUser, guestGamesCount, handleStartGame]
   );
 
   // Lock Active Piece and Process Clears
@@ -832,7 +823,7 @@ export default function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         if (gameStatusRef.current === 'idle') {
-          handleStartGame();
+          requestStartGame();
           return;
         }
         if (gameStatusRef.current === 'playing') {
@@ -849,7 +840,7 @@ export default function App() {
 
       if (e.code === 'KeyR') {
         e.preventDefault();
-        handleStartGame();
+        requestStartGame();
         return;
       }
 
@@ -881,7 +872,7 @@ export default function App() {
   }, [
     hardDrop,
     handleTogglePause,
-    handleStartGame,
+    requestStartGame,
     moveHorizontal,
     softDrop,
     rotatePiece,
@@ -948,13 +939,274 @@ export default function App() {
           : 'bg-slate-950 text-slate-100'
       }`}
     >
-      {/* 1. Universal Top Navigation Bar */}
-      <Header
-        currentMode={gameMode}
+      {/* Pagewise Visuals */}
+      {currentView === 'home' ? (
+        /* SCREEN 1: ALL ABOUT THE GAME (Arcade Hub, Features, Rules, Scoring, Modes, Challenges) */
+        <div className="flex-1 flex flex-col justify-between min-h-screen">
+          <Header
+            currentMode={gameMode}
+            onSelectMode={handleSelectMode}
+            gameStatus={gameStatus}
+            onTogglePause={handleTogglePause}
+            onRestart={() => requestStartGame(gameMode)}
+            soundEnabled={settings.soundEnabled}
+            onToggleSound={() =>
+              handleUpdateSettings({ soundEnabled: !settings.soundEnabled })
+            }
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={() =>
+              handleUpdateSettings({ musicEnabled: !settings.musicEnabled })
+            }
+            onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenHelp={() => setIsHelpOpen(true)}
+            onOpenInstall={() => setIsInstallOpen(true)}
+            userProfile={userProfile}
+            onOpenProfile={() => setIsProfileOpen(true)}
+            currentUser={currentUser}
+            onOpenAuth={() => {
+              setAuthMode('signin');
+              setIsAuthMandatory(false);
+              setIsAuthOpen(true);
+            }}
+            onSignOut={handleSignOut}
+            onOpenShare={() => handleOpenShare()}
+            onGoHome={() => setCurrentView('home')}
+            onOpenDailyChallenge={() => setIsChallengeOpen(true)}
+            isDailyChallengeCompleted={dailyChallenge.completed}
+            theme={settings.theme}
+          />
+
+          <HomeScreen
+            onPlayMode={(mode) => requestStartGame(mode)}
+            onOpenDailyChallenge={() => setIsChallengeOpen(true)}
+            onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+            onOpenProfile={() => setIsProfileOpen(true)}
+            onOpenHowToPlay={() => setIsHelpOpen(true)}
+            onOpenTerms={() => setIsTermsOpen(true)}
+            onOpenAuth={() => {
+              setAuthMode('signup');
+              setIsAuthMandatory(!currentUser && guestGamesCount >= 2);
+              setIsAuthOpen(true);
+            }}
+            currentUser={currentUser}
+            guestGamesPlayed={guestGamesCount}
+            userProfile={userProfile}
+            dailyChallenge={dailyChallenge}
+            themeConfig={currentThemeConfig}
+            topScore={topScore}
+          />
+
+          <footer className="w-full text-center px-4 py-3 text-[10px] font-mono text-slate-500 border-t border-slate-800/40 bg-slate-950/90">
+            BLOCATO<span className="text-amber-500/80">®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved. Line wipe multipliers: 1L 1x · 2L 2x · 3L 3x · 4L 4x.
+          </footer>
+        </div>
+      ) : (
+        /* SCREEN 2: DEDICATED FULLSCREEN GAMEPLAY (HUD with Scores, Responsive Board, Touch Controls, Hidden Bit Details behind Menu) */
+        <div
+          className={`fixed inset-0 w-full h-[100dvh] max-h-[100dvh] overflow-hidden flex flex-col justify-between z-20 select-none ${
+            isGameboy ? 'bg-[#8b956d] text-[#1e2816]' : 'bg-slate-950 text-slate-100'
+          }`}
+        >
+          {/* Top Gameplay Bar: Home, Score, Level, Lines, Pause, Menu / Details Button */}
+          <header className="w-full shrink-0 px-2 sm:px-4 py-1.5 border-b border-slate-800/60 bg-slate-900/80 backdrop-blur-md flex items-center justify-between gap-2 shadow-md">
+            {/* Left: Home / Exit back to Screen 1 */}
+            <button
+              onClick={() => {
+                soundEngine.playButtonClick();
+                setCurrentView('home');
+              }}
+              className="flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700 text-xs font-mono font-bold text-slate-200 transition-all active:scale-95 shadow-sm"
+              title="Return to Game Overview / Home Screen"
+            >
+              <Home className="w-3.5 h-3.5" />
+              <span className="hidden xs:inline">Home</span>
+            </button>
+
+            {/* Center: Live Score & Level & Lines HUD */}
+            <div className="flex items-center gap-2 sm:gap-4 font-mono">
+              <div className="flex flex-col items-center">
+                <span className="text-[9px] uppercase tracking-wider text-slate-400 font-semibold leading-none">
+                  Score
+                </span>
+                <span className="text-sm sm:text-base font-black text-amber-400 tabular-nums leading-tight">
+                  {stats.score.toLocaleString()}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1 sm:gap-1.5 text-xs font-bold">
+                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-cyan-300">
+                  Lv {stats.level}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300">
+                  {gameMode === 'sprint' ? `${stats.lines}/40` : `${stats.lines}L`}
+                </span>
+              </div>
+            </div>
+
+            {/* Right: Controls & Details / Menu button */}
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={handleTogglePause}
+                className="p-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-200 transition-all active:scale-95"
+                title={gameStatus === 'paused' ? 'Resume Game' : 'Pause Game'}
+              >
+                {gameStatus === 'paused' ? (
+                  <Play className="w-3.5 h-3.5 fill-current text-emerald-400" />
+                ) : (
+                  <Pause className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              <button
+                onClick={() => requestStartGame(gameMode)}
+                className="p-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-200 transition-all active:scale-95"
+                title="Restart Game"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Menu / Details button: displays the hidden bit statistics and options */}
+              <button
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  setIsGameDetailsOpen(true);
+                }}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-mono font-bold text-cyan-300 transition-all active:scale-95 shadow-sm shadow-cyan-500/10"
+                title="Open Game Details, Multipliers & Settings Menu"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span className="hidden xs:inline">Details</span>
+              </button>
+            </div>
+          </header>
+
+          {/* Center Playfield: Responsive Hold, Matrix Grid, Next Queue */}
+          <main className="flex-1 flex items-center justify-center p-1 sm:p-2 w-full overflow-hidden">
+            <div className="flex items-center justify-center gap-1.5 sm:gap-3 md:gap-6 w-full max-w-4xl">
+              {/* Left: Hold Queue */}
+              <div className="flex flex-col items-center shrink-0">
+                <HoldQueue
+                  holdPiece={holdPiece}
+                  canHold={canHold}
+                  themeConfig={currentThemeConfig}
+                  onHoldClick={holdCurrentPiece}
+                />
+              </div>
+
+              {/* Center: Tetris Matrix */}
+              <div className="flex flex-col items-center shrink-0">
+                <TetrisBoard
+                  board={board}
+                  activePiece={activePiece}
+                  ghostPos={ghostPos}
+                  clearingRows={clearingRows}
+                  screenShake={screenShake}
+                  gameStatus={gameStatus}
+                  gameMode={gameMode}
+                  themeConfig={currentThemeConfig}
+                  floatingText={floatingText}
+                  onStartGame={() => requestStartGame(gameMode)}
+                  onResumeGame={handleTogglePause}
+                  onSwipeMove={(dx) => moveHorizontal(dx)}
+                  onHardDrop={hardDrop}
+                  onSoftDrop={softDrop}
+                  onRotateCW={() => rotatePiece(1)}
+                  onHold={holdCurrentPiece}
+                  gestureEnabled={settings.gestureControls}
+                  onOpenShare={() => handleOpenShare()}
+                />
+              </div>
+
+              {/* Right: Next Queue */}
+              <div className="flex flex-col items-center shrink-0">
+                <NextQueue
+                  queue={nextQueueDisplay}
+                  themeConfig={currentThemeConfig}
+                  count={3}
+                />
+              </div>
+            </div>
+          </main>
+
+          {/* Bottom Ergonomic Virtual Touch Controls */}
+          <footer className="w-full shrink-0 py-1 border-t border-slate-800/40 bg-slate-950/80 backdrop-blur-md flex flex-col items-center">
+            <TouchControls
+              onMoveLeft={() => moveHorizontal(-1)}
+              onMoveRight={() => moveHorizontal(1)}
+              onSoftDrop={softDrop}
+              onHardDrop={hardDrop}
+              onRotateCW={() => rotatePiece(1)}
+              onRotateCCW={() => rotatePiece(-1)}
+              onHold={holdCurrentPiece}
+              themeConfig={currentThemeConfig}
+              hapticEnabled={settings.hapticFeedback}
+              layout={settings.touchLayout}
+              dasMs={settings.das}
+              arrMs={settings.arr}
+            />
+          </footer>
+        </div>
+      )}
+
+      {/* Modals & Dialogs */}
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => {
+          setIsAuthOpen(false);
+          setIsAuthMandatory(false);
+          if (!currentUser && guestGamesCount >= 2) {
+            setCurrentView('home');
+          }
+        }}
+        onAuthSuccess={(user) => {
+          setCurrentUser(user);
+          setUserProfile(getUserProfile());
+          setIsAuthMandatory(false);
+          if (pendingModeStart) {
+            const m = pendingModeStart;
+            setPendingModeStart(null);
+            requestStartGame(m);
+          }
+        }}
+        themeConfig={currentThemeConfig}
+        initialMode={authMode}
+        isMandatory={isAuthMandatory}
+      />
+
+      <TermsModal
+        isOpen={isTermsOpen}
+        onAccept={() => {
+          setHasAgreedToTerms(true);
+          setIsTermsOpen(false);
+          if (pendingModeStart) {
+            const m = pendingModeStart;
+            setPendingModeStart(null);
+            requestStartGame(m);
+          } else {
+            requestStartGame(gameMode);
+          }
+        }}
+        onDecline={() => {
+          setIsTermsOpen(false);
+          setPendingModeStart(null);
+          setCurrentView('home');
+        }}
+        themeConfig={currentThemeConfig}
+      />
+
+      <GameDetailsModal
+        isOpen={isGameDetailsOpen}
+        onClose={() => setIsGameDetailsOpen(false)}
+        stats={stats}
+        highScore={topScore}
+        gameMode={gameMode}
         onSelectMode={handleSelectMode}
-        gameStatus={gameStatus}
-        onTogglePause={handleTogglePause}
         onRestart={() => requestStartGame(gameMode)}
+        onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+        onOpenShare={() => handleOpenShare()}
+        onOpenHelp={() => setIsHelpOpen(true)}
+        onOpenSettings={() => setIsSettingsOpen(true)}
         soundEnabled={settings.soundEnabled}
         onToggleSound={() =>
           handleUpdateSettings({ soundEnabled: !settings.soundEnabled })
@@ -963,209 +1215,8 @@ export default function App() {
         onToggleMusic={() =>
           handleUpdateSettings({ musicEnabled: !settings.musicEnabled })
         }
-        onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenHelp={() => setIsHelpOpen(true)}
-        onOpenInstall={() => setIsInstallOpen(true)}
-        userProfile={userProfile}
-        onOpenProfile={() => setIsProfileOpen(true)}
-        currentUser={currentUser}
-        onOpenAuth={() => {
-          setAuthMode('signin');
-          setIsAuthMandatory(false);
-          setIsAuthOpen(true);
-        }}
-        onSignOut={handleSignOut}
-        onOpenShare={() => handleOpenShare()}
-        onGoHome={() => setCurrentView('home')}
-        onOpenDailyChallenge={() => setIsChallengeOpen(true)}
-        isDailyChallengeCompleted={dailyChallenge.completed}
-        theme={settings.theme}
-      />
-
-      {/* 2. Main Viewport: Home Screen or Active Arcade Playfield */}
-      {currentView === 'home' ? (
-        <HomeScreen
-          onPlayMode={(mode) => requestStartGame(mode)}
-          onOpenDailyChallenge={() => setIsChallengeOpen(true)}
-          onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
-          onOpenProfile={() => setIsProfileOpen(true)}
-          onOpenHowToPlay={() => setIsHelpOpen(true)}
-          onOpenTerms={() => setIsTermsOpen(true)}
-          onOpenAuth={() => {
-            setAuthMode('signup');
-            setIsAuthMandatory(!currentUser && guestGamesCount >= 2);
-            setIsAuthOpen(true);
-          }}
-          currentUser={currentUser}
-          guestGamesPlayed={guestGamesCount}
-          userProfile={userProfile}
-          dailyChallenge={dailyChallenge}
-          themeConfig={currentThemeConfig}
-          topScore={topScore}
-        />
-      ) : (
-        <main className="flex-1 flex flex-col items-center justify-center p-2 sm:p-4 max-w-7xl mx-auto w-full">
-          <div className="w-full flex flex-col lg:flex-row items-center lg:items-start justify-center gap-4 lg:gap-8">
-            {/* Left Wing (Desktop): Hold Queue & Quick Guide */}
-            <div className="hidden lg:flex flex-col gap-4 w-44 items-end">
-              <HoldQueue
-                holdPiece={holdPiece}
-                canHold={canHold}
-                themeConfig={currentThemeConfig}
-                onHoldClick={holdCurrentPiece}
-              />
-
-              {/* Quick Keyboard Guide */}
-              <div
-                className={`p-3 rounded-xl w-full text-[11px] select-none ${
-                  isGameboy
-                    ? 'bg-[#8b956d] border border-[#2b3820]/40 text-[#1e2816]'
-                    : 'bg-slate-900/60 border border-slate-800 text-slate-400'
-                }`}
-              >
-                <span className="font-bold font-mono uppercase tracking-wider block mb-2 text-slate-300">
-                  Controls
-                </span>
-                <div className="space-y-1.5 font-mono">
-                  <div className="flex justify-between">
-                    <span>Move</span>
-                    <span className="text-cyan-400 font-bold">← / →</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Rotate</span>
-                    <span className="text-cyan-400 font-bold">↑ / Z</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Soft Drop</span>
-                    <span className="text-cyan-400 font-bold">↓</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Hard Drop</span>
-                    <span className="text-rose-400 font-bold">Space</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Hold</span>
-                    <span className="text-amber-400 font-bold">C</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Mobile Top Bar (Hold & Next Mini previews for Mobile) */}
-            <div className="flex lg:hidden items-center justify-between w-full max-w-[320px] px-1 gap-2 mb-1">
-              <HoldQueue
-                holdPiece={holdPiece}
-                canHold={canHold}
-                themeConfig={currentThemeConfig}
-                onHoldClick={holdCurrentPiece}
-              />
-
-              {/* Mobile Compact Stats */}
-              <div
-                className={`px-3 py-2 rounded-xl flex-1 flex flex-col items-center justify-center text-center ${
-                  isGameboy
-                    ? 'bg-[#8b956d] border-2 border-[#2b3820]'
-                    : 'bg-slate-900/90 border border-slate-800'
-                }`}
-              >
-                <span className="text-[10px] uppercase font-mono text-slate-400">
-                  Score
-                </span>
-                <div className="text-lg font-bold font-mono tabular-nums text-amber-400">
-                  {stats.score.toLocaleString()}
-                </div>
-                <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300 mt-0.5">
-                  <span>Lv {stats.level}</span>
-                  <span>·</span>
-                  <span className="text-cyan-400">
-                    {gameMode === 'sprint' ? `${stats.lines}/40` : `${stats.lines}L`}
-                  </span>
-                </div>
-              </div>
-
-              <NextQueue
-                queue={nextQueueDisplay}
-                themeConfig={currentThemeConfig}
-                count={2}
-              />
-            </div>
-
-            {/* Center Column: Tetris Matrix Playfield */}
-            <div className="flex flex-col items-center">
-              <TetrisBoard
-                board={board}
-                activePiece={activePiece}
-                ghostPos={ghostPos}
-                clearingRows={clearingRows}
-                screenShake={screenShake}
-                gameStatus={gameStatus}
-                gameMode={gameMode}
-                themeConfig={currentThemeConfig}
-                floatingText={floatingText}
-                onStartGame={handleStartGame}
-                onResumeGame={handleTogglePause}
-                onSwipeMove={(dx) => moveHorizontal(dx)}
-                onHardDrop={hardDrop}
-                onSoftDrop={softDrop}
-                onRotateCW={() => rotatePiece(1)}
-                onHold={holdCurrentPiece}
-                gestureEnabled={settings.gestureControls}
-                onOpenShare={() => handleOpenShare()}
-              />
-            </div>
-
-            {/* Right Wing (Desktop): Next Queue & Game Stats */}
-            <div className="hidden lg:flex flex-col gap-4 w-44">
-              <NextQueue
-                queue={nextQueueDisplay}
-                themeConfig={currentThemeConfig}
-                count={4}
-              />
-
-              <GameStats
-                stats={stats}
-                highScore={topScore}
-                gameMode={gameMode}
-                themeConfig={currentThemeConfig}
-                onOpenShare={() => handleOpenShare()}
-              />
-            </div>
-          </div>
-        </main>
-      )}
-
-      {/* 3. Bottom Ergonomic Touch Controls & Registered Trademark Notice */}
-      <footer className="w-full shrink-0 py-1 border-t border-slate-800/40 bg-slate-950/70 backdrop-blur-md flex flex-col items-center">
-        <TouchControls
-          onMoveLeft={() => moveHorizontal(-1)}
-          onMoveRight={() => moveHorizontal(1)}
-          onSoftDrop={softDrop}
-          onHardDrop={hardDrop}
-          onRotateCW={() => rotatePiece(1)}
-          onRotateCCW={() => rotatePiece(-1)}
-          onHold={holdCurrentPiece}
-          themeConfig={currentThemeConfig}
-          hapticEnabled={settings.hapticFeedback}
-          layout={settings.touchLayout}
-          dasMs={settings.das}
-          arrMs={settings.arr}
-        />
-        <div className="w-full text-center px-4 py-1 text-[10px] font-mono text-slate-500 border-t border-slate-800/30">
-          BLOCATO<span className="text-amber-500/80">®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved. Unauthorized cloning or distribution requires prior written permission.
-        </div>
-      </footer>
-
-      {/* Modals & Dialogs */}
-      <AuthModal
-        isOpen={isAuthOpen}
-        onClose={() => setIsAuthOpen(false)}
-        onAuthSuccess={(user) => {
-          setCurrentUser(user);
-          setUserProfile(getUserProfile());
-        }}
         themeConfig={currentThemeConfig}
-        initialMode={authMode}
+        userProfile={userProfile}
       />
 
       <ScoreShareModal
@@ -1186,6 +1237,7 @@ export default function App() {
         onOpenAuth={() => {
           setIsProfileOpen(false);
           setAuthMode('signup');
+          setIsAuthMandatory(!currentUser && guestGamesCount >= 2);
           setIsAuthOpen(true);
         }}
         onOpenShare={() =>
@@ -1205,9 +1257,7 @@ export default function App() {
         userProfile={userProfile}
         onStartChallenge={() => {
           setIsChallengeOpen(false);
-          setGameMode('marathon');
-          handleStartGame();
-          setCurrentView('game');
+          requestStartGame('marathon');
         }}
         onShareBadge={() => {
           setIsChallengeOpen(false);
@@ -1270,10 +1320,16 @@ export default function App() {
         stats={stats}
         mode={gameMode}
         themeConfig={currentThemeConfig}
-        onPlayAgain={handleStartGame}
+        onPlayAgain={() => requestStartGame(gameMode)}
         onSaveScoreAndOpenLeaderboard={handleSaveScoreAndOpenLeaderboard}
         userProfile={userProfile}
         onOpenProfile={() => setIsProfileOpen(true)}
+        isGuestLimitReached={!currentUser && guestGamesCount >= 2}
+        onOpenAuth={() => {
+          setAuthMode('signup');
+          setIsAuthMandatory(true);
+          setIsAuthOpen(true);
+        }}
         onOpenShare={() =>
           handleOpenShare({
             playerName: userProfile.name,

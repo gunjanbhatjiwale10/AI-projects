@@ -15,15 +15,17 @@ A fast-paced, retro-modern block puzzle arcade game built for high performance o
 - **Lock Delay (0.5s)**: Up to 15 movement or rotation resets before block lock.
 - **Ghost Piece Projection**: Real-time translucent target showing exact landing coordinates.
 - **Hold & Next Queues**: 1-swap lock delay hold queue and 4-piece upcoming preview pipeline.
-- **Comprehensive Scoring**:
-  - Single: $100 \times \text{Level}$
-  - Double: $300 \times \text{Level}$
-  - Triple: $500 \times \text{Level}$
-  - **Blocato (Quad Clear)**: $800 \times \text{Level}$ (with 1.5× Back-to-Back multiplier)
-  - **T-Spins**: 3-corner rule detection with specialized bonus points
-  - **Combos**: Sequential line clear multipliers
+- **Revised Line Wipe Scoring**:
+  - **1 Line Wipe (1x)**: $100 \times \text{Level}$ (1x multiplier)
+  - **2 Line Wipe (2x)**: $200 \times \text{Level}$ (2x multiplier)
+  - **3 Line Wipe (3x)**: $300 \times \text{Level}$ (3x multiplier)
+  - **4 Line Wipe (4x Quad Blocato)**: $400 \times \text{Level}$ (4x multiplier, 1.5× with Back-to-Back)
+  - **T-Spins**: Master rotation kick bonus with line wipe multiplier
+  - **Combos**: Sequential line wipe multiplier chains ($50 \times \text{Combo} \times \text{Level}$)
 
-### 2. Game Modes
+### 2. Player Agreement & 2-Game Guest Limit
+- **Mandatory Terms & Conditions Agreement**: Players must review and accept the official Blocato® Arcade Terms of Service, Fair Play Line Wipe Scoring Rules, and Registered Trademark Notice prior to starting their first game.
+- **2-Game Guest Pass**: Unregistered guests can experience 2 trial games. After 2 games are completed, player registration (sign-in or sign-up) is **mandatory**; only signed-in candidates can start new games, save scores, and compete on the leaderboard.
 - **Marathon**: Classic 15-level progression with dynamic gravity scaling.
 - **Sprint (40 Lines)**: Speedrun race with high-resolution millisecond timer.
 - **Ultra (2 Minutes)**: 120-second score attack countdown.

@@ -3,6 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <script>
+      // Suppress Vite HMR WebSocket connection failure noise in preview iframe
+      (function() {
+        const origError = console.error;
+        console.error = function(...args) {
+          if (args.length > 0 && typeof args[0] === 'string' && args[0].includes('[vite]')) {
+            return;
+          }
+          origError.apply(console, args);
+        };
+      })();
+    </script>
     <title>Blocato® Arcade</title>
     <meta name="description" content="Blocato® is a trademarked, fast-paced web block puzzle arcade with responsive touch and keyboard controls, customizable themes, 8-bit sound effects, and high score leaderboards." />
     <meta property="og:title" content="Blocato® Arcade" />

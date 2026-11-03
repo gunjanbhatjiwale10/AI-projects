@@ -146,7 +146,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           {currentUser ? (
             <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Signed In: {currentUser.name} ({currentUser.provider.toUpperCase()}) · Unlimited Arcade Play</span>
+              <span>Signed In: {currentUser.displayName} ({currentUser.provider.toUpperCase()}) · Unlimited Arcade Play</span>
             </span>
           ) : isGuestLimitReached ? (
             <button

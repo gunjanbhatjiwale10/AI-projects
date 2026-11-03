@@ -24,12 +24,11 @@ export const NextQueue: React.FC<NextQueueProps> = ({
 
   return (
     <div
-      className={`p-3 rounded-xl flex flex-col items-center gap-2 select-none ${
+      className={`p-1.5 sm:p-2.5 md:p-3 rounded-xl flex flex-col items-center gap-1.5 sm:gap-2 select-none w-14 sm:w-20 md:w-24 shrink-0 ${
         isGameboy
           ? 'bg-[#8b956d] border-2 border-[#2b3820] text-[#1e2816]'
           : 'bg-slate-900/80 border border-slate-800 text-slate-100 shadow-lg'
       }`}
-      style={{ minWidth: '96px' }}
     >
       <span className="text-[11px] font-bold font-arcade tracking-wide opacity-80 mb-1 self-start">
         NEXT

@@ -27,14 +27,13 @@ export const HoldQueue: React.FC<HoldQueueProps> = ({
     <div
       onClick={canHold ? onHoldClick : undefined}
       title={canHold ? 'Click to Hold piece (C)' : 'Hold locked until next piece'}
-      className={`p-3 rounded-xl flex flex-col items-center justify-between transition-all select-none ${
+      className={`p-1.5 sm:p-2.5 md:p-3 rounded-xl flex flex-col items-center justify-between transition-all select-none w-14 sm:w-20 md:w-24 shrink-0 ${
         canHold && holdPiece ? 'cursor-pointer hover:border-cyan-500/50' : ''
       } ${
         isGameboy
           ? 'bg-[#8b956d] border-2 border-[#2b3820] text-[#1e2816]'
           : 'bg-slate-900/80 border border-slate-800 text-slate-100 shadow-lg'
       }`}
-      style={{ minWidth: '96px', minHeight: '110px' }}
     >
       <div className="flex items-center justify-between w-full mb-1">
         <span className="text-[11px] font-bold font-arcade tracking-wide opacity-80">

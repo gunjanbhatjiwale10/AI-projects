@@ -24,6 +24,10 @@ import {
   Smartphone,
   Sparkles,
   ArrowRight,
+  FileText,
+  ShieldCheck,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 
@@ -53,6 +57,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [phoneNumber, setPhoneNumber] = useState(''); // Optional mobile number
   const [selectedSocial, setSelectedSocial] = useState<AuthProvider | null>(null);
   const [socialUsername, setSocialUsername] = useState('');
+  const [agreedTerms, setAgreedTerms] = useState(false);
+  const [showTermsDetails, setShowTermsDetails] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -70,12 +76,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   // Confirm Social Login
   const handleConfirmSocialLogin = (provider: AuthProvider) => {
     soundEngine.playButtonClick();
+
+    if (!agreedTerms) {
+      setError('Please review and check the Terms & Conditions agreement below before signing in.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
     try {
       setTimeout(() => {
         const user = signInWithSocial(provider, socialUsername, phoneNumber);
+        try {
+          localStorage.setItem('blocato_terms_agreed_v1', 'true');
+        } catch {
+          // ignore
+        }
         soundEngine.playLevelUp();
         setLoading(false);
         onAuthSuccess(user);
@@ -92,6 +109,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     soundEngine.playButtonClick();
     setError(null);
+
+    if (!agreedTerms) {
+      setError('Please review and check the Terms & Conditions agreement below before signing in.');
+      return;
+    }
 
     if (!email.trim() || !password.trim()) {
       setError('Please provide both email and password.');
@@ -112,6 +134,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           user = signUpWithEmail(name, email, password, phoneNumber);
         } else {
           user = signInWithEmail(email, password);
+        }
+        try {
+          localStorage.setItem('blocato_terms_agreed_v1', 'true');
+        } catch {
+          // ignore
         }
         soundEngine.playLevelUp();
         setLoading(false);
@@ -268,6 +295,50 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </span>
               </div>
 
+              {/* Terms and Conditions Agreement during Sign In / Sign Up */}
+              <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-left space-y-2">
+                <label className="flex items-start gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={agreedTerms}
+                    onChange={(e) => setAgreedTerms(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-cyan-400 focus:ring-offset-0 cursor-pointer"
+                  />
+                  <span className="text-[11px] text-slate-300 leading-tight">
+                    I agree to the <strong className="text-cyan-400">Blocato® Terms & Conditions</strong> and Fair Play line wipe scoring rules (1x, 2x, 3x, 4x multipliers).
+                  </span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTermsDetails(!showTermsDetails)}
+                  className="w-full flex items-center justify-between text-[10px] font-mono text-cyan-400 hover:text-cyan-300 pt-1 border-t border-slate-800/80"
+                >
+                  <span className="flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                    <span>{showTermsDetails ? 'Hide Terms Summary' : 'Read Key Terms & Rules'}</span>
+                  </span>
+                  {showTermsDetails ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
+
+                {showTermsDetails && (
+                  <div className="text-[10px] text-slate-400 space-y-1.5 pt-1.5 border-t border-slate-800/50">
+                    <p className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                      <span><strong>2-Game Guest Limit:</strong> Registration is mandatory after 2 games to preserve leaderboard integrity.</span>
+                    </p>
+                    <p className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                      <span><strong>Scoring System:</strong> Line wipe points = 1 line 1x, 2 lines 2x, 3 lines 3x, 4 lines 4x.</span>
+                    </p>
+                    <p className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                      <span><strong>Account Security:</strong> Your gamer ID and cloud high scores are protected across devices.</span>
+                    </p>
+                  </div>
+                )}
+              </div>
+
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
@@ -279,8 +350,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleConfirmSocialLogin(selectedSocial)}
-                  disabled={loading}
-                  className="flex-1 py-2 px-4 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center gap-1.5 shadow-md shadow-cyan-500/20"
+                  disabled={loading || !agreedTerms}
+                  className={`flex-1 py-2 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-md transition-all ${
+                    agreedTerms
+                      ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/20'
+                      : 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                  }`}
                 >
                   {loading ? (
                     <span>Connecting...</span>
@@ -487,16 +562,64 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </span>
                 </div>
 
+                {/* Terms and Conditions Agreement during Sign In / Sign Up */}
+                <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-left space-y-2">
+                  <label className="flex items-start gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={agreedTerms}
+                      onChange={(e) => setAgreedTerms(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-cyan-400 focus:ring-offset-0 cursor-pointer"
+                    />
+                    <span className="text-[11px] text-slate-300 leading-tight">
+                      I agree to the <strong className="text-cyan-400">Blocato® Terms & Conditions</strong> and Fair Play line wipe scoring rules (1x, 2x, 3x, 4x multipliers).
+                    </span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowTermsDetails(!showTermsDetails)}
+                    className="w-full flex items-center justify-between text-[10px] font-mono text-cyan-400 hover:text-cyan-300 pt-1 border-t border-slate-800/80"
+                  >
+                    <span className="flex items-center gap-1">
+                      <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                      <span>{showTermsDetails ? 'Hide Terms Summary' : 'Read Key Terms & Rules'}</span>
+                    </span>
+                    {showTermsDetails ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                  </button>
+
+                  {showTermsDetails && (
+                    <div className="text-[10px] text-slate-400 space-y-1.5 pt-1.5 border-t border-slate-800/50">
+                      <p className="flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                        <span><strong>2-Game Guest Limit:</strong> Sign-up is mandatory after 2 games to preserve leaderboard integrity.</span>
+                      </p>
+                      <p className="flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                        <span><strong>Scoring Multipliers:</strong> 1 line wipe = 1x, 2 lines = 2x, 3 lines = 3x, 4 lines = 4x.</span>
+                      </p>
+                      <p className="flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        <span><strong>Account Security:</strong> Your gamer ID and cloud high scores are protected across devices.</span>
+                      </p>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="submit"
-                  disabled={loading}
-                  className="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center gap-1.5 shadow-md shadow-cyan-500/20 transition-all active:scale-95"
+                  disabled={loading || !agreedTerms}
+                  className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-md transition-all active:scale-95 ${
+                    agreedTerms
+                      ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/20'
+                      : 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                  }`}
                 >
                   {loading ? (
                     <span>Processing...</span>
                   ) : (
                     <>
-                      <span>{tab === 'signup' ? 'Create Free Account' : 'Sign In to Blocato®'}</span>
+                      <span>{tab === 'signup' ? 'Agree & Create Free Account' : 'Agree & Sign In'}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </>
                   )}

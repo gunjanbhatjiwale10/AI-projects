@@ -243,8 +243,8 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
         className="grid grid-cols-10 gap-[1px] relative rounded overflow-hidden"
         style={{
           backgroundColor: themeConfig.boardBg,
-          width: 'min(76vw, 300px)',
-          height: 'min(152vw, 600px)',
+          width: 'min(calc(min(calc(100dvh - 190px), 530px, 65vh) * 0.5), 78vw)',
+          height: 'calc(min(calc(min(calc(100dvh - 190px), 530px, 65vh) * 0.5), 78vw) * 2)',
           border: `2px solid ${isGameboy ? '#2b3820' : 'rgba(56, 189, 248, 0.25)'}`,
         }}
       >
