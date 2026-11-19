@@ -1,0 +1,341 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'gunjan.bhatjiwale@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'gunjan.bhatjiwale@gmail.com'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap Helpers)
+    // =========================================================================
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'provider', 'role', 'accountStatus',
+          'termsAcceptedAt', 'guestMigrated', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'phoneNumber', 'provider', 'role', 'accountStatus',
+          'termsAcceptedAt', 'guestMigrated', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32))
+        && data.provider in ['google', 'email']
+        && data.role in ['player', 'admin']
+        && data.accountStatus in ['active', 'deletion_requested', 'deleted']
+        && data.termsAcceptedAt is string && data.termsAcceptedAt.size() >= 10 && data.termsAcceptedAt.size() <= 64
+        && data.guestMigrated is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerProfile(data) {
+      return data.keys().hasAll([
+          'userId', 'displayName', 'avatar', 'title', 'badges', 'xp', 'version', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'avatar', 'title', 'badges', 'xp', 'version', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30
+        && data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 2500
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 40
+        && data.badges is list && data.badges.size() <= 20
+        && (data.badges.size() == 0 || (data.badges[0] is string && data.badges[0].size() <= 64))
+        && data.xp is int && data.xp >= 0 && data.xp <= 1000000
+        && data.version is int && data.version >= 1 && data.version <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateUserData(data) {
+      return data.keys().hasAll(['userId', 'kind', 'version', 'data', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'kind', 'version', 'data', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.kind in ['settings', 'daily_challenge']
+        && data.version is int && data.version >= 1 && data.version <= 1000000
+        && data.data is map && data.data.size() <= 40
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGuestMigration(data) {
+      return data.keys().hasAll([
+          'userId', 'migrationKey', 'migratedScoreCount', 'migratedSettings', 'migratedProfile', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'migrationKey', 'migratedScoreCount', 'migratedSettings', 'migratedProfile', 'createdAt'
+        ])
+        && isValidId(data.userId)
+        && isValidId(data.migrationKey)
+        && data.migratedScoreCount is int && data.migratedScoreCount >= 0 && data.migratedScoreCount <= 500
+        && data.migratedSettings is bool
+        && data.migratedProfile is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidScoreSubmission(data) {
+      return data.keys().hasAll([
+          'userId', 'playerName', 'avatar', 'mode', 'verifiedScore', 'lines', 'level',
+          'elapsedMs', 'validationStatus', 'reasonCodes', 'sessionId',
+          'verificationSignature', 'rulesetVersion', 'date', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'playerName', 'avatar', 'mode', 'verifiedScore', 'lines', 'level',
+          'elapsedMs', 'validationStatus', 'reasonCodes', 'sessionId',
+          'verificationSignature', 'rulesetVersion', 'date', 'createdAt'
+        ])
+        && isValidId(data.userId)
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 30
+        && data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 2500
+        && data.mode in ['marathon', 'sprint', 'ultra', 'zen']
+        && data.verifiedScore is int && data.verifiedScore >= 0 && data.verifiedScore <= 50000000
+        && data.lines is int && data.lines >= 0 && data.lines <= 100000
+        && data.level is int && data.level >= 1 && data.level <= 99
+        && data.elapsedMs is int && data.elapsedMs >= 0 && data.elapsedMs <= 86400000
+        && data.validationStatus in ['verified', 'flagged', 'local_migrated']
+        && data.reasonCodes is list && data.reasonCodes.size() <= 10
+        && (data.reasonCodes.size() == 0 || (data.reasonCodes[0] is string && data.reasonCodes[0].size() <= 64))
+        && isValidId(data.sessionId)
+        && data.verificationSignature is string && data.verificationSignature.size() >= 1 && data.verificationSignature.size() <= 128
+        && data.rulesetVersion is string && data.rulesetVersion.size() >= 1 && data.rulesetVersion.size() <= 32
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAt is timestamp
+        // Zen mode can never be marked verified for official competitive leaderboards
+        && (data.mode != 'zen' || data.validationStatus != 'verified')
+        // Verified competitive runs must provide a full 64-char hex verification signature
+        && (data.validationStatus != 'verified' || (data.verificationSignature.size() == 64 && data.verificationSignature.matches('^[a-f0-9]{64}$')));
+    }
+
+    // =========================================================================
+    // Collection: /admins/{userId}
+    // =========================================================================
+    match /admins/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list, create, update, delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: /users/{userId} (PII-Isolated Private Account Document)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().role == 'player'
+        && incoming().accountStatus == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedOwner(userId)
+            && existing().accountStatus != 'deleted'
+            && incoming().role == existing().role
+            && (
+              // Action: Update contact/terms/migration status
+              (
+                incoming().accountStatus == existing().accountStatus
+                && incoming().diff(existing()).affectedKeys().hasOnly(['phoneNumber', 'termsAcceptedAt', 'guestMigrated', 'updatedAt'])
+              )
+              ||
+              // Action: Request or complete account deletion
+              (
+                incoming().accountStatus in ['deletion_requested', 'deleted']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'phoneNumber', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // Subcollection: /users/{userId}/private/{docId} (Master Gate)
+      match /private/{docId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && docId in ['settings', 'daily_challenge'];
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && docId in ['settings', 'daily_challenge']
+          && isValidPrivateUserData(incoming())
+          && incoming().userId == request.auth.uid
+          && incoming().kind == docId
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && docId in ['settings', 'daily_challenge']
+          && isValidPrivateUserData(incoming())
+          && incoming().userId == existing().userId
+          && incoming().kind == existing().kind
+          && incoming().version >= existing().version
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['data', 'version', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && docId in ['settings', 'daily_challenge'];
+      }
+
+      // Subcollection: /users/{userId}/migrations/{migrationId} (Immutable Idempotency Log)
+      match /migrations/{migrationId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(migrationId);
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(migrationId)
+          && isValidGuestMigration(incoming())
+          && incoming().userId == request.auth.uid
+          && incoming().migrationKey == migrationId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // Collection: /profiles/{userId} (Public-Safe Player Profile — No PII)
+    // =========================================================================
+    match /profiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidPlayerProfile(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().version == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidPlayerProfile(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedOwner(userId)
+            && incoming().version >= existing().version
+            && (
+              // Action: Update display profile & avatar
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'title', 'version', 'updatedAt'])
+              ||
+              // Action: Append earned daily challenge badges/XP (monotonic)
+              (
+                incoming().xp >= existing().xp
+                && incoming().badges.size() >= existing().badges.size()
+                && incoming().diff(existing()).affectedKeys().hasOnly(['badges', 'xp', 'version', 'updatedAt'])
+              )
+              ||
+              // Action: Combined profile & badge sync (monotonic XP)
+              (
+                incoming().xp >= existing().xp
+                && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'title', 'badges', 'xp', 'version', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(userId) && (isVerifiedOwner(userId) || isAdmin());
+    }
+
+    // =========================================================================
+    // Collection: /scores/{scoreId} (Official Verified & Personal Score Ledger)
+    // =========================================================================
+    match /scores/{scoreId} {
+      allow get: if isValidId(scoreId) && (
+        (existing().validationStatus == 'verified' && existing().mode in ['marathon', 'sprint', 'ultra'])
+        || (isSignedIn() && existing().userId == request.auth.uid)
+        || isAdmin()
+      );
+
+      // Secure list query: strictly enforced via resource.data without get()/exists()
+      allow list: if
+        (resource.data.validationStatus == 'verified' && resource.data.mode in ['marathon', 'sprint', 'ultra'])
+        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(scoreId)
+        && isValidScoreSubmission(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      // Immutable for players; only verified admins can moderate/delete
+      allow update: if isAdmin()
+        && isValidId(scoreId)
+        && isValidScoreSubmission(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['validationStatus', 'reasonCodes']);
+
+      allow delete: if isAdmin() && isValidId(scoreId);
+    }
+  }
+}

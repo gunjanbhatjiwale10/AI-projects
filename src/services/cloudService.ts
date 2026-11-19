@@ -1,0 +1,793 @@
+/**
+ * Blocato® Arcade - Cloud Account, Profile, Guest Migration, Session Verification & Official Leaderboard Service
+ * Uses Firebase Auth (in-memory ID tokens), Firestore (hardened security rules), and verified Express session APIs.
+ */
+
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  Timestamp,
+} from 'firebase/firestore';
+import {
+  deleteUser,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signOut,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import type { AuthProvider, AuthUser } from '../types/auth';
+import type { GameMode, GameSettings, ScoreEntry, UserProfile } from '../types/tetris';
+import { CHALLENGE_POOL } from '../utils/dailyChallenge';
+import { resolveProfileConflict, type CloudProfileSnapshot } from '../sync/conflictResolution';
+import type { ClearEvent, VerificationResult } from '../server/antiCheat';
+
+export interface ActiveCompetitiveSession {
+  sessionId: string;
+  nonce: string;
+  mode: GameMode;
+  rulesetVersion: string;
+  startedAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface OfficialLeaderboardPage {
+  entries: ScoreEntry[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+const VALID_ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
+
+function sanitizeDocId(raw: string, fallbackPrefix = 'id'): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120);
+  if (cleaned && VALID_ID_REGEX.test(cleaned)) return cleaned;
+  return `${fallbackPrefix}_${Date.now()}`;
+}
+
+function clampString(val: string | undefined, maxLen: number, fallback: string): string {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return fallback;
+  return trimmed.slice(0, maxLen);
+}
+
+function clampAvatar(avatar: string | undefined): string {
+  if (!avatar || avatar.length > 2500) return 'preset:ninja';
+  return avatar;
+}
+
+function toIsoDate(dateStr?: string): string {
+  if (dateStr && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dateStr)) return dateStr;
+  return new Date().toISOString().split('T')[0];
+}
+
+function timestampToMs(ts: unknown): number {
+  if (ts instanceof Timestamp) return ts.toMillis();
+  if (typeof ts === 'number') return ts;
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isNaN(parsed) ? Date.now() : parsed;
+  }
+  return Date.now();
+}
+
+/**
+ * Retrieve fresh Firebase ID token directly from memory (never persisted to localStorage)
+ */
+export async function getActiveIdToken(forceRefresh = false): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
+export function resolveFirebaseProvider(fbUser: FirebaseUser): AuthProvider {
+  const hasGoogle = fbUser.providerData.some((p) => p.providerId === 'google.com');
+  return hasGoogle ? 'google' : 'email';
+}
+
+/**
+ * Bootstrap or load private /users/{uid} and public-safe /profiles/{uid} on sign-in.
+ */
+export async function ensureUserAccountAndProfile(
+  fbUser: FirebaseUser,
+  localProfile: UserProfile,
+  options?: { phoneNumber?: string; termsAcceptedAt?: string }
+): Promise<{ authUser: AuthUser; mergedProfile: UserProfile; needsGuestMigrationPrompt: boolean }> {
+  const uid = fbUser.uid;
+  const provider = resolveFirebaseProvider(fbUser);
+  const email = (fbUser.email || '').trim().toLowerCase();
+  const displayNameFallback = clampString(
+    fbUser.displayName || localProfile.name || email.split('@')[0],
+    30,
+    'Arcade Player'
+  );
+  const termsAcceptedAt = options?.termsAcceptedAt || new Date().toISOString();
+
+  // If email is not yet verified, Firestore rules block writes (by security design).
+  // Return an authenticated session shell with emailVerified=false so UI prompts verification cleanly.
+  if (!fbUser.emailVerified) {
+    return {
+      authUser: {
+        id: uid,
+        displayName: displayNameFallback,
+        email,
+        emailVerified: false,
+        phoneNumber: options?.phoneNumber?.trim() || undefined,
+        provider,
+        avatar: clampAvatar(localProfile.avatar),
+        title: clampString(localProfile.title, 40, 'Arcade Member'),
+        createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
+        isVerified: false,
+        accountStatus: 'active',
+        guestMigrated: false,
+      },
+      mergedProfile: {
+        ...localProfile,
+        name: displayNameFallback,
+      },
+      needsGuestMigrationPrompt: false,
+    };
+  }
+
+  const userDocRef = doc(db, 'users', uid);
+  const profileDocRef = doc(db, 'profiles', uid);
+
+  let guestMigrated = false;
+  let accountStatus: 'active' | 'deletion_requested' | 'deleted' = 'active';
+  let phoneNumber = options?.phoneNumber?.trim() || '';
+
+  // 1. Ensure /users/{uid} exists
+  try {
+    const userSnap = await getDoc(userDocRef);
+    if (!userSnap.exists()) {
+      const userPayload: Record<string, unknown> = {
+        uid,
+        email: clampString(email, 254, 'player@blocato.app'),
+        provider,
+        role: 'player',
+        accountStatus: 'active',
+        termsAcceptedAt: termsAcceptedAt.slice(0, 64),
+        guestMigrated: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (phoneNumber) {
+        userPayload.phoneNumber = phoneNumber.slice(0, 32);
+      }
+      await setDoc(userDocRef, userPayload);
+    } else {
+      const data = userSnap.data();
+      guestMigrated = Boolean(data.guestMigrated);
+      accountStatus = data.accountStatus || 'active';
+      phoneNumber = data.phoneNumber || phoneNumber;
+
+      if (options?.phoneNumber?.trim() && options.phoneNumber.trim() !== data.phoneNumber && accountStatus !== 'deleted') {
+        await updateDoc(userDocRef, {
+          phoneNumber: options.phoneNumber.trim().slice(0, 32),
+          updatedAt: serverTimestamp(),
+        });
+        phoneNumber = options.phoneNumber.trim().slice(0, 32);
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
+
+  // 2. Ensure /profiles/{uid} exists and resolve conflicts deterministically
+  let mergedProfile: UserProfile = { ...localProfile };
+  try {
+    const profileSnap = await getDoc(profileDocRef);
+    const localBadgeIds = (localProfile.badges || []).map((b) => b.id).slice(0, 20);
+
+    if (!profileSnap.exists()) {
+      const initialProfile = {
+        userId: uid,
+        displayName: displayNameFallback,
+        avatar: clampAvatar(localProfile.avatar),
+        title: clampString(localProfile.title, 40, 'Arcade Novice'),
+        badges: localBadgeIds,
+        xp: Math.max(0, Math.min(1000000, Math.round(localProfile.xp || 0))),
+        version: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(profileDocRef, initialProfile);
+      mergedProfile = {
+        name: initialProfile.displayName,
+        avatar: initialProfile.avatar,
+        title: initialProfile.title,
+        badges: localProfile.badges || [],
+        xp: initialProfile.xp,
+        version: 1,
+        updatedAt: new Date().toISOString(),
+      };
+    } else {
+      const remoteData = profileSnap.data();
+      const remoteSnapshot: CloudProfileSnapshot = {
+        displayName: remoteData.displayName || displayNameFallback,
+        avatar: remoteData.avatar || 'preset:ninja',
+        title: remoteData.title || 'Arcade Novice',
+        badges: Array.isArray(remoteData.badges) ? remoteData.badges : [],
+        xp: typeof remoteData.xp === 'number' ? remoteData.xp : 0,
+        version: typeof remoteData.version === 'number' ? remoteData.version : 1,
+        updatedAtMs: timestampToMs(remoteData.updatedAt),
+      };
+
+      const localSnapshot: CloudProfileSnapshot = {
+        displayName: clampString(localProfile.name, 30, displayNameFallback),
+        avatar: clampAvatar(localProfile.avatar),
+        title: clampString(localProfile.title, 40, 'Arcade Novice'),
+        badges: localBadgeIds,
+        xp: Math.max(0, Math.round(localProfile.xp || 0)),
+        version: localProfile.version || 0,
+        updatedAtMs: localProfile.updatedAt ? Date.parse(localProfile.updatedAt) || 0 : 0,
+      };
+
+      const { merged } = resolveProfileConflict(localSnapshot, remoteSnapshot);
+
+      // Rehydrate full Badge objects from CHALLENGE_POOL for UI display
+      const hydratedBadges = merged.badges
+        .map((badgeId) => {
+          const existingLocal = (localProfile.badges || []).find((b) => b.id === badgeId);
+          if (existingLocal) return existingLocal;
+          const match = CHALLENGE_POOL.find((c) => c.badgeReward.id === badgeId);
+          return match ? { ...match.badgeReward } : null;
+        })
+        .filter((b): b is NonNullable<typeof b> => b !== null);
+
+      mergedProfile = {
+        name: merged.displayName,
+        avatar: merged.avatar,
+        title: merged.title,
+        badges: hydratedBadges,
+        xp: merged.xp,
+        version: merged.version,
+        updatedAt: new Date(merged.updatedAtMs).toISOString(),
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `profiles/${uid}`);
+  }
+
+  return {
+    authUser: {
+      id: uid,
+      displayName: mergedProfile.name,
+      email,
+      emailVerified: true,
+      phoneNumber: phoneNumber || undefined,
+      provider,
+      avatar: mergedProfile.avatar,
+      title: mergedProfile.title || 'Arcade Novice',
+      createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
+      isVerified: true,
+      accountStatus,
+      guestMigrated,
+    },
+    mergedProfile,
+    needsGuestMigrationPrompt: !guestMigrated && accountStatus === 'active',
+  };
+}
+
+/**
+ * Sync updated profile to Firestore /profiles/{uid} with optimistic conflict resolution (US-007, US-012)
+ */
+export async function syncProfileToCloud(profile: UserProfile): Promise<UserProfile | null> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return null;
+
+  const uid = fbUser.uid;
+  const profileDocRef = doc(db, 'profiles', uid);
+
+  try {
+    const snap = await getDoc(profileDocRef);
+    const localBadgeIds = (profile.badges || []).map((b) => b.id).slice(0, 20);
+    const localSnapshot: CloudProfileSnapshot = {
+      displayName: clampString(profile.name, 30, 'Arcade Player'),
+      avatar: clampAvatar(profile.avatar),
+      title: clampString(profile.title, 40, 'Arcade Novice'),
+      badges: localBadgeIds,
+      xp: Math.max(0, Math.min(1000000, Math.round(profile.xp || 0))),
+      version: Math.max(1, (profile.version || 0) + 1),
+      updatedAtMs: Date.now(),
+    };
+
+    if (!snap.exists()) {
+      await setDoc(profileDocRef, {
+        userId: uid,
+        displayName: localSnapshot.displayName,
+        avatar: localSnapshot.avatar,
+        title: localSnapshot.title,
+        badges: localSnapshot.badges,
+        xp: localSnapshot.xp,
+        version: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { ...profile, version: 1, updatedAt: new Date().toISOString() };
+    }
+
+    const remoteData = snap.data();
+    const remoteSnapshot: CloudProfileSnapshot = {
+      displayName: remoteData.displayName || 'Arcade Player',
+      avatar: remoteData.avatar || 'preset:ninja',
+      title: remoteData.title || 'Arcade Novice',
+      badges: Array.isArray(remoteData.badges) ? remoteData.badges : [],
+      xp: typeof remoteData.xp === 'number' ? remoteData.xp : 0,
+      version: typeof remoteData.version === 'number' ? remoteData.version : 1,
+      updatedAtMs: timestampToMs(remoteData.updatedAt),
+    };
+
+    // Ensure local explicit save bumps version above remote for editable fields while preserving monotonic XP/badges
+    const { merged } = resolveProfileConflict(
+      { ...localSnapshot, version: Math.max(localSnapshot.version, remoteSnapshot.version + 1) },
+      remoteSnapshot
+    );
+
+    await updateDoc(profileDocRef, {
+      displayName: merged.displayName,
+      avatar: merged.avatar,
+      title: merged.title,
+      badges: merged.badges,
+      xp: merged.xp,
+      version: merged.version,
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      ...profile,
+      name: merged.displayName,
+      avatar: merged.avatar,
+      title: merged.title,
+      xp: merged.xp,
+      version: merged.version,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `profiles/${uid}`);
+  }
+}
+
+/**
+ * Sync private game settings to /users/{uid}/private/settings
+ */
+export async function syncSettingsToCloud(
+  settings: GameSettings,
+  version: number
+): Promise<number | null> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return null;
+  const uid = fbUser.uid;
+  const ref = doc(db, 'users', uid, 'private', 'settings');
+
+  try {
+    const snap = await getDoc(ref);
+    const nextVersion = snap.exists()
+      ? Math.max((snap.data().version || 1) + 1, version)
+      : Math.max(1, version);
+
+    const safeMap: Record<string, unknown> = {
+      soundVolume: settings.soundVolume,
+      musicVolume: settings.musicVolume,
+      soundEnabled: settings.soundEnabled,
+      musicEnabled: settings.musicEnabled,
+      musicMode: settings.musicMode,
+      aiVoiceEnabled: settings.aiVoiceEnabled,
+      ghostPiece: settings.ghostPiece,
+      gridLines: settings.gridLines,
+      screenShake: settings.screenShake,
+      hapticFeedback: settings.hapticFeedback,
+      theme: settings.theme,
+      das: settings.das,
+      arr: settings.arr,
+      touchLayout: settings.touchLayout,
+      gestureControls: settings.gestureControls,
+    };
+
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        userId: uid,
+        kind: 'settings',
+        version: nextVersion,
+        data: safeMap,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        version: nextVersion,
+        data: safeMap,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return nextVersion;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}/private/settings`);
+  }
+}
+
+/**
+ * Idempotent Guest-to-Account Migration (US-008)
+ * - Transfers local profile, settings, and historical local player scores.
+ * - Guest scores are strictly stored as validationStatus='local_migrated' (NEVER promoted to official verified rankings!).
+ * - Safe against retries using /users/{uid}/migrations/{migrationKey}.
+ */
+export async function migrateGuestDataToAccount(params: {
+  migrationKey: string;
+  localProfile: UserProfile;
+  localSettings: GameSettings;
+  localPlayerScores: ScoreEntry[];
+}): Promise<{ alreadyMigrated: boolean; migratedScores: number }> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) {
+    throw new Error('Please verify your email address before migrating local data.');
+  }
+
+  const uid = fbUser.uid;
+  const safeKey = sanitizeDocId(params.migrationKey, 'mig');
+  const migrationRef = doc(db, 'users', uid, 'migrations', safeKey);
+
+  try {
+    const existingMig = await getDoc(migrationRef);
+    if (existingMig.exists()) {
+      return {
+        alreadyMigrated: true,
+        migratedScores: existingMig.data().migratedScoreCount || 0,
+      };
+    }
+
+    // 1. Merge profile & settings to cloud
+    await syncProfileToCloud(params.localProfile);
+    await syncSettingsToCloud(params.localSettings, 1);
+
+    // 2. Migrate only actual local player historical scores (exclude sample Hall of Fame)
+    const eligibleScores = params.localPlayerScores
+      .filter((s) => s.isLocalPlayer && !s.isSample)
+      .slice(0, 50);
+
+    let migratedScores = 0;
+    for (const s of eligibleScores) {
+      const scoreDocId = sanitizeDocId(`mig_${uid.slice(0, 8)}_${s.id}`, 'migscore');
+      const scoreRef = doc(db, 'scores', scoreDocId);
+      const existingScore = await getDoc(scoreRef);
+      if (!existingScore.exists()) {
+        await setDoc(scoreRef, {
+          userId: uid,
+          playerName: clampString(s.playerName || params.localProfile.name, 30, 'Arcade Player'),
+          avatar: clampAvatar(s.avatar || params.localProfile.avatar),
+          mode: s.mode,
+          verifiedScore: Math.max(0, Math.min(50000000, Math.round(s.score || 0))),
+          lines: Math.max(0, Math.min(100000, Math.round(s.lines || 0))),
+          level: Math.max(1, Math.min(99, Math.round(s.level || 1))),
+          elapsedMs: Math.max(0, Math.min(86400000, Math.round(s.timeMs || 0))),
+          validationStatus: 'local_migrated',
+          reasonCodes: ['GUEST_LOCAL_MIGRATED'],
+          sessionId: scoreDocId,
+          verificationSignature: 'guest_migrated',
+          rulesetVersion: 'line-wipe-v1',
+          date: toIsoDate(s.date),
+          createdAt: serverTimestamp(),
+        });
+        migratedScores++;
+      }
+    }
+
+    // 3. Write immutable migration record & flag account migrated
+    await setDoc(migrationRef, {
+      userId: uid,
+      migrationKey: safeKey,
+      migratedScoreCount: migratedScores,
+      migratedSettings: true,
+      migratedProfile: true,
+      createdAt: serverTimestamp(),
+    });
+
+    await updateDoc(doc(db, 'users', uid), {
+      guestMigrated: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    return { alreadyMigrated: false, migratedScores };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}/migrations/${safeKey}`);
+  }
+}
+
+/**
+ * Account Recovery (US-009): Send password reset email
+ */
+export async function sendAccountPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+}
+
+/**
+ * Resend Email Verification for Email/Password accounts
+ */
+export async function resendAccountEmailVerification(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('No active account session found.');
+  }
+  await sendEmailVerification(auth.currentUser);
+}
+
+/**
+ * Confirmed Account Deletion (US-009):
+ * Marks /users/{uid} as deleted, removes public profile & private settings, revokes auth session.
+ */
+export async function deleteAccountAndData(): Promise<{ authDeleted: boolean }> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    throw new Error('You must be signed in to delete your account.');
+  }
+
+  const uid = fbUser.uid;
+  if (fbUser.emailVerified) {
+    try {
+      const userRef = doc(db, 'users', uid);
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        await updateDoc(userRef, {
+          accountStatus: 'deleted',
+          phoneNumber: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await deleteDoc(doc(db, 'profiles', uid)).catch(() => {});
+      await deleteDoc(doc(db, 'users', uid, 'private', 'settings')).catch(() => {});
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+    }
+  }
+
+  let authDeleted = false;
+  try {
+    await deleteUser(fbUser);
+    authDeleted = true;
+  } catch {
+    // If Firebase requires recent login for deleteUser, sign out immediately after marking deleted
+    await signOut(auth);
+  }
+
+  return { authDeleted };
+}
+
+// ============================================================================
+// Sprint 4: Competitive Sessions, Server Verification & Official Leaderboard
+// ============================================================================
+
+export async function startCompetitiveSession(
+  mode: GameMode
+): Promise<ActiveCompetitiveSession | null> {
+  const token = await getActiveIdToken();
+  if (!token) return null;
+
+  try {
+    const res = await fetch('/api/sessions/start', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ mode }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as ActiveCompetitiveSession;
+  } catch {
+    // Offline or unreachable — gameplay must NEVER be blocked!
+    return null;
+  }
+}
+
+export async function verifyAndPersistCompetitiveScore(params: {
+  sessionId?: string;
+  nonce?: string;
+  idempotencyKey: string;
+  mode: GameMode;
+  claimedScore: number;
+  claimedLines: number;
+  claimedLevel: number;
+  elapsedMs: number;
+  piecesDropped: number;
+  playerName: string;
+  avatar: string;
+  date: string;
+  events: ClearEvent[];
+  isVictory: boolean;
+  offlineFallback?: boolean;
+}): Promise<VerificationResult> {
+  const fbUser = auth.currentUser;
+  const token = await getActiveIdToken();
+  if (!fbUser || !token) {
+    throw new Error('Authentication required to submit competitive score.');
+  }
+
+  const res = await fetch('/api/sessions/verify', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      sessionId: params.sessionId,
+      nonce: params.nonce,
+      idempotencyKey: params.idempotencyKey,
+      mode: params.mode,
+      claimedScore: params.claimedScore,
+      claimedLines: params.claimedLines,
+      claimedLevel: params.claimedLevel,
+      elapsedMs: params.elapsedMs,
+      piecesDropped: params.piecesDropped,
+      events: params.events,
+      isVictory: params.isVictory,
+      offlineFallback: params.offlineFallback,
+    }),
+  });
+
+  const verification = (await res.json()) as VerificationResult;
+  if (!res.ok || !verification.accepted) {
+    return verification;
+  }
+
+  // Persist verified or flagged record to Firestore if user email is verified
+  if (fbUser.emailVerified) {
+    const scoreDocId = sanitizeDocId(verification.sessionId, 'score');
+    const scoreRef = doc(db, 'scores', scoreDocId);
+    try {
+      const existing = await getDoc(scoreRef);
+      if (!existing.exists()) {
+        await setDoc(scoreRef, {
+          userId: fbUser.uid,
+          playerName: clampString(params.playerName, 30, 'Arcade Player'),
+          avatar: clampAvatar(params.avatar),
+          mode: params.mode,
+          verifiedScore: verification.verifiedScore,
+          lines: verification.lines,
+          level: verification.level,
+          elapsedMs: verification.elapsedMs,
+          validationStatus: verification.validationStatus,
+          reasonCodes: verification.reasonCodes.slice(0, 10),
+          sessionId: scoreDocId,
+          verificationSignature: verification.verificationSignature,
+          rulesetVersion: verification.rulesetVersion,
+          date: toIsoDate(params.date),
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `scores/${scoreDocId}`);
+    }
+  }
+
+  return verification;
+}
+
+/**
+ * Fetch Official Global Leaderboard (US-015)
+ * - Strictly verified runs only (validationStatus == 'verified').
+ * - Excludes Zen mode.
+ * - Marathon & Ultra ranked by highest verifiedScore (deterministic tie-breaker: earliest createdAt).
+ * - Sprint (40L) ranked by fastest elapsedMs for 40+ line completions.
+ */
+export async function fetchOfficialLeaderboard(
+  mode: 'marathon' | 'sprint' | 'ultra',
+  page = 1,
+  pageSize = 20
+): Promise<OfficialLeaderboardPage> {
+  const scoresCol = collection(db, 'scores');
+  const q = query(
+    scoresCol,
+    where('validationStatus', '==', 'verified'),
+    where('mode', '==', mode),
+    limit(200)
+  );
+
+  try {
+    const snapshot = await getDocs(q);
+    const currentUid = auth.currentUser?.uid;
+
+    const rawEntries: (ScoreEntry & { _createdAtMs: number })[] = [];
+    snapshot.forEach((docSnap) => {
+      const d = docSnap.data();
+      // For official Sprint rankings, require full 40-line completion
+      if (mode === 'sprint' && (d.lines || 0) < 40) return;
+
+      rawEntries.push({
+        id: docSnap.id,
+        userId: d.userId,
+        playerName: d.playerName || 'Arcade Player',
+        avatar: d.avatar || 'preset:ninja',
+        mode: d.mode,
+        score: d.verifiedScore || 0,
+        lines: d.lines || 0,
+        level: d.level || 1,
+        timeMs: d.elapsedMs || 0,
+        date: d.date || '',
+        isLocalPlayer: Boolean(currentUid && d.userId === currentUid),
+        validationStatus: 'verified',
+        sessionId: d.sessionId,
+        rulesetVersion: d.rulesetVersion,
+        _createdAtMs: timestampToMs(d.createdAt),
+      });
+    });
+
+    rawEntries.sort((a, b) => {
+      if (mode === 'sprint') {
+        if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
+        if (b.score !== a.score) return b.score - a.score;
+        return a._createdAtMs - b._createdAtMs;
+      }
+      if (b.score !== a.score) return b.score - a.score;
+      return a._createdAtMs - b._createdAtMs;
+    });
+
+    const totalCount = rawEntries.length;
+    const startIdx = Math.max(0, (page - 1) * pageSize);
+    const pageSlice = rawEntries.slice(startIdx, startIdx + pageSize).map(({ _createdAtMs: _ts, ...entry }) => entry);
+
+    return {
+      entries: pageSlice,
+      totalCount,
+      page,
+      pageSize,
+      hasMore: startIdx + pageSize < totalCount,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `scores?mode=${mode}`);
+  }
+}
+
+/**
+ * Fetch authenticated player's own cloud score history (including verified, flagged, and migrated runs)
+ */
+export async function fetchMyCloudScores(): Promise<ScoreEntry[]> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) return [];
+
+  const q = query(
+    collection(db, 'scores'),
+    where('userId', '==', fbUser.uid),
+    limit(100)
+  );
+
+  try {
+    const snap = await getDocs(q);
+    const items: ScoreEntry[] = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      items.push({
+        id: docSnap.id,
+        userId: d.userId,
+        playerName: d.playerName,
+        avatar: d.avatar,
+        mode: d.mode,
+        score: d.verifiedScore || 0,
+        lines: d.lines || 0,
+        level: d.level || 1,
+        timeMs: d.elapsedMs || 0,
+        date: d.date || '',
+        isLocalPlayer: true,
+        validationStatus: d.validationStatus,
+        reasonCodes: d.reasonCodes,
+        sessionId: d.sessionId,
+        rulesetVersion: d.rulesetVersion,
+      });
+    });
+    return items.sort((a, b) => b.score - a.score);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `scores?userId=${fbUser.uid}`);
+  }
+}

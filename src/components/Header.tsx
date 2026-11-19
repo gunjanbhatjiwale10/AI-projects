@@ -250,7 +250,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {currentUser.displayName}
                 </span>
                 <span className="text-[9px] px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 font-mono font-bold uppercase">
-                  {currentUser.provider === 'playstore' ? 'PLAY' : currentUser.provider === 'appstore' ? 'APPLE' : currentUser.provider}
+                  {currentUser.provider === 'google' ? 'GOOGLE' : 'EMAIL'}
                 </span>
               </button>
 
@@ -272,7 +272,7 @@ export const Header: React.FC<HeaderProps> = ({
                   soundEngine.playButtonClick();
                   onOpenAuth();
                 }}
-                title="Sign In / Register with Facebook, LinkedIn, X, Play Store, Apple"
+                title="Sign In or Create Account with Google or Email"
                 className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm ${
                   isGameboy
                     ? 'bg-[#2b3820] text-[#9ba87b]'

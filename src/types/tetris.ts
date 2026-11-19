@@ -37,6 +37,13 @@ export interface LineClearEvent {
   pointsEarned: number;
 }
 
+export type ScoreValidationStatus =
+  | 'verified'
+  | 'flagged'
+  | 'local_migrated'
+  | 'local_unverified'
+  | 'sample_demo';
+
 export interface ScoreEntry {
   id: string;
   playerName: string;
@@ -47,7 +54,13 @@ export interface ScoreEntry {
   timeMs: number;
   date: string;
   isLocalPlayer?: boolean;
+  isSample?: boolean;
   avatar?: string; // preset ID like 'preset:ninja' or serialized JSON grid 'grid:[[...]]'
+  userId?: string;
+  sessionId?: string;
+  validationStatus?: ScoreValidationStatus;
+  reasonCodes?: string[];
+  rulesetVersion?: string;
 }
 
 export interface UserProfile {
@@ -55,8 +68,10 @@ export interface UserProfile {
   avatar: string;
   title?: string;
   createdAt?: string;
+  updatedAt?: string;
   badges?: Badge[];
   xp?: number;
+  version?: number;
 }
 
 export type ThemeId = 'neon' | 'arcade' | 'gameboy' | 'midnight' | 'minimal';

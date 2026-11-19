@@ -4,6 +4,7 @@
  */
 
 import { UserProfile } from '../types/tetris';
+import { idbSetKv } from '../storage/indexedDb';
 
 export interface PresetAvatarDef {
   id: string;
@@ -170,6 +171,10 @@ export const DEFAULT_USER_PROFILE: UserProfile = {
   avatar: 'preset:ninja',
   title: 'Arcade Novice',
   createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+  badges: [],
+  xp: 0,
+  version: 1,
 };
 
 /**
@@ -187,6 +192,7 @@ export function getUserProfile(): UserProfile {
         name: legacyName || 'Arcade Player',
       };
       localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(initial));
+      void idbSetKv('profile', initial);
       return initial;
     }
     const parsed = JSON.parse(raw);
@@ -195,6 +201,10 @@ export function getUserProfile(): UserProfile {
       avatar: parsed.avatar || 'preset:ninja',
       title: parsed.title || 'Arcade Novice',
       createdAt: parsed.createdAt || new Date().toISOString(),
+      updatedAt: parsed.updatedAt || new Date().toISOString(),
+      badges: Array.isArray(parsed.badges) ? parsed.badges : [],
+      xp: typeof parsed.xp === 'number' ? parsed.xp : 0,
+      version: typeof parsed.version === 'number' ? parsed.version : 1,
     };
   } catch {
     return DEFAULT_USER_PROFILE;
@@ -209,7 +219,15 @@ export function saveUserProfile(updates: Partial<UserProfile>): UserProfile {
   const next: UserProfile = {
     ...current,
     ...updates,
-    name: updates.name?.trim() ? updates.name.trim() : current.name,
+    name: updates.name?.trim() ? updates.name.trim().slice(0, 30) : current.name,
+    title: updates.title?.trim() ? updates.title.trim().slice(0, 40) : current.title,
+    badges: updates.badges ?? current.badges ?? [],
+    xp: typeof updates.xp === 'number' ? Math.max(0, updates.xp) : current.xp ?? 0,
+    version:
+      typeof updates.version === 'number'
+        ? updates.version
+        : (current.version || 1) + 1,
+    updatedAt: updates.updatedAt || new Date().toISOString(),
   };
 
   if (typeof window !== 'undefined') {
@@ -217,6 +235,7 @@ export function saveUserProfile(updates: Partial<UserProfile>): UserProfile {
       localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(next));
       // keep legacy key in sync for backwards compatibility
       localStorage.setItem('tetris_arcade_saved_player_name', next.name);
+      void idbSetKv('profile', next);
     } catch (e) {
       console.warn('Failed to save profile to localStorage:', e);
     }

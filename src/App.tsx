@@ -36,13 +36,29 @@ import {
 import { soundEngine } from './utils/soundEngine';
 import {
   getScoresByMode,
+  getLocalPlayerScoresOnly,
   saveScoreEntry,
   getSavedPlayerName,
 } from './utils/leaderboard';
 import { getUserProfile } from './utils/avatars';
 import { AuthUser, ShareScoreData } from './types/auth';
-import { getCurrentUser, signOutUser } from './utils/auth';
+import {
+  subscribeToAuthChanges,
+  refreshEmailVerificationStatus,
+  signOutUser,
+} from './utils/auth';
 import { THEMES } from './utils/themes';
+import {
+  migrateLegacyLocalStorageToIndexedDb,
+  generateIdempotencyKey,
+  idbSetKv,
+} from './storage/indexedDb';
+import { syncQueue, type SyncStatusSnapshot } from './sync/syncQueue';
+import {
+  startCompetitiveSession,
+  type ActiveCompetitiveSession,
+} from './services/cloudService';
+import type { ClearEvent } from './server/antiCheat';
 
 import { Header } from './components/Header';
 import { TetrisBoard } from './components/TetrisBoard';
@@ -54,6 +70,7 @@ import { LeaderboardModal } from './components/LeaderboardModal';
 import { GameOverModal } from './components/GameOverModal';
 import { ProfileModal } from './components/ProfileModal';
 import { AuthModal } from './components/AuthModal';
+import { GuestMigrationModal } from './components/GuestMigrationModal';
 import { ScoreShareModal } from './components/ScoreShareModal';
 import { SettingsModal } from './components/SettingsModal';
 import { HowToPlayModal } from './components/HowToPlayModal';
@@ -146,10 +163,12 @@ export default function App() {
   // User Profile & Avatar State
   const [userProfile, setUserProfile] = useState<UserProfile>(() => getUserProfile());
 
-  // Authentication State (Facebook, LinkedIn, X, Play Store, Apple, Email + Optional Mobile)
-  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getCurrentUser());
+  // Authentication State (Real Firebase Auth: Google Sign-In & Email/Password)
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [isGuestMigrationOpen, setIsGuestMigrationOpen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusSnapshot>(() => syncQueue.getStatus());
 
   // Interactive Score Share State
   const [isShareOpen, setIsShareOpen] = useState(false);
@@ -195,7 +214,7 @@ export default function App() {
   });
   const [isAuthMandatory, setIsAuthMandatory] = useState(false);
 
-  // Refs for loop & physics
+  // Refs for loop, physics & competitive session anti-cheat
   const bagRef = useRef<BagRandomizer>(new BagRandomizer());
   const nextQueueRef = useRef<TetrominoType[]>([]);
   const [nextQueueDisplay, setNextQueueDisplay] = useState<TetrominoType[]>([]);
@@ -216,6 +235,70 @@ export default function App() {
 
   const gameStatusRef = useRef<GameStatus>(gameStatus);
   gameStatusRef.current = gameStatus;
+
+  const gameModeRef = useRef<GameMode>(gameMode);
+  gameModeRef.current = gameMode;
+
+  const currentUserRef = useRef<AuthUser | null>(currentUser);
+  currentUserRef.current = currentUser;
+
+  const userProfileRef = useRef<UserProfile>(userProfile);
+  userProfileRef.current = userProfile;
+
+  // Competitive Session & Offline Sync Refs (Sprint 3 & 4)
+  const settingsVersionRef = useRef<number>(1);
+  const activeSessionRef = useRef<ActiveCompetitiveSession | null>(null);
+  const clearEventsRef = useRef<ClearEvent[]>([]);
+  const piecesSinceLastClearRef = useRef<number>(0);
+  const runIdempotencyKeyRef = useRef<string>(generateIdempotencyKey('run'));
+  const hasSubmittedRunRef = useRef<boolean>(false);
+  const currentRunLocalScoreIdRef = useRef<string | null>(null);
+  const migrationPromptShownRef = useRef<boolean>(false);
+
+  const shouldOfferGuestMigration = useCallback((needsPrompt: boolean): boolean => {
+    if (!needsPrompt || migrationPromptShownRef.current) return false;
+    const localScores = getLocalPlayerScoresOnly();
+    const localProf = getUserProfile();
+    const hasCustomProfile =
+      localProf.name !== 'Player 1' ||
+      localProf.avatar !== 'preset:ninja' ||
+      (localProf.badges?.length || 0) > 0 ||
+      (localProf.xp || 0) > 0;
+    return localScores.length > 0 || hasCustomProfile;
+  }, []);
+
+  // Initialize IndexedDB legacy migration, durable sync outbox, and Firebase Auth observer
+  useEffect(() => {
+    void migrateLegacyLocalStorageToIndexedDb();
+    syncQueue.init();
+    const unsubscribeSync = syncQueue.subscribe(setSyncStatus);
+
+    const unsubscribeAuth = subscribeToAuthChanges(({ user, needsGuestMigrationPrompt }) => {
+      setCurrentUser(user);
+      currentUserRef.current = user;
+      const latestProfile = getUserProfile();
+      setUserProfile(latestProfile);
+      userProfileRef.current = latestProfile;
+
+      if (user) {
+        setIsAuthMandatory(false);
+        if (user.emailVerified) {
+          void syncQueue.flush();
+        }
+        if (shouldOfferGuestMigration(needsGuestMigrationPrompt)) {
+          migrationPromptShownRef.current = true;
+          setIsGuestMigrationOpen(true);
+        }
+      } else {
+        migrationPromptShownRef.current = false;
+      }
+    });
+
+    return () => {
+      unsubscribeSync();
+      unsubscribeAuth();
+    };
+  }, [shouldOfferGuestMigration]);
 
   // Initialize & Synchronize Audio State
   useEffect(() => {
@@ -254,12 +337,17 @@ export default function App() {
     gameStatus,
   ]);
 
-  // Save Settings
+  // Save Settings (Local + IndexedDB + Cloud Sync Queue)
   const handleUpdateSettings = (partial: Partial<GameSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...partial };
       if (typeof window !== 'undefined') {
         localStorage.setItem('tetris_arcade_settings_v1', JSON.stringify(next));
+      }
+      void idbSetKv('settings', next);
+      if (currentUserRef.current?.emailVerified) {
+        settingsVersionRef.current += 1;
+        void syncQueue.enqueueSettingsSync(next, settingsVersionRef.current);
       }
       return next;
     });
@@ -325,45 +413,69 @@ export default function App() {
   }, [ensureNextQueue]);
 
   // Start / Reset Game
-  const handleStartGame = useCallback(() => {
-    soundEngine.init();
-    setCurrentView('game');
-    bagRef.current = new BagRandomizer();
-    nextQueueRef.current = [];
-    ensureNextQueue();
+  const handleStartGame = useCallback(
+    (modeOverride?: GameMode) => {
+      const effectiveMode = modeOverride || gameModeRef.current;
+      gameModeRef.current = effectiveMode;
 
-    const empty = createEmptyBoard();
-    setBoard(empty);
-    boardRef.current = empty;
+      soundEngine.init();
+      setCurrentView('game');
+      bagRef.current = new BagRandomizer();
+      nextQueueRef.current = [];
+      ensureNextQueue();
 
-    setHoldPiece(null);
-    setCanHold(true);
-    setClearingRows([]);
-    setFloatingText(null);
+      const empty = createEmptyBoard();
+      setBoard(empty);
+      boardRef.current = empty;
 
-    const initialStats: GameStatsType = {
-      ...INITIAL_STATS,
-      timeElapsed: 0,
-    };
-    setStats(initialStats);
-    statsRef.current = initialStats;
+      setHoldPiece(null);
+      setCanHold(true);
+      setClearingRows([]);
+      setFloatingText(null);
 
-    gameStartTimeRef.current = Date.now();
-    setGameStatus('playing');
-    gameStatusRef.current = 'playing';
+      // Reset anti-cheat telemetry & session nonce for this run
+      clearEventsRef.current = [];
+      piecesSinceLastClearRef.current = 0;
+      hasSubmittedRunRef.current = false;
+      currentRunLocalScoreIdRef.current = null;
+      runIdempotencyKeyRef.current = generateIdempotencyKey('run');
+      activeSessionRef.current = null;
 
-    // AI voice announcement
-    soundEngine.playAIVoice('ready_go');
+      // Request server-issued single-use competitive session asynchronously (never blocks gameplay)
+      if (currentUserRef.current?.emailVerified) {
+        const expectedKey = runIdempotencyKeyRef.current;
+        void startCompetitiveSession(effectiveMode).then((session) => {
+          if (session && runIdempotencyKeyRef.current === expectedKey) {
+            activeSessionRef.current = session;
+          }
+        });
+      }
 
-    if (settings.musicEnabled && settings.musicMode === 'always') {
-      soundEngine.startMusic('classic_korobeiniki');
-    } else {
-      // In default 'menu_only' mode, background music is silenced while playing
-      soundEngine.stopMusic();
-    }
+      const initialStats: GameStatsType = {
+        ...INITIAL_STATS,
+        timeElapsed: 0,
+      };
+      setStats(initialStats);
+      statsRef.current = initialStats;
 
-    spawnPiece();
-  }, [ensureNextQueue, settings.musicEnabled, settings.musicMode, spawnPiece]);
+      gameStartTimeRef.current = Date.now();
+      setGameStatus('playing');
+      gameStatusRef.current = 'playing';
+
+      // AI voice announcement
+      soundEngine.playAIVoice('ready_go');
+
+      if (settings.musicEnabled && settings.musicMode === 'always') {
+        soundEngine.startMusic('classic_korobeiniki');
+      } else {
+        // In default 'menu_only' mode, background music is silenced while playing
+        soundEngine.stopMusic();
+      }
+
+      spawnPiece();
+    },
+    [ensureNextQueue, settings.musicEnabled, settings.musicMode, spawnPiece]
+  );
 
   // Guarded Start Game: Checks 2-game guest limitation (terms are accepted during sign in, not before)
   const requestStartGame = useCallback(
@@ -371,6 +483,7 @@ export default function App() {
       const targetMode = mode || gameMode;
       if (mode && mode !== gameMode) {
         setGameMode(targetMode);
+        gameModeRef.current = targetMode;
       }
 
       // After 2 games sign up is mandatory, only signed-in candidate is available to play game
@@ -383,6 +496,7 @@ export default function App() {
         );
 
         if (playedCount >= 2) {
+          setPendingModeStart(targetMode);
           setAuthMode('signup');
           setIsAuthMandatory(true);
           setIsAuthOpen(true);
@@ -392,7 +506,7 @@ export default function App() {
       }
 
       // Start game directly
-      handleStartGame();
+      handleStartGame(targetMode);
     },
     [gameMode, currentUser, guestGamesCount, handleStartGame]
   );
@@ -422,6 +536,19 @@ export default function App() {
     // Check completed lines
     const completedLines = findCompletedLines(newBoard);
     const linesCount = completedLines.length;
+
+    // Record line-wipe clear events OUTSIDE setStats updater (safe under React 19 StrictMode)
+    piecesSinceLastClearRef.current += 1;
+    if (linesCount >= 1 && linesCount <= 4) {
+      clearEventsRef.current.push({
+        seq: clearEventsRef.current.length,
+        linesCleared: linesCount as 1 | 2 | 3 | 4,
+        isTSpin,
+        elapsedMs: Math.max(0, Date.now() - gameStartTimeRef.current),
+        piecesSinceLastClear: piecesSinceLastClearRef.current,
+      });
+      piecesSinceLastClearRef.current = 0;
+    }
 
     // Update stats
     setStats((prev) => {
@@ -556,42 +683,103 @@ export default function App() {
     }
   }, [gameMode, spawnPiece]);
 
-  // Handle Game Over / Victory
-  const handleGameOver = useCallback((isVictory: boolean) => {
-    setGameStatus(isVictory ? 'victory' : 'gameover');
-    gameStatusRef.current = isVictory ? 'victory' : 'gameover';
-    soundEngine.stopMusic();
+  // Enqueue server-verified score submission at most once per run (idempotent + offline-safe)
+  const enqueueVerifiedScoreForRun = useCallback(
+    (finalName: string, localScoreId: string, isVictory: boolean) => {
+      const user = currentUserRef.current;
+      if (!user || !user.emailVerified || hasSubmittedRunRef.current) return;
+      hasSubmittedRunRef.current = true;
 
-    // Increment guest game count if player is not authenticated
-    if (!currentUser) {
-      setGuestGamesCount((prev) => {
-        const next = prev + 1;
-        try {
-          localStorage.setItem('blocato_guest_games_count_v1', String(next));
-        } catch {
-          // ignore
-        }
-        return next;
+      const latestStats = statsRef.current;
+      const elapsedMs = Math.max(
+        latestStats.timeElapsed,
+        Date.now() - gameStartTimeRef.current
+      );
+      const session = activeSessionRef.current;
+      const mode = gameModeRef.current;
+
+      void syncQueue.enqueueScoreSubmission({
+        localScoreId,
+        idempotencyKey: runIdempotencyKeyRef.current,
+        sessionId: session?.sessionId,
+        nonce: session?.nonce,
+        mode,
+        claimedScore: latestStats.score,
+        claimedLines: latestStats.lines,
+        claimedLevel: latestStats.level,
+        elapsedMs,
+        piecesDropped: latestStats.piecesDropped,
+        playerName: finalName,
+        avatar: userProfileRef.current.avatar,
+        date: new Date().toISOString().split('T')[0],
+        events: [...clearEventsRef.current],
+        isVictory,
+        offlineFallback: !session,
       });
-    }
+    },
+    []
+  );
 
-    if (isVictory) {
-      soundEngine.playLevelUp();
-      soundEngine.playAIVoice('new_record');
-    } else {
-      soundEngine.playGameOver();
-      soundEngine.playAIVoice('game_over');
-    }
+  // Handle Game Over / Victory
+  const handleGameOver = useCallback(
+    (isVictory: boolean) => {
+      if (gameStatusRef.current === 'gameover' || gameStatusRef.current === 'victory') {
+        return;
+      }
+      setGameStatus(isVictory ? 'victory' : 'gameover');
+      gameStatusRef.current = isVictory ? 'victory' : 'gameover';
+      soundEngine.stopMusic();
 
-    if (dropTimerRef.current) {
-      window.clearInterval(dropTimerRef.current);
-      dropTimerRef.current = null;
-    }
-    if (lockTimerRef.current) {
-      window.clearTimeout(lockTimerRef.current);
-      lockTimerRef.current = null;
-    }
-  }, [currentUser]);
+      // Increment guest game count if player is not authenticated
+      if (!currentUserRef.current) {
+        setGuestGamesCount((prev) => {
+          const next = prev + 1;
+          try {
+            localStorage.setItem('blocato_guest_games_count_v1', String(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      } else if (statsRef.current.score > 0 && !currentRunLocalScoreIdRef.current) {
+        // Auto-save & enqueue server verification for authenticated players
+        const finalName = userProfileRef.current.name || currentUserRef.current.displayName;
+        const saved = saveScoreEntry({
+          playerName: finalName,
+          score: statsRef.current.score,
+          lines: statsRef.current.lines,
+          level: statsRef.current.level,
+          mode: gameModeRef.current,
+          timeMs: statsRef.current.timeElapsed,
+          date: new Date().toISOString().split('T')[0],
+          avatar: userProfileRef.current.avatar,
+          validationStatus: 'local_unverified',
+          sessionId: activeSessionRef.current?.sessionId,
+        });
+        currentRunLocalScoreIdRef.current = saved.id;
+        setLastSavedScoreId(saved.id);
+        enqueueVerifiedScoreForRun(finalName, saved.id, isVictory);
+      }
+
+      if (isVictory) {
+        soundEngine.playLevelUp();
+        soundEngine.playAIVoice('new_record');
+      } else {
+        soundEngine.playGameOver();
+        soundEngine.playAIVoice('game_over');
+      }
+
+      if (dropTimerRef.current) {
+        window.clearInterval(dropTimerRef.current);
+        dropTimerRef.current = null;
+      }
+      if (lockTimerRef.current) {
+        window.clearTimeout(lockTimerRef.current);
+        lockTimerRef.current = null;
+      }
+    },
+    [enqueueVerifiedScoreForRun]
+  );
 
   // Soft Drop step (1 row down) - No points awarded on drop; points calculated after line wipes only
   const softDrop = useCallback(() => {
@@ -761,17 +949,27 @@ export default function App() {
   // Save Score & Open Leaderboard
   const handleSaveScoreAndOpenLeaderboard = (playerName: string) => {
     const finalName = playerName.trim() || userProfile.name;
-    const saved = saveScoreEntry({
-      playerName: finalName,
-      score: stats.score,
-      lines: stats.lines,
-      level: stats.level,
-      mode: gameMode,
-      timeMs: stats.timeElapsed,
-      date: new Date().toISOString().split('T')[0],
-      avatar: userProfile.avatar,
-    });
-    setLastSavedScoreId(saved.id);
+    let scoreId = currentRunLocalScoreIdRef.current;
+
+    if (!scoreId) {
+      const saved = saveScoreEntry({
+        playerName: finalName,
+        score: stats.score,
+        lines: stats.lines,
+        level: stats.level,
+        mode: gameMode,
+        timeMs: stats.timeElapsed,
+        date: new Date().toISOString().split('T')[0],
+        avatar: userProfile.avatar,
+        validationStatus: 'local_unverified',
+        sessionId: activeSessionRef.current?.sessionId,
+      });
+      scoreId = saved.id;
+      currentRunLocalScoreIdRef.current = scoreId;
+    }
+
+    setLastSavedScoreId(scoreId);
+    enqueueVerifiedScoreForRun(finalName, scoreId, gameStatus === 'victory');
     setIsLeaderboardOpen(true);
   };
 
@@ -800,10 +998,12 @@ export default function App() {
   );
 
   // Sign out handler
-  const handleSignOut = useCallback(() => {
+  const handleSignOut = useCallback(async () => {
     soundEngine.playButtonClick();
-    signOutUser();
+    await signOutUser().catch(() => {});
     setCurrentUser(null);
+    currentUserRef.current = null;
+    activeSessionRef.current = null;
   }, []);
 
   // Keyboard Handler with Key Repeat Guard
@@ -992,7 +1192,14 @@ export default function App() {
           />
 
           <footer className="w-full text-center px-4 py-3 text-[10px] font-mono text-slate-500 border-t border-slate-800/40 bg-slate-950/90">
-            BLOCATO<span className="text-amber-500/80">®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved. Line wipe multipliers: 1L 1x · 2L 2x · 3L 3x · 4L 4x.
+            BLOCATO<span className="text-amber-500/80">®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved. Line wipe multipliers: 1L 1x · 2L 2x · 3L 3x · 4L 4x
+            {!syncStatus.online
+              ? ` · Offline${syncStatus.pendingCount > 0 ? ` (${syncStatus.pendingCount} queued)` : ''}`
+              : syncStatus.syncing
+              ? ' · Syncing'
+              : syncStatus.pendingCount > 0
+              ? ` · ${syncStatus.pendingCount} pending sync`
+              : ''}
           </footer>
         </div>
       ) : (
@@ -1153,19 +1360,54 @@ export default function App() {
             setCurrentView('home');
           }
         }}
-        onAuthSuccess={(user) => {
+        onAuthSuccess={(user, needsGuestMigrationPrompt) => {
           setCurrentUser(user);
-          setUserProfile(getUserProfile());
+          currentUserRef.current = user;
+          const updatedProfile = getUserProfile();
+          setUserProfile(updatedProfile);
+          userProfileRef.current = updatedProfile;
+          setHasAgreedToTerms(true);
           setIsAuthMandatory(false);
+
+          if (user.emailVerified) {
+            void syncQueue.flush();
+          }
+
+          if (shouldOfferGuestMigration(needsGuestMigrationPrompt)) {
+            migrationPromptShownRef.current = true;
+            setIsGuestMigrationOpen(true);
+            return;
+          }
+
           if (pendingModeStart) {
             const m = pendingModeStart;
             setPendingModeStart(null);
-            requestStartGame(m);
+            handleStartGame(m);
           }
         }}
         themeConfig={currentThemeConfig}
         initialMode={authMode}
         isMandatory={isAuthMandatory}
+      />
+
+      <GuestMigrationModal
+        isOpen={isGuestMigrationOpen}
+        onClose={() => {
+          setIsGuestMigrationOpen(false);
+          if (pendingModeStart) {
+            const m = pendingModeStart;
+            setPendingModeStart(null);
+            handleStartGame(m);
+          }
+        }}
+        onMigrated={() => {
+          setUserProfile(getUserProfile());
+          void syncQueue.flush();
+        }}
+        localProfile={userProfile}
+        localSettings={settings}
+        localPlayerScores={getLocalPlayerScoresOnly()}
+        themeConfig={currentThemeConfig}
       />
 
       <TermsModal
@@ -1224,15 +1466,39 @@ export default function App() {
         isOpen={isProfileOpen}
         onClose={() => setIsProfileOpen(false)}
         userProfile={userProfile}
-        onProfileUpdated={(updated) => setUserProfile(updated)}
+        onProfileUpdated={(updated) => {
+          setUserProfile(updated);
+          userProfileRef.current = updated;
+        }}
         themeConfig={currentThemeConfig}
         currentUser={currentUser}
+        syncStatus={syncStatus}
         onOpenDailyChallenge={() => setIsChallengeOpen(true)}
         onOpenAuth={() => {
           setIsProfileOpen(false);
           setAuthMode('signup');
           setIsAuthMandatory(!currentUser && guestGamesCount >= 2);
           setIsAuthOpen(true);
+        }}
+        onAccountDeleted={() => {
+          setCurrentUser(null);
+          currentUserRef.current = null;
+          setUserProfile(getUserProfile());
+          setIsProfileOpen(false);
+          setCurrentView('home');
+        }}
+        onEmailVerifiedRefresh={async () => {
+          const verified = await refreshEmailVerificationStatus();
+          if (verified && currentUserRef.current) {
+            const nextUser = {
+              ...currentUserRef.current,
+              emailVerified: true,
+              isVerified: true,
+            };
+            setCurrentUser(nextUser);
+            currentUserRef.current = nextUser;
+            void syncQueue.flush();
+          }
         }}
         onOpenShare={() =>
           handleOpenShare({

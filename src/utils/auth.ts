@@ -1,220 +1,224 @@
 /**
- * Blocato® Arcade - Authentication & Social Account Management
- * Supports Facebook, LinkedIn, X, Google Play Store, Apple App Store, and Email with optional Mobile Number.
+ * Blocato® Arcade - Real Firebase Authentication Service (Sprint 2: US-006, US-009)
+ * Supports Google Sign-In (popup OAuth) and Email/Password with password recovery.
+ * Never fabricates identities or stores auth tokens in localStorage.
  */
 
-import { AuthProvider, AuthUser } from '../types/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import { auth, googleAuthProvider } from '../lib/firebase';
+import type { AuthUser } from '../types/auth';
+import { ensureUserAccountAndProfile } from '../services/cloudService';
 import { getUserProfile, saveUserProfile } from './avatars';
 import { setSavedPlayerName } from './leaderboard';
+import { idbClearAllSyncItems } from '../storage/indexedDb';
 
-const AUTH_STORAGE_KEY = 'blocato_auth_user_v1';
+const LEGACY_SIMULATED_AUTH_KEY = 'blocato_auth_user_v1';
 
-export const SOCIAL_PROVIDERS: {
-  id: AuthProvider;
-  name: string;
-  tagline: string;
-  color: string;
-  badge: string;
-  defaultTitle: string;
-  iconType: 'facebook' | 'linkedin' | 'x' | 'playstore' | 'appstore';
-}[] = [
-  {
-    id: 'playstore',
-    name: 'Google Play Games',
-    tagline: 'Android Games & Cloud XP',
-    color: '#00C853',
-    badge: 'PLAY GAMES VERIFIED',
-    defaultTitle: 'Play Games Champion',
-    iconType: 'playstore',
-  },
-  {
-    id: 'appstore',
-    name: 'Apple Game Center',
-    tagline: 'iOS & Game Center Cloud',
-    color: '#000000',
-    badge: 'APPLE ID VERIFIED',
-    defaultTitle: 'Game Center Ace',
-    iconType: 'appstore',
-  },
-  {
-    id: 'x',
-    name: 'X (formerly Twitter)',
-    tagline: 'Connect with @handle',
-    color: '#000000',
-    badge: 'X VERIFIED PLAYER',
-    defaultTitle: 'X Speedster',
-    iconType: 'x',
-  },
-  {
-    id: 'facebook',
-    name: 'Facebook Gaming',
-    tagline: 'Challenge FB Friends',
-    color: '#1877F2',
-    badge: 'FACEBOOK PLAYER',
-    defaultTitle: 'Arcade Legend',
-    iconType: 'facebook',
-  },
-  {
-    id: 'linkedin',
-    name: 'LinkedIn Gaming',
-    tagline: 'Professional High Scores',
-    color: '#0A66C2',
-    badge: 'LINKEDIN VERIFIED',
-    defaultTitle: 'Executive Grandmaster',
-    iconType: 'linkedin',
-  },
-];
+export function formatFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: string }).code)
+      : '';
 
-/**
- * Retrieve currently logged in user from localStorage
- */
-export function getCurrentUser(): AuthUser | null {
-  if (typeof window === 'undefined') return null;
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in window was closed before completing authentication.';
+    case 'auth/popup-blocked':
+      return 'Pop-up was blocked by your browser. Please allow pop-ups and try again.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not yet enabled in the Firebase Console for this project. Use Google Sign-In, or enable Email/Password under Authentication → Sign-in method.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Switch to Sign In instead.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password. Use "Forgot Password" to recover your account.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters long.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes and try again.';
+    case 'auth/network-request-failed':
+      return 'Network unavailable. Check your connection and try again.';
+    default:
+      return error instanceof Error ? error.message : 'Authentication failed. Please try again.';
+  }
+}
+
+function clearLegacySimulatedAuth(): void {
+  if (typeof window === 'undefined') return;
   try {
-    const raw = localStorage.getItem(AUTH_STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
+    localStorage.removeItem(LEGACY_SIMULATED_AUTH_KEY);
   } catch {
-    return null;
+    // ignore
   }
 }
 
 /**
- * Save user to localStorage and synchronize with UserProfile
+ * Subscribe to real Firebase Authentication state across page reloads
  */
-export function persistAuthUser(user: AuthUser): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
-    // Synchronize player profile
-    saveUserProfile({
-      name: user.displayName,
-      avatar: user.avatar,
-      title: user.title,
-    });
-    setSavedPlayerName(user.displayName);
-  } catch (e) {
-    console.warn('Failed to persist auth user:', e);
-  }
+export function subscribeToAuthChanges(
+  onUserResolved: (result: {
+    user: AuthUser | null;
+    needsGuestMigrationPrompt: boolean;
+  }) => void
+): () => void {
+  clearLegacySimulatedAuth();
+
+  return onAuthStateChanged(auth, async (fbUser: FirebaseUser | null) => {
+    if (!fbUser) {
+      onUserResolved({ user: null, needsGuestMigrationPrompt: false });
+      return;
+    }
+
+    try {
+      const localProfile = getUserProfile();
+      const { authUser, mergedProfile, needsGuestMigrationPrompt } =
+        await ensureUserAccountAndProfile(fbUser, localProfile);
+
+      saveUserProfile(mergedProfile);
+      setSavedPlayerName(mergedProfile.name);
+      onUserResolved({ user: authUser, needsGuestMigrationPrompt });
+    } catch (err) {
+      console.error('Failed to hydrate cloud user session:', err);
+      const fallbackProfile = getUserProfile();
+      onUserResolved({
+        user: {
+          id: fbUser.uid,
+          displayName: fbUser.displayName || fallbackProfile.name || 'Arcade Player',
+          email: fbUser.email || '',
+          emailVerified: fbUser.emailVerified,
+          provider: fbUser.providerData.some((p) => p.providerId === 'google.com')
+            ? 'google'
+            : 'email',
+          avatar: fallbackProfile.avatar,
+          title: fallbackProfile.title || 'Arcade Member',
+          createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
+          isVerified: fbUser.emailVerified,
+        },
+        needsGuestMigrationPrompt: false,
+      });
+    }
+  });
 }
 
 /**
- * Sign in or sign up with a Social Provider
+ * Sign in with Google via Firebase Auth Popup
  */
-export function signInWithSocial(
-  provider: AuthProvider,
-  customUsername?: string,
+export async function signInWithGoogleAccount(
   optionalPhone?: string
-): AuthUser {
-  const providerMeta = SOCIAL_PROVIDERS.find((p) => p.id === provider);
-  const currentProfile = getUserProfile();
+): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  clearLegacySimulatedAuth();
+  const credential = await signInWithPopup(auth, googleAuthProvider);
+  const localProfile = getUserProfile();
 
-  const handle = customUsername?.trim()
-    ? customUsername.trim().replace(/^@/, '')
-    : provider === 'playstore'
-    ? 'PlayGamer_' + Math.floor(1000 + Math.random() * 9000)
-    : provider === 'appstore'
-    ? 'AppleChamp_' + Math.floor(100 + Math.random() * 900)
-    : provider === 'x'
-    ? 'BlocatoAce_' + Math.floor(10 + Math.random() * 90)
-    : provider === 'facebook'
-    ? 'FBPlayer_' + Math.floor(100 + Math.random() * 900)
-    : 'ProPlayer_' + Math.floor(100 + Math.random() * 900);
+  const { authUser, mergedProfile, needsGuestMigrationPrompt } =
+    await ensureUserAccountAndProfile(credential.user, localProfile, {
+      phoneNumber: optionalPhone,
+      termsAcceptedAt: new Date().toISOString(),
+    });
 
-  // Pick an iconic preset avatar based on provider if user has default
-  const defaultAvatars: Record<AuthProvider, string> = {
-    playstore: 'preset:alien',
-    appstore: 'preset:champion',
-    x: 'preset:cyborg',
-    facebook: 'preset:ninja',
-    linkedin: 'preset:robot',
-    email: 'preset:ninja',
-  };
-
-  const chosenAvatar =
-    currentProfile.avatar && currentProfile.avatar !== 'preset:ninja'
-      ? currentProfile.avatar
-      : defaultAvatars[provider];
-
-  const newUser: AuthUser = {
-    id: `usr_${provider}_${Date.now()}`,
-    displayName: handle,
-    provider,
-    providerUsername: `@${handle}`,
-    email: `${handle.toLowerCase()}@arcade.${provider}.com`,
-    phoneNumber: optionalPhone?.trim() || undefined,
-    avatar: chosenAvatar,
-    title: providerMeta?.defaultTitle || 'Arcade Veteran',
-    createdAt: new Date().toISOString(),
-    isVerified: true,
-  };
-
-  persistAuthUser(newUser);
-  return newUser;
+  saveUserProfile(mergedProfile);
+  setSavedPlayerName(mergedProfile.name);
+  return { user: authUser, needsGuestMigrationPrompt };
 }
 
 /**
- * Sign up with Email + Password + Optional Mobile Number
+ * Register a new account with Email & Password
  */
-export function signUpWithEmail(
-  name: string,
+export async function signUpWithEmailAccount(
+  displayName: string,
   email: string,
-  password: string, // in frontend simulated auth
-  phoneNumber?: string
-): AuthUser {
-  const currentProfile = getUserProfile();
-  const displayName = name.trim() || email.split('@')[0] || 'Arcade Player';
+  password: string,
+  optionalPhone?: string
+): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean; verificationEmailSent: boolean }> {
+  clearLegacySimulatedAuth();
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName = displayName.trim().slice(0, 30) || cleanEmail.split('@')[0] || 'Arcade Player';
 
-  const newUser: AuthUser = {
-    id: `usr_email_${Date.now()}`,
-    displayName,
-    email: email.trim().toLowerCase(),
-    phoneNumber: phoneNumber?.trim() || undefined,
-    provider: 'email',
-    avatar: currentProfile.avatar || 'preset:ninja',
-    title: 'Arcade Member',
-    createdAt: new Date().toISOString(),
-    isVerified: false,
-  };
+  const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+  await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
 
-  persistAuthUser(newUser);
-  return newUser;
-}
-
-/**
- * Sign in with existing email
- */
-export function signInWithEmail(email: string, password: string): AuthUser {
-  const existing = getCurrentUser();
-  if (existing && existing.email?.toLowerCase() === email.trim().toLowerCase()) {
-    return existing;
-  }
-
-  // Construct authenticated session
-  const displayName = email.split('@')[0] || 'Player';
-  const user: AuthUser = {
-    id: `usr_email_${Date.now()}`,
-    displayName,
-    email: email.trim().toLowerCase(),
-    provider: 'email',
-    avatar: 'preset:ninja',
-    title: 'Arcade Player',
-    createdAt: new Date().toISOString(),
-    isVerified: true,
-  };
-
-  persistAuthUser(user);
-  return user;
-}
-
-/**
- * Sign out
- */
-export function signOutUser(): void {
-  if (typeof window === 'undefined') return;
+  let verificationEmailSent = false;
   try {
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-  } catch (e) {
-    console.warn('Failed to clear auth session:', e);
+    await sendEmailVerification(credential.user);
+    verificationEmailSent = true;
+  } catch {
+    // non-fatal; user can resend from UI
   }
+
+  const localProfile = saveUserProfile({ name: cleanName });
+  const { authUser, mergedProfile, needsGuestMigrationPrompt } =
+    await ensureUserAccountAndProfile(credential.user, localProfile, {
+      phoneNumber: optionalPhone,
+      termsAcceptedAt: new Date().toISOString(),
+    });
+
+  saveUserProfile(mergedProfile);
+  setSavedPlayerName(mergedProfile.name);
+
+  return {
+    user: authUser,
+    needsGuestMigrationPrompt,
+    verificationEmailSent,
+  };
+}
+
+/**
+ * Sign in with existing Email & Password
+ */
+export async function signInWithEmailAccount(
+  email: string,
+  password: string
+): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  clearLegacySimulatedAuth();
+  const credential = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+  const localProfile = getUserProfile();
+
+  const { authUser, mergedProfile, needsGuestMigrationPrompt } =
+    await ensureUserAccountAndProfile(credential.user, localProfile, {
+      termsAcceptedAt: new Date().toISOString(),
+    });
+
+  saveUserProfile(mergedProfile);
+  setSavedPlayerName(mergedProfile.name);
+  return { user: authUser, needsGuestMigrationPrompt };
+}
+
+/**
+ * Reload current Firebase user to detect newly verified email addresses
+ */
+export async function refreshEmailVerificationStatus(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  await user.reload();
+  await user.getIdToken(true);
+  return Boolean(auth.currentUser?.emailVerified);
+}
+
+/**
+ * Send password recovery email
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+}
+
+/**
+ * Sign out cleanly and clear protected in-memory & queued account state
+ */
+export async function signOutUser(): Promise<void> {
+  clearLegacySimulatedAuth();
+  await idbClearAllSyncItems().catch(() => {});
+  await signOut(auth);
 }

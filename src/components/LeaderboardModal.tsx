@@ -1,18 +1,36 @@
 /**
- * Tetris Arcade - High Score Leaderboard Modal
- * Multi-mode rankings, persistent storage, JSON export/import, and Hall of Fame.
+ * Blocato® Arcade - High Score Leaderboard Modal (Sprint 4: US-015, US-016)
+ * Separates Official Global (Server-Verified) rankings from Local & Legacy History,
+ * clearly classifies Sample/Demo and Local/Unverified scores, and preserves JSON export/import.
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { GameMode, ScoreEntry } from '../types/tetris';
 import {
   getScoresByMode,
   resetScoresToDefault,
-  clearAllScores,
   exportScoresAsJSON,
   importScoresFromJSON,
 } from '../utils/leaderboard';
-import { Trophy, X, Download, Upload, RotateCcw, Medal, Search, Check, User, Share2 } from 'lucide-react';
+import { fetchOfficialLeaderboard } from '../services/cloudService';
+import {
+  Trophy,
+  X,
+  Download,
+  Upload,
+  RotateCcw,
+  Search,
+  Check,
+  User,
+  Share2,
+  ShieldCheck,
+  Globe,
+  HardDrive,
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
+  AlertCircle,
+} from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { PixelAvatar } from './PixelAvatar';
 import { soundEngine } from '../utils/soundEngine';
@@ -27,6 +45,11 @@ interface LeaderboardModalProps {
   onShareScore?: (entry: ScoreEntry) => void;
 }
 
+type SourceTab = 'official' | 'local';
+type OfficialMode = 'marathon' | 'sprint' | 'ultra';
+
+const PAGE_SIZE = 15;
+
 export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   isOpen,
   onClose,
@@ -36,7 +59,12 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   onOpenProfile,
   onShareScore,
 }) => {
-  const [activeTab, setActiveTab] = useState<GameMode | 'all'>(initialMode);
+  const defaultOfficialMode: OfficialMode =
+    initialMode === 'sprint' || initialMode === 'ultra' ? initialMode : 'marathon';
+
+  const [sourceTab, setSourceTab] = useState<SourceTab>('official');
+  const [officialMode, setOfficialMode] = useState<OfficialMode>(defaultOfficialMode);
+  const [localTab, setLocalTab] = useState<GameMode | 'all'>(initialMode);
   const [searchQuery, setSearchQuery] = useState('');
   const [copySuccess, setCopySuccess] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -44,31 +72,109 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   const [importError, setImportError] = useState<string | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
+  // Official Leaderboard State
+  const [officialEntries, setOfficialEntries] = useState<ScoreEntry[]>([]);
+  const [officialPage, setOfficialPage] = useState(1);
+  const [officialTotal, setOfficialTotal] = useState(0);
+  const [officialHasMore, setOfficialHasMore] = useState(false);
+  const [officialLoading, setOfficialLoading] = useState(false);
+  const [officialError, setOfficialError] = useState<string | null>(null);
+
   const isGameboy = themeConfig.id === 'gameboy';
 
-  const scores = useMemo(() => {
+  const loadOfficialScores = useCallback(async (mode: OfficialMode, page: number) => {
+    setOfficialLoading(true);
+    setOfficialError(null);
+    try {
+      const result = await fetchOfficialLeaderboard(mode, page, PAGE_SIZE);
+      setOfficialEntries(result.entries);
+      setOfficialTotal(result.totalCount);
+      setOfficialHasMore(result.hasMore);
+    } catch {
+      setOfficialError(
+        typeof navigator !== 'undefined' && !navigator.onLine
+          ? 'You are currently offline. Switch to Local & Legacy History to view saved device scores.'
+          : 'Unable to load official rankings right now. Try refreshing in a moment.'
+      );
+      setOfficialEntries([]);
+    } finally {
+      setOfficialLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isOpen && sourceTab === 'official') {
+      void loadOfficialScores(officialMode, officialPage);
+    }
+  }, [isOpen, sourceTab, officialMode, officialPage, loadOfficialScores]);
+
+  const localScores = useMemo(() => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const _ = refreshTrigger;
-    if (activeTab === 'all') {
+    if (localTab === 'all') {
       return getScoresByMode();
     }
-    return getScoresByMode(activeTab);
-  }, [activeTab, refreshTrigger]);
+    return getScoresByMode(localTab);
+  }, [localTab, refreshTrigger]);
+
+  const activeList = sourceTab === 'official' ? officialEntries : localScores;
 
   const filteredScores = useMemo(() => {
-    if (!searchQuery.trim()) return scores;
+    if (!searchQuery.trim()) return activeList;
     const q = searchQuery.toLowerCase();
-    return scores.filter((s) => s.playerName.toLowerCase().includes(q));
-  }, [scores, searchQuery]);
+    return activeList.filter((s) => s.playerName.toLowerCase().includes(q));
+  }, [activeList, searchQuery]);
 
   if (!isOpen) return null;
+
+  const isSprintView =
+    (sourceTab === 'official' && officialMode === 'sprint') ||
+    (sourceTab === 'local' && localTab === 'sprint');
 
   const formatDuration = (ms: number) => {
     const totalSecs = Math.max(0, Math.floor(ms / 1000));
     const mins = Math.floor(totalSecs / 60);
     const secs = totalSecs % 60;
     const hundredths = Math.floor((Math.max(0, ms) % 1000) / 10);
-    return `${mins}m ${secs.toString().padStart(2, '0')}.${hundredths.toString().padStart(2, '0')}s`;
+    return `${mins}m ${secs.toString().padStart(2, '0')}.${hundredths
+      .toString()
+      .padStart(2, '0')}s`;
+  };
+
+  const renderStatusText = (entry: ScoreEntry) => {
+    if (entry.validationStatus === 'verified') {
+      return (
+        <span className="text-[10px] font-mono text-emerald-400">
+          Verified
+        </span>
+      );
+    }
+    if (entry.isSample || entry.validationStatus === 'sample_demo') {
+      return (
+        <span className="text-[10px] font-mono text-slate-500">
+          Sample / Demo
+        </span>
+      );
+    }
+    if (entry.validationStatus === 'flagged') {
+      return (
+        <span className="text-[10px] font-mono text-amber-400">
+          Flagged / Unverified
+        </span>
+      );
+    }
+    if (entry.validationStatus === 'local_migrated') {
+      return (
+        <span className="text-[10px] font-mono text-slate-400">
+          Migrated / Unverified
+        </span>
+      );
+    }
+    return (
+      <span className="text-[10px] font-mono text-slate-400">
+        Local / Unverified
+      </span>
+    );
   };
 
   const handleExport = () => {
@@ -93,7 +199,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   };
 
   const handleReset = () => {
-    if (window.confirm('Reset leaderboard to default Hall of Fame records?')) {
+    if (window.confirm('Reset local leaderboard to default sample Hall of Fame records?')) {
       resetScoresToDefault();
       setRefreshTrigger((prev) => prev + 1);
     }
@@ -112,52 +218,139 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-800/80">
           <div className="flex items-center gap-2.5">
             <Trophy className="w-5 h-5 text-amber-400" />
-            <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide flex items-center">
-              BLOCATO<span className="text-amber-400 text-xs ml-0.5">®</span> LEADERBOARD
-            </h2>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide flex items-center">
+                BLOCATO<span className="text-amber-400 text-xs ml-0.5">®</span> LEADERBOARD
+              </h2>
+              <p className="text-[11px] text-slate-400 font-mono">
+                {sourceTab === 'official'
+                  ? 'Official Global · Server-verified Marathon, Sprint 40L & Ultra 2M'
+                  : 'Local & Legacy History · Device runs & Sample Hall of Fame'}
+              </p>
+            </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
+        {/* Source Switcher: Official Global vs Local & Legacy */}
+        <div className="px-4 pt-3 pb-2 border-b border-slate-800/60 flex flex-wrap items-center justify-between gap-2 bg-slate-950/40">
+          <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                setSourceTab('official');
+                setOfficialPage(1);
+              }}
+              className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors ${
+                sourceTab === 'official'
+                  ? 'bg-emerald-500 text-slate-950 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Official Global</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                setSourceTab('local');
+              }}
+              className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors ${
+                sourceTab === 'local'
+                  ? 'bg-cyan-500 text-slate-950 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              <span>Local & Legacy</span>
+            </button>
+          </div>
+
+          {sourceTab === 'official' && (
+            <button
+              type="button"
+              onClick={() => void loadOfficialScores(officialMode, officialPage)}
+              disabled={officialLoading}
+              className="px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:text-cyan-300 hover:bg-slate-800 flex items-center gap-1.5 font-mono transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${officialLoading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          )}
+        </div>
+
         {/* Mode Tabs & Search */}
         <div className="px-4 py-3 border-b border-slate-800/60 flex flex-wrap items-center justify-between gap-3">
-          {/* Tabs */}
-          <div className="flex items-center gap-1 p-1 bg-slate-950/60 rounded-xl text-xs font-semibold">
-            {(
-              [
-                { id: 'marathon', label: 'Marathon' },
-                { id: 'sprint', label: 'Sprint (40L)' },
-                { id: 'ultra', label: 'Ultra (2M)' },
-                { id: 'all', label: 'All Modes' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  activeTab === tab.id
-                    ? isGameboy
-                      ? 'bg-[#2b3820] text-[#9ba87b]'
-                      : 'bg-cyan-500 text-slate-950 shadow-sm shadow-cyan-500/20'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          {sourceTab === 'official' ? (
+            <div className="flex items-center gap-1 p-1 bg-slate-950/60 rounded-xl text-xs font-semibold">
+              {(
+                [
+                  { id: 'marathon', label: 'Marathon' },
+                  { id: 'sprint', label: 'Sprint (40L)' },
+                  { id: 'ultra', label: 'Ultra (2M)' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setOfficialMode(tab.id);
+                    setOfficialPage(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg transition-colors ${
+                    officialMode === tab.id
+                      ? isGameboy
+                        ? 'bg-[#2b3820] text-[#9ba87b]'
+                        : 'bg-cyan-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 p-1 bg-slate-950/60 rounded-xl text-xs font-semibold">
+              {(
+                [
+                  { id: 'marathon', label: 'Marathon' },
+                  { id: 'sprint', label: 'Sprint (40L)' },
+                  { id: 'ultra', label: 'Ultra (2M)' },
+                  { id: 'all', label: 'All' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setLocalTab(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg transition-colors ${
+                    localTab === tab.id
+                      ? isGameboy
+                        ? 'bg-[#2b3820] text-[#9ba87b]'
+                        : 'bg-cyan-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Search bar */}
           <div className="relative flex-1 sm:flex-initial min-w-[160px]">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Search player..."
+              placeholder="Filter player..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-slate-950/80 border border-slate-800 focus:border-cyan-500 focus:outline-none text-slate-200"
@@ -167,71 +360,101 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
 
         {/* Scores Table */}
         <div className="flex-1 overflow-y-auto p-4 space-y-2">
-          {filteredScores.length === 0 ? (
-            <div className="py-12 text-center text-sm text-slate-500 italic">
-              No high scores found in this category. Complete a game to set one!
+          {sourceTab === 'official' && officialLoading ? (
+            <div className="py-12 text-center text-xs text-slate-400 font-mono">
+              Loading verified global rankings...
+            </div>
+          ) : sourceTab === 'official' && officialError ? (
+            <div className="py-10 px-4 text-center space-y-2">
+              <AlertCircle className="w-6 h-6 text-amber-400 mx-auto" />
+              <p className="text-xs text-slate-300">{officialError}</p>
+            </div>
+          ) : filteredScores.length === 0 ? (
+            <div className="py-12 text-center space-y-2">
+              <ShieldCheck className="w-7 h-7 text-slate-600 mx-auto" />
+              <p className="text-sm text-slate-400">
+                {sourceTab === 'official'
+                  ? `No verified ${officialMode} scores recorded yet. Sign in and finish a run to claim #1!`
+                  : 'No local scores found in this category.'}
+              </p>
+              {sourceTab === 'official' && (
+                <p className="text-[11px] text-slate-500 font-mono">
+                  Zen mode & unverified guest runs are excluded from official global tables.
+                </p>
+              )}
             </div>
           ) : (
             <div className="w-full">
               {/* Table header */}
               <div className="grid grid-cols-12 gap-2 px-3 py-2 text-[11px] font-mono uppercase text-slate-400 border-b border-slate-800/60 font-semibold">
                 <div className="col-span-1">#</div>
-                <div className="col-span-4">Player</div>
+                <div className="col-span-5">Player</div>
                 <div className="col-span-3 text-right">
-                  {activeTab === 'sprint' ? 'Time / Score' : 'Score'}
+                  {isSprintView ? 'Time / Score' : 'Score'}
                 </div>
                 <div className="col-span-2 text-right">Lines/Lvl</div>
-                <div className="col-span-2 text-right">Date</div>
+                <div className="col-span-1 text-right">Share</div>
               </div>
 
               {/* Rows */}
               <div className="divide-y divide-slate-800/40">
                 {filteredScores.map((entry, index) => {
+                  const absoluteRank =
+                    sourceTab === 'official'
+                      ? (officialPage - 1) * PAGE_SIZE + index + 1
+                      : index + 1;
                   const isHighlighted = entry.id === highlightScoreId;
-                  const isTop3 = index < 3;
-                  const rankBadge =
-                    index === 0
+                  const rankDisplay =
+                    absoluteRank === 1
                       ? '🥇'
-                      : index === 1
+                      : absoluteRank === 2
                       ? '🥈'
-                      : index === 2
+                      : absoluteRank === 3
                       ? '🥉'
-                      : `${index + 1}`;
+                      : `${absoluteRank}`;
 
                   return (
                     <div
                       key={entry.id}
                       className={`grid grid-cols-12 gap-2 px-3 py-2.5 text-xs items-center rounded-lg transition-colors ${
                         isHighlighted
-                          ? 'bg-cyan-500/15 border border-cyan-500/40 font-medium'
+                          ? 'bg-cyan-500/15 border border-cyan-500/40'
                           : 'hover:bg-slate-800/40'
                       }`}
                     >
                       {/* Rank */}
-                      <div className="col-span-1 font-bold font-mono">
-                        {isTop3 ? (
-                          <span className="text-base">{rankBadge}</span>
+                      <div className="col-span-1 font-bold font-mono tabular-nums">
+                        {absoluteRank <= 3 ? (
+                          <span className="text-base">{rankDisplay}</span>
                         ) : (
-                          <span className="text-slate-400">{rankBadge}</span>
+                          <span className="text-slate-400">{rankDisplay}</span>
                         )}
                       </div>
 
-                      {/* Player Name & Avatar */}
-                      <div className="col-span-4 flex items-center gap-2 truncate">
+                      {/* Player Name, Avatar & Clean Inline Status */}
+                      <div className="col-span-5 flex items-center gap-2 min-w-0">
                         <PixelAvatar avatar={entry.avatar} size="xs" />
-                        <span className="font-semibold text-slate-200 truncate">
-                          {entry.playerName}
-                        </span>
-                        {entry.isLocalPlayer && (
-                          <span className="text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-400 font-mono shrink-0">
-                            YOU
-                          </span>
-                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-slate-200 truncate">
+                              {entry.playerName}
+                            </span>
+                            {entry.isLocalPlayer && (
+                              <span className="text-[10px] font-mono text-cyan-400 shrink-0">
+                                · YOU
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-500">
+                            {renderStatusText(entry)}
+                            {entry.date && <span>· {entry.date}</span>}
+                          </div>
+                        </div>
                       </div>
 
                       {/* Score / Time */}
                       <div className="col-span-3 text-right font-mono tabular-nums font-bold">
-                        {activeTab === 'sprint' && entry.lines === 40 ? (
+                        {isSprintView && entry.lines >= 40 ? (
                           <div className="text-cyan-400">
                             {formatDuration(entry.timeMs)}
                             <div className="text-[10px] text-slate-400 font-normal">
@@ -251,9 +474,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                         {entry.level}
                       </div>
 
-                      {/* Date & Interactive Share Action */}
-                      <div className="col-span-2 flex items-center justify-end gap-1.5 font-mono text-[11px] text-slate-400">
-                        <span className="hidden sm:inline truncate">{entry.date}</span>
+                      {/* Share Action */}
+                      <div className="col-span-1 flex items-center justify-end">
                         {onShareScore && (
                           <button
                             type="button"
@@ -262,8 +484,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                               soundEngine.playButtonClick();
                               onShareScore(entry);
                             }}
-                            title={`Share ${entry.playerName}'s score of ${entry.score.toLocaleString()}`}
-                            className="p-1 rounded hover:bg-cyan-500/20 text-cyan-400 hover:text-cyan-300 transition-colors"
+                            title={`Share ${entry.playerName}'s score`}
+                            className="p-1.5 rounded hover:bg-cyan-500/20 text-cyan-400 hover:text-cyan-300 transition-colors"
                           >
                             <Share2 className="w-3.5 h-3.5" />
                           </button>
@@ -273,15 +495,44 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                   );
                 })}
               </div>
+
+              {/* Official Pagination Controls */}
+              {sourceTab === 'official' && officialTotal > PAGE_SIZE && (
+                <div className="flex items-center justify-between pt-3 mt-2 border-t border-slate-800/60 text-xs font-mono text-slate-400">
+                  <span>
+                    Page {officialPage} · {officialTotal} verified run{officialTotal === 1 ? '' : 's'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={officialPage <= 1 || officialLoading}
+                      onClick={() => setOfficialPage((p) => Math.max(1, p - 1))}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 flex items-center gap-1"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Prev</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!officialHasMore || officialLoading}
+                      onClick={() => setOfficialPage((p) => p + 1)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 flex items-center gap-1"
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Import JSON Expandable Panel */}
-        {showImport && (
+        {/* Import JSON Expandable Panel (Local Tab) */}
+        {showImport && sourceTab === 'local' && (
           <div className="p-4 bg-slate-950 border-t border-slate-800">
             <label className="block text-xs font-semibold mb-1 text-slate-300">
-              Paste JSON Leaderboard Data:
+              Paste Local JSON Score History (imported scores remain Local / Unverified):
             </label>
             <textarea
               rows={3}
@@ -295,54 +546,62 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             )}
             <div className="flex justify-end gap-2">
               <button
+                type="button"
                 onClick={() => setShowImport(false)}
                 className="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleImportSubmit}
                 className="px-3 py-1.5 text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg"
               >
-                Save Data
+                Import Local Data
               </button>
             </div>
           </div>
         )}
 
-        {/* Footer Actions: Export, Import, Reset */}
+        {/* Footer Actions */}
         <div className="p-3 sm:p-4 border-t border-slate-800/80 bg-slate-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleExport}
-              title="Copy Leaderboard JSON to Clipboard"
-              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1.5 transition-colors font-medium"
-            >
-              {copySuccess ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="text-emerald-400">Copied!</span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export JSON</span>
-                </>
-              )}
-            </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            {sourceTab === 'local' && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleExport}
+                  title="Copy Local Leaderboard JSON to Clipboard"
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1.5 transition-colors font-medium"
+                >
+                  {copySuccess ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-emerald-400">Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export JSON</span>
+                    </>
+                  )}
+                </button>
 
-            <button
-              onClick={() => setShowImport(!showImport)}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1.5 transition-colors font-medium"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Import</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setShowImport(!showImport)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1.5 transition-colors font-medium"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import</span>
+                </button>
+              </>
+            )}
+
             {onOpenProfile && (
               <button
-                onClick={() => {
-                  onOpenProfile();
-                }}
+                type="button"
+                onClick={onOpenProfile}
                 className="px-3 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center gap-1.5 transition-colors font-medium"
               >
                 <User className="w-3.5 h-3.5" />
@@ -351,13 +610,20 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             )}
           </div>
 
-          <button
-            onClick={handleReset}
-            className="px-3 py-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 flex items-center gap-1.5 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Defaults</span>
-          </button>
+          {sourceTab === 'local' ? (
+            <button
+              type="button"
+              onClick={handleReset}
+              className="px-3 py-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 flex items-center gap-1.5 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Samples</span>
+            </button>
+          ) : (
+            <span className="text-[11px] font-mono text-slate-500">
+              Line-wipe ruleset · Zen excluded
+            </span>
+          )}
         </div>
       </div>
     </div>

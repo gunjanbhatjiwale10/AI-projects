@@ -3,6 +3,18 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  AuthRequest,
+  BoundedTtlCache,
+  auditSecurityEvent,
+  createRateLimiter,
+  requireAuth,
+} from './src/server/security.ts';
+import {
+  ClearEvent,
+  sessionManager,
+} from './src/server/antiCheat.ts';
+import type { GameMode } from './src/types/tetris.ts';
 
 dotenv.config();
 process.env.DISABLE_HMR = 'true';
@@ -13,80 +25,232 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const port = parseInt(process.env.PORT || '3000', 10);
 
-app.use(express.json());
+// Hardened JSON body limit (US-004)
+app.use(express.json({ limit: '128kb' }));
 
 // Initialize GoogleGenAI client (GEMINI_API_KEY from environment)
 const apiKey = process.env.GEMINI_API_KEY || '';
 const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
 
+const VALID_MODES = new Set<GameMode>(['marathon', 'sprint', 'ultra', 'zen']);
+const ALLOWED_MOODS = new Set([
+  'neon_arcade',
+  'retro_8bit',
+  'cyberpunk',
+  'zen_ambient',
+  'hyper_sprint',
+  'classic_chiptune',
+]);
+
 // Voice phrases mapping for retro arcade announcements
 const VOICE_SCRIPTS: Record<string, { text: string; voice: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr'; style: string }> = {
   ready_go: {
-    text: "Ready! Go! Welcome to Blocato!",
-    voice: "Fenrir",
-    style: "Energetic retro video game arcade tournament announcer shouting excitedly",
+    text: 'Ready! Go! Welcome to Blocato!',
+    voice: 'Fenrir',
+    style: 'Energetic retro video game arcade tournament announcer shouting excitedly',
   },
   tetris: {
-    text: "BLOCATO! Quad line clear!",
-    voice: "Zephyr",
-    style: "Hyped arcade fighting game announcer shouting triumphantly",
+    text: 'BLOCATO! Quad line clear!',
+    voice: 'Zephyr',
+    style: 'Hyped arcade fighting game announcer shouting triumphantly',
   },
   back_to_back: {
-    text: "Back to Back! Unstoppable!",
-    voice: "Fenrir",
-    style: "Loud excited arcade announcer",
+    text: 'Back to Back! Unstoppable!',
+    voice: 'Fenrir',
+    style: 'Loud excited arcade announcer',
   },
   tspin: {
-    text: "T-Spin! Brilliant move!",
-    voice: "Puck",
-    style: "Futuristic energetic arcade voice",
+    text: 'T-Spin! Brilliant move!',
+    voice: 'Puck',
+    style: 'Futuristic energetic arcade voice',
   },
   level_up: {
-    text: "Level Up! Speed increasing!",
-    voice: "Zephyr",
-    style: "Fast-paced video game announcer",
+    text: 'Level Up! Speed increasing!',
+    voice: 'Zephyr',
+    style: 'Fast-paced video game announcer',
   },
   game_over: {
-    text: "Game Over! Insert coin to continue!",
-    voice: "Charon",
-    style: "Classic 90s arcade cabinet deep dramatic voice",
+    text: 'Game Over! Insert coin to continue!',
+    voice: 'Charon',
+    style: 'Classic 90s arcade cabinet deep dramatic voice',
   },
   new_record: {
-    text: "NEW HIGH SCORE! Hall of Fame unlocked!",
-    voice: "Zephyr",
-    style: "Celebrating victory announcer with extreme excitement",
+    text: 'NEW HIGH SCORE! Hall of Fame unlocked!',
+    voice: 'Zephyr',
+    style: 'Celebrating victory announcer with extreme excitement',
   },
   combo: {
-    text: "Combo Multiplier!",
-    voice: "Puck",
-    style: "Punchy snappy video game callout",
+    text: 'Combo Multiplier!',
+    voice: 'Puck',
+    style: 'Punchy snappy video game callout',
   },
 };
 
-// In-memory cache for generated voice clips to reduce API calls and latency
-const voiceCache = new Map<string, string>();
+// Bounded LRU + TTL cache for generated voice clips (US-005: max 40 clips, 30 min TTL)
+const voiceCache = new BoundedTtlCache<string>(40, 30 * 60 * 1000);
 
-// API Route: AI Voice Announcement Generation using gemini-3.8-flash-lite-tts
-app.post('/api/ai-voice', async (req, res) => {
+// Rate Limiters (US-004, US-005)
+const aiRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 20,
+  label: 'ai_endpoints',
+});
+
+const sessionStartLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 30,
+  label: 'sessions_start',
+});
+
+const sessionVerifyLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 30,
+  label: 'sessions_verify',
+});
+
+// Minimal health endpoint
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// Competitive Session & Anti-Cheat API Routes (Sprint 4: US-013, US-014)
+// ============================================================================
+app.post('/api/sessions/start', requireAuth, sessionStartLimiter, (req: AuthRequest, res) => {
   try {
-    const { cue, customText } = req.body;
-    const cacheKey = customText ? `custom_${customText}` : cue;
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
 
-    if (voiceCache.has(cacheKey)) {
-      return res.json({ audio: voiceCache.get(cacheKey), fromCache: true });
+    const mode = req.body?.mode as GameMode;
+    if (!VALID_MODES.has(mode)) {
+      return res.status(400).json({ error: 'Invalid game mode requested.' });
+    }
+
+    const session = sessionManager.startSession(uid, mode);
+    auditSecurityEvent('session_started', {
+      uid,
+      mode,
+      sessionId: session.sessionId,
+    });
+
+    return res.status(201).json({
+      sessionId: session.sessionId,
+      nonce: session.nonce,
+      mode: session.mode,
+      rulesetVersion: session.rulesetVersion,
+      startedAtMs: session.startedAtMs,
+      expiresAtMs: session.expiresAtMs,
+    });
+  } catch (error) {
+    console.error('Error starting session:', error);
+    return res.status(500).json({ error: 'Unable to start game session.' });
+  }
+});
+
+app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    const body = req.body || {};
+    const mode = body.mode as GameMode;
+    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+
+    if (!VALID_MODES.has(mode)) {
+      return res.status(400).json({ error: 'Invalid game mode.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ error: 'Valid idempotencyKey is required.' });
+    }
+    if (typeof body.claimedScore !== 'number' || typeof body.claimedLines !== 'number' || typeof body.elapsedMs !== 'number') {
+      return res.status(400).json({ error: 'Numeric score, lines, and elapsedMs are required.' });
+    }
+
+    const events: ClearEvent[] = Array.isArray(body.events) ? body.events : [];
+    const result = sessionManager.verifySubmission({
+      userId: uid,
+      sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+      nonce: typeof body.nonce === 'string' ? body.nonce : undefined,
+      idempotencyKey,
+      mode,
+      claimedScore: Math.round(body.claimedScore),
+      claimedLines: Math.round(body.claimedLines),
+      claimedLevel: typeof body.claimedLevel === 'number' ? Math.round(body.claimedLevel) : 1,
+      elapsedMs: Math.round(body.elapsedMs),
+      piecesDropped: typeof body.piecesDropped === 'number' ? Math.round(body.piecesDropped) : 0,
+      events,
+      isVictory: Boolean(body.isVictory),
+      offlineFallback: Boolean(body.offlineFallback),
+    });
+
+    if (!result.accepted) {
+      auditSecurityEvent('score_submission_rejected', {
+        uid,
+        mode,
+        reason: result.reasonCodes.join(','),
+      });
+      return res.status(422).json(result);
+    }
+
+    if (result.validationStatus === 'flagged') {
+      auditSecurityEvent('score_submission_flagged', {
+        uid,
+        mode,
+        score: result.verifiedScore,
+        reason: result.reasonCodes.join(','),
+      });
+    }
+
+    return res.json(result);
+  } catch (error) {
+    console.error('Error verifying session submission:', error);
+    return res.status(500).json({ error: 'Unable to verify score submission.' });
+  }
+});
+
+// ============================================================================
+// Hardened AI Routes (US-005: Validation, Length Caps, Rate Limits, LRU Cache)
+// ============================================================================
+
+// API Route: AI Voice Announcement Generation
+app.post('/api/ai-voice', aiRateLimiter, async (req, res) => {
+  try {
+    const cue = typeof req.body?.cue === 'string' ? req.body.cue.trim() : '';
+    const rawCustomText = typeof req.body?.customText === 'string' ? req.body.customText.trim() : '';
+
+    if (!cue && !rawCustomText) {
+      return res.status(400).json({ error: 'A valid cue or customText is required.' });
+    }
+    if (cue && !VOICE_SCRIPTS[cue] && !rawCustomText) {
+      return res.status(400).json({ error: 'Unsupported voice cue.' });
+    }
+    if (rawCustomText.length > 120) {
+      return res.status(400).json({ error: 'Voice text must be 120 characters or fewer.' });
+    }
+
+    const sanitizedCustom = rawCustomText.replace(/[\r\n"<>]/g, ' ').trim();
+    const cacheKey = sanitizedCustom ? `custom_${sanitizedCustom.toLowerCase()}` : `cue_${cue}`;
+
+    const cached = voiceCache.get(cacheKey);
+    if (cached) {
+      return res.json({ audio: cached, fromCache: true });
     }
 
     if (!ai) {
-      return res.status(503).json({ error: 'Gemini API key is not configured.' });
+      return res.status(503).json({ error: 'Voice service is currently unavailable.' });
     }
 
     const script = VOICE_SCRIPTS[cue] || {
-      text: customText || "Great job!",
-      voice: "Zephyr",
-      style: "Energetic video game announcer",
+      text: sanitizedCustom || 'Great job!',
+      voice: 'Zephyr' as const,
+      style: 'Energetic video game announcer',
     };
 
-    const textToSay = customText || script.text;
+    const textToSay = sanitizedCustom || script.text;
 
     const response = await ai.models.generateContent({
       model: 'gemini-3.8-flash-lite-tts',
@@ -113,35 +277,37 @@ app.post('/api/ai-voice', async (req, res) => {
     const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
 
     if (!base64Audio) {
-      return res.status(500).json({ error: 'Failed to extract generated audio from model.' });
+      return res.status(502).json({ error: 'Voice generation returned empty audio.' });
     }
 
     voiceCache.set(cacheKey, base64Audio);
     return res.json({ audio: base64Audio, fromCache: false });
   } catch (error: unknown) {
     console.error('Error generating AI voice:', error);
-    const msg = error instanceof Error ? error.message : 'Voice generation failed';
-    return res.status(500).json({ error: msg });
+    return res.status(500).json({ error: 'Voice generation failed. Please try again.' });
   }
 });
 
 // API Route: Generate AI 8-bit Melody / Chiptune themes
-app.post('/api/ai-melody', async (req, res) => {
+app.post('/api/ai-melody', aiRateLimiter, async (req, res) => {
   try {
-    const { mood = 'neon_arcade' } = req.body;
+    const rawMood = typeof req.body?.mood === 'string' ? req.body.mood.trim() : 'neon_arcade';
+    if (rawMood.length > 40 || !/^[a-zA-Z0-9_\- ]+$/.test(rawMood)) {
+      return res.status(400).json({ error: 'Invalid melody mood.' });
+    }
+    const mood = ALLOWED_MOODS.has(rawMood) ? rawMood : 'neon_arcade';
 
     if (!ai) {
-      return res.status(503).json({ error: 'Gemini API key is not configured.' });
+      return res.status(503).json({ error: 'Melody service is currently unavailable.' });
     }
 
-    const prompt = `You are an 8-bit chiptune sound designer. Generate a sequence of 16 musical notes for a ${mood} Tetris theme.
+    const prompt = `You are an 8-bit chiptune sound designer. Generate a sequence of 16 musical notes for a ${mood} arcade puzzle theme.
 Return JSON with format:
 {
   "name": "string",
   "bpm": 130,
   "notes": [
-    {"note": "E5", "freq": 659.25, "duration": 4},
-    ...
+    {"note": "E5", "freq": 659.25, "duration": 4}
   ]
 }
 Include frequencies in Hz. Duration in 16th notes (2 = eighth, 4 = quarter). Keep it catchy, energetic, and loopable.`;
@@ -156,29 +322,32 @@ Include frequencies in Hz. Duration in 16th notes (2 = eighth, 4 = quarter). Kee
 
     const text = response.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) {
-      return res.status(500).json({ error: 'Empty melody response' });
+      return res.status(502).json({ error: 'Melody generation returned empty output.' });
     }
 
     const data = JSON.parse(text);
     return res.json(data);
   } catch (error: unknown) {
     console.error('Error generating AI melody:', error);
-    const msg = error instanceof Error ? error.message : 'Melody generation failed';
-    return res.status(500).json({ error: msg });
+    return res.status(500).json({ error: 'Melody generation failed. Please try again.' });
   }
 });
 
 // API Route: Generate AI 10x10 Pixel-Art Avatar
-app.post('/api/ai-avatar', async (req, res) => {
+app.post('/api/ai-avatar', aiRateLimiter, async (req, res) => {
   try {
-    const { prompt = 'retro arcade warrior' } = req.body;
+    const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!rawPrompt || rawPrompt.length < 2 || rawPrompt.length > 160) {
+      return res.status(400).json({ error: 'Avatar prompt must be between 2 and 160 characters.' });
+    }
+    const safePrompt = rawPrompt.replace(/[\r\n"<>]/g, ' ').trim();
 
     if (!ai) {
-      return res.status(503).json({ error: 'Gemini API key is not configured.' });
+      return res.status(503).json({ error: 'Avatar generator is currently unavailable.' });
     }
 
     const aiPrompt = `You are an expert 8-bit retro arcade pixel artist.
-Create a 10x10 pixel art avatar character based on the prompt: "${prompt}".
+Create a 10x10 pixel art avatar character based on the prompt: "${safePrompt}".
 Requirements:
 1. Return a JSON object with:
 {
@@ -200,15 +369,26 @@ Requirements:
 
     const text = response.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) {
-      return res.status(500).json({ error: 'Empty avatar response' });
+      return res.status(502).json({ error: 'Avatar generation returned empty output.' });
     }
 
     const data = JSON.parse(text);
-    return res.json(data);
+    if (
+      !data ||
+      !Array.isArray(data.grid) ||
+      data.grid.length !== 10 ||
+      !data.grid.every((row: unknown) => Array.isArray(row) && row.length === 10)
+    ) {
+      return res.status(502).json({ error: 'Avatar generator returned an invalid pixel grid.' });
+    }
+
+    return res.json({
+      name: typeof data.name === 'string' ? data.name.slice(0, 40) : 'Custom AI Avatar',
+      grid: data.grid,
+    });
   } catch (error: unknown) {
     console.error('Error generating AI avatar:', error);
-    const msg = error instanceof Error ? error.message : 'Avatar generation failed';
-    return res.status(500).json({ error: msg });
+    return res.status(500).json({ error: 'Avatar generation failed. Please try again.' });
   }
 });
 

@@ -38,6 +38,13 @@ import {
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { CHALLENGE_POOL } from '../utils/dailyChallenge';
+import {
+  deleteAccountAndData,
+  resendAccountEmailVerification,
+  sendAccountPasswordReset,
+} from '../services/cloudService';
+import { refreshEmailVerificationStatus } from '../utils/auth';
+import { syncQueue, type SyncStatusSnapshot } from '../sync/syncQueue';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -46,12 +53,15 @@ interface ProfileModalProps {
   onProfileUpdated: (updated: UserProfile) => void;
   themeConfig: ThemeConfig;
   currentUser?: AuthUser | null;
+  syncStatus?: SyncStatusSnapshot;
   onOpenAuth?: () => void;
   onOpenShare?: () => void;
   onOpenDailyChallenge?: () => void;
+  onAccountDeleted?: () => void;
+  onEmailVerifiedRefresh?: () => void;
 }
 
-type TabMode = 'presets' | 'ai' | 'editor' | 'badges';
+type TabMode = 'presets' | 'ai' | 'editor' | 'badges' | 'account';
 
 const SUGGESTED_PROMPTS = [
   'Cyberpunk samurai with neon mask',
@@ -79,9 +89,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onProfileUpdated,
   themeConfig,
   currentUser,
+  syncStatus,
   onOpenAuth,
   onOpenShare,
   onOpenDailyChallenge,
+  onAccountDeleted,
+  onEmailVerifiedRefresh,
 }) => {
   const [activeTab, setActiveTab] = useState<TabMode>('presets');
   const [name, setName] = useState(userProfile.name);
@@ -102,6 +115,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiGeneratedGrid, setAiGeneratedGrid] = useState<string[][] | null>(null);
   const [aiCharacterName, setAiCharacterName] = useState<string | null>(null);
+
+  // Account Lifecycle State (Recovery & Two-Step Deletion)
+  const [accountMessage, setAccountMessage] = useState<string | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
   const canvasContainerRef = useRef<HTMLDivElement>(null);
 
@@ -224,7 +244,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     soundEngine.playButtonClick();
   };
 
-  // Save full profile and close
+  // Save full profile locally and enqueue cloud sync
   const handleSaveProfile = () => {
     soundEngine.playButtonClick();
     const updated = saveUserProfile({
@@ -232,8 +252,75 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       avatar: selectedAvatar,
       title: title.trim(),
     });
+    if (currentUser && currentUser.emailVerified) {
+      void syncQueue.enqueueProfileSync(updated);
+    }
     onProfileUpdated(updated);
     onClose();
+  };
+
+  const handlePasswordRecovery = async () => {
+    if (!currentUser?.email) return;
+    setAccountBusy(true);
+    setAccountError(null);
+    setAccountMessage(null);
+    try {
+      await sendAccountPasswordReset(currentUser.email);
+      setAccountMessage(`Password reset email sent to ${currentUser.email}.`);
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Unable to send reset email.');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setAccountBusy(true);
+    setAccountError(null);
+    setAccountMessage(null);
+    try {
+      await resendAccountEmailVerification();
+      setAccountMessage('Verification email sent. Check your inbox and then click Refresh Verification.');
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Unable to resend verification email.');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      const verified = await refreshEmailVerificationStatus();
+      if (verified) {
+        setAccountMessage('Email verified! Cloud profile sync and official leaderboards are unlocked.');
+        onEmailVerifiedRefresh?.();
+      } else {
+        setAccountMessage('Email is not verified yet. Open the verification link in your inbox first.');
+      }
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Unable to check verification status.');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') return;
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      await deleteAccountAndData();
+      setShowDeleteConfirm(false);
+      setDeleteConfirmText('');
+      onAccountDeleted?.();
+      onClose();
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Account deletion failed. Please try again.');
+    } finally {
+      setAccountBusy(false);
+    }
   };
 
   return (
@@ -305,10 +392,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </select>
 
                 {currentUser ? (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-mono">
-                    <ShieldCheck className="w-3 h-3" />
-                    <span>Verified: {currentUser.provider.toUpperCase()}</span>
-                    {currentUser.phoneNumber && <span>({currentUser.phoneNumber})</span>}
+                  <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-mono">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {currentUser.provider === 'google' ? 'Google' : 'Email'} ·{' '}
+                      {currentUser.emailVerified ? 'Verified' : 'Verify Email'}
+                    </span>
                   </span>
                 ) : (
                   onOpenAuth && (
@@ -318,10 +407,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         onClose();
                         onOpenAuth();
                       }}
-                      className="text-[10px] text-cyan-400 hover:underline flex items-center gap-1"
+                      className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1"
                     >
                       <LogIn className="w-3 h-3" />
-                      <span>Connect FB, X, LinkedIn, Play Store, Apple</span>
+                      <span>Sign in with Google or Email for cloud sync</span>
                     </button>
                   )
                 )}
@@ -384,19 +473,31 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           <button
             onClick={() => setActiveTab('badges')}
-            className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold border-b-2 transition-all ${
+            className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold border-b-2 transition-all whitespace-nowrap ${
               activeTab === 'badges'
                 ? 'border-yellow-400 text-yellow-400 bg-slate-900/60'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
             <Award className="w-3.5 h-3.5 text-yellow-400" />
-            <span>Digital Badges</span>
+            <span>Badges</span>
             {userProfile.badges && userProfile.badges.length > 0 && (
-              <span className="px-1.5 py-0.5 text-[9px] rounded-full bg-yellow-400 text-slate-950 font-black">
-                {userProfile.badges.length}
+              <span className="text-[10px] font-mono text-yellow-300">
+                ({userProfile.badges.length})
               </span>
             )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab('account')}
+            className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold border-b-2 transition-all whitespace-nowrap ${
+              activeTab === 'account'
+                ? 'border-emerald-400 text-emerald-400 bg-slate-900/60'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Account</span>
           </button>
         </div>
 
@@ -837,6 +938,183 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <span>View Today's 24-Hour Daily Challenge</span>
                   </button>
                 </div>
+              )}
+            </div>
+          )}
+          {/* TAB 5: ACCOUNT & PRIVACY (US-007, US-009) */}
+          {activeTab === 'account' && (
+            <div className="space-y-4 text-xs">
+              {!currentUser ? (
+                <div className="py-6 text-center space-y-3">
+                  <ShieldCheck className="w-8 h-8 text-slate-600 mx-auto" />
+                  <p className="text-slate-300">
+                    Sign in with Google or Email/Password to back up your profile across devices and submit official verified leaderboard scores.
+                  </p>
+                  {onOpenAuth && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAuth();
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs"
+                    >
+                      Sign In / Create Account
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {accountError && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{accountError}</span>
+                    </div>
+                  )}
+
+                  {accountMessage && (
+                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 flex items-start gap-2">
+                      <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>{accountMessage}</span>
+                    </div>
+                  )}
+
+                  {/* Account Summary */}
+                  <div className="space-y-2 pb-4 border-b border-slate-800">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Signed-in Email</span>
+                      <span className="font-mono text-slate-200">{currentUser.email}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Provider</span>
+                      <span className="font-mono text-cyan-400 uppercase">{currentUser.provider}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Email Verification</span>
+                      <span
+                        className={`font-mono ${
+                          currentUser.emailVerified ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {currentUser.emailVerified ? 'Verified' : 'Pending Verification'}
+                      </span>
+                    </div>
+                    {syncStatus && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Offline Sync Status</span>
+                        <span className="font-mono text-slate-300">
+                          {!syncStatus.online
+                            ? `Offline · ${syncStatus.pendingCount} queued`
+                            : syncStatus.syncing
+                            ? 'Syncing...'
+                            : syncStatus.pendingCount > 0
+                            ? `${syncStatus.pendingCount} pending`
+                            : 'Synced'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Email Verification Banner if needed */}
+                  {!currentUser.emailVerified && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                      <p className="text-amber-200 leading-relaxed">
+                        Verify your email address to unlock cloud profile syncing and official server-verified leaderboard rankings.
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={accountBusy}
+                          onClick={handleResendVerification}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold"
+                        >
+                          Resend Verification Email
+                        </button>
+                        <button
+                          type="button"
+                          disabled={accountBusy}
+                          onClick={handleRefreshVerification}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                        >
+                          I&apos;ve Verified — Refresh
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Password Recovery */}
+                  {currentUser.provider === 'email' && (
+                    <div className="flex items-center justify-between gap-3 py-2 border-b border-slate-800">
+                      <div>
+                        <div className="font-semibold text-slate-200">Password Recovery</div>
+                        <div className="text-[11px] text-slate-400">
+                          Send a secure password reset link to your registered email.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={accountBusy}
+                        onClick={handlePasswordRecovery}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold shrink-0"
+                      >
+                        Reset Password
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Two-Step Confirmed Account Deletion */}
+                  <div className="pt-2 space-y-2.5">
+                    <div>
+                      <div className="font-semibold text-rose-400">Delete Account & Cloud Profile</div>
+                      <div className="text-[11px] text-slate-400 leading-relaxed">
+                        Permanently removes your public arcade profile, private settings, and revokes your active session.
+                      </div>
+                    </div>
+
+                    {!showDeleteConfirm ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowDeleteConfirm(true)}
+                        className="px-3.5 py-2 rounded-lg border border-rose-500/40 text-rose-300 hover:bg-rose-500/15 font-semibold transition-colors"
+                      >
+                        Request Account Deletion
+                      </button>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/40 space-y-2.5">
+                        <p className="text-rose-200">
+                          Type <strong className="font-mono text-rose-300">DELETE</strong> below to confirm permanent account deletion:
+                        </p>
+                        <input
+                          type="text"
+                          value={deleteConfirmText}
+                          onChange={(e) => setDeleteConfirmText(e.target.value)}
+                          placeholder="Type DELETE to confirm"
+                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-rose-500/40 text-slate-100 font-mono text-xs focus:outline-none focus:border-rose-400"
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowDeleteConfirm(false);
+                              setDeleteConfirmText('');
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-slate-400 hover:text-slate-200"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={accountBusy || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
+                            onClick={handleConfirmDeleteAccount}
+                            className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-bold"
+                          >
+                            {accountBusy ? 'Deleting...' : 'Confirm Permanent Deletion'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
             </div>
           )}

@@ -1,20 +1,22 @@
 /**
- * Blocato® Arcade - Authentication & Social Account Types
+ * Blocato® Arcade - Authentication & Account Types (Sprint 2: Real Firebase Auth)
  */
 
-export type AuthProvider = 'facebook' | 'linkedin' | 'x' | 'playstore' | 'appstore' | 'email';
+export type AuthProvider = 'google' | 'email';
 
 export interface AuthUser {
-  id: string;
+  id: string; // Firebase Auth UID
   displayName: string;
-  email?: string;
-  phoneNumber?: string; // Optional mobile number as requested
+  email: string;
+  emailVerified: boolean;
+  phoneNumber?: string;
   provider: AuthProvider;
-  providerUsername?: string;
   avatar: string;
   title: string;
   createdAt: string;
-  isVerified?: boolean;
+  isVerified: boolean;
+  accountStatus?: 'active' | 'deletion_requested' | 'deleted';
+  guestMigrated?: boolean;
 }
 
 export interface ShareScoreData {
