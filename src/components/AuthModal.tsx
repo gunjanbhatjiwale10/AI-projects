@@ -8,6 +8,9 @@ import React, { useState, useEffect } from 'react';
 import { AuthUser } from '../types/auth';
 import {
   formatFirebaseAuthError,
+  getCurrentHostname,
+  getFirebaseAuthorizedDomainsUrl,
+  isUnauthorizedDomainError,
   requestPasswordReset,
   signInWithEmailAccount,
   signInWithGoogleAccount,
@@ -28,6 +31,9 @@ import {
   ChevronUp,
   CheckCircle2,
   KeyRound,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 
@@ -58,6 +64,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [agreedTerms, setAgreedTerms] = useState(false);
   const [showTermsDetails, setShowTermsDetails] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [domainCopied, setDomainCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -65,6 +73,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (isOpen) {
       setTab(isMandatory ? 'signup' : initialMode);
       setError(null);
+      setUnauthorizedDomain(null);
+      setDomainCopied(false);
       setNotice(null);
     }
   }, [isOpen, initialMode, isMandatory]);
@@ -81,9 +91,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const handleCopyDomain = async () => {
+    if (!unauthorizedDomain) return;
+    soundEngine.playButtonClick();
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(unauthorizedDomain);
+      } else {
+        const temp = document.createElement('textarea');
+        temp.value = unauthorizedDomain;
+        temp.setAttribute('readonly', '');
+        temp.style.position = 'absolute';
+        temp.style.left = '-9999px';
+        document.body.appendChild(temp);
+        temp.select();
+        document.execCommand('copy');
+        document.body.removeChild(temp);
+      }
+      setDomainCopied(true);
+      window.setTimeout(() => setDomainCopied(false), 2000);
+    } catch {
+      setDomainCopied(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     soundEngine.playButtonClick();
     setError(null);
+    setUnauthorizedDomain(null);
+    setDomainCopied(false);
     setNotice(null);
 
     if (!agreedTerms) {
@@ -99,6 +135,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onAuthSuccess(user, needsGuestMigrationPrompt);
       onClose();
     } catch (err) {
+      if (isUnauthorizedDomainError(err)) {
+        setUnauthorizedDomain(getCurrentHostname());
+      }
       setError(formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
@@ -109,6 +148,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     soundEngine.playButtonClick();
     setError(null);
+    setUnauthorizedDomain(null);
     setNotice(null);
 
     if (tab === 'recover') {
@@ -225,6 +265,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             onClick={() => {
               setTab('signin');
               setError(null);
+              setUnauthorizedDomain(null);
               setNotice(null);
             }}
             className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors min-h-[38px] ${
@@ -240,6 +281,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             onClick={() => {
               setTab('signup');
               setError(null);
+              setUnauthorizedDomain(null);
               setNotice(null);
             }}
             className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors min-h-[38px] ${
@@ -255,6 +297,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             onClick={() => {
               setTab('recover');
               setError(null);
+              setUnauthorizedDomain(null);
               setNotice(null);
             }}
             className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors min-h-[38px] ${
@@ -270,9 +313,61 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {/* Body */}
         <div className="p-4 sm:p-5 overflow-y-auto max-h-[75vh] space-y-4">
           {error && (
-            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-              <span>{error}</span>
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs space-y-2.5">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                <span className="leading-relaxed">{error}</span>
+              </div>
+
+              {unauthorizedDomain && (
+                <div className="pt-2 border-t border-rose-500/20 space-y-2 text-[11px]">
+                  <p className="text-slate-300 leading-relaxed">
+                    Add this hostname under{' '}
+                    <strong className="text-slate-100">
+                      Firebase Console → Authentication → Settings → Authorized domains
+                    </strong>
+                    , then retry Google Sign-In:
+                  </p>
+
+                  <div className="flex items-center gap-2 bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                    <code className="flex-1 font-mono text-[11px] text-cyan-300 truncate select-all">
+                      {unauthorizedDomain}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={handleCopyDomain}
+                      className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold flex items-center gap-1 transition-colors shrink-0 min-h-[28px]"
+                    >
+                      {domainCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span className="text-emerald-300">Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <a
+                      href={getFirebaseAuthorizedDomainsUrl()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-cyan-300 hover:text-cyan-200 font-semibold underline underline-offset-2"
+                    >
+                      <span>Open Authorized Domains in Firebase Console</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <span className="text-slate-400">
+                      Or use Email &amp; Password below.
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

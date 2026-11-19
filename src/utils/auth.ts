@@ -16,6 +16,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type { AuthUser } from '../types/auth';
 import { ensureUserAccountAndProfile } from '../services/cloudService';
 import { getUserProfile, saveUserProfile } from './avatars';
@@ -24,11 +25,44 @@ import { idbClearAllSyncItems } from '../storage/indexedDb';
 
 const LEGACY_SIMULATED_AUTH_KEY = 'blocato_auth_user_v1';
 
+export function getFirebaseAuthErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    return String((error as { code?: string }).code || '');
+  }
+  return '';
+}
+
+export function isUnauthorizedDomainError(error: unknown): boolean {
+  const code = getFirebaseAuthErrorCode(error);
+  if (code === 'auth/unauthorized-domain') return true;
+  if (error instanceof Error && error.message.includes('auth/unauthorized-domain')) {
+    return true;
+  }
+  return false;
+}
+
+export function getCurrentHostname(): string {
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    return window.location.hostname;
+  }
+  return 'localhost';
+}
+
+export function getFirebaseAuthorizedDomainsUrl(projectId?: string): string {
+  const targetProject = (projectId || firebaseConfig.projectId || '').trim();
+  if (!targetProject) {
+    return 'https://console.firebase.google.com/';
+  }
+  return `https://console.firebase.google.com/project/${encodeURIComponent(targetProject)}/authentication/settings`;
+}
+
 export function formatFirebaseAuthError(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: string }).code)
-      : '';
+  const code = getFirebaseAuthErrorCode(error);
+
+  if (isUnauthorizedDomainError(error)) {
+    const host = getCurrentHostname();
+    return `Google Sign-In is blocked because "${host}" is not yet on Firebase Authentication's Authorized domains list.`;
+  }
 
   switch (code) {
     case 'auth/popup-closed-by-user':
