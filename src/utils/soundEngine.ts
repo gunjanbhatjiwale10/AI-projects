@@ -4,6 +4,8 @@
  * and AI voice callouts generated via Gemini TTS.
  */
 
+import { resolveApiUrl } from './runtime';
+
 export type MusicTrack = 'menu_ambient' | 'classic_korobeiniki';
 
 class SoundEngine {
@@ -126,8 +128,11 @@ class SoundEngine {
   // Preload AI voices in background
   public async preloadAIVoice(cue: string) {
     if (typeof window === 'undefined' || this.voiceAudioCache.has(cue)) return;
+    const endpoint = resolveApiUrl('/api/ai-voice');
+    if (!endpoint) return;
+
     try {
-      const res = await fetch('/api/ai-voice', {
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cue }),
@@ -160,25 +165,28 @@ class SoundEngine {
       }
     }
 
-    // Try fetching from server
-    try {
-      const res = await fetch('/api/ai-voice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cue }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.audio) {
-          const audio = new Audio(`data:audio/wav;base64,${data.audio}`);
-          audio.volume = Math.min(1, this.soundVolume * 1.2);
-          this.voiceAudioCache.set(cue, audio);
-          await audio.play();
-          return;
+    // Try fetching from server when backend is configured
+    const endpoint = resolveApiUrl('/api/ai-voice');
+    if (endpoint) {
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cue }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.audio) {
+            const audio = new Audio(`data:audio/wav;base64,${data.audio}`);
+            audio.volume = Math.min(1, this.soundVolume * 1.2);
+            this.voiceAudioCache.set(cue, audio);
+            await audio.play();
+            return;
+          }
         }
+      } catch {
+        // Fallback
       }
-    } catch {
-      // Fallback
     }
 
     // Fallback synth sound if offline or no key

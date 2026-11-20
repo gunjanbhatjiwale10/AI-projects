@@ -57,6 +57,7 @@ import {
   getCricketPreferences,
   saveCricketPreferences,
 } from '../services/cricketPreferences';
+import { resolveApiUrl } from '../utils/runtime';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -223,7 +224,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setAiError(null);
 
     try {
-      const res = await fetch('/api/ai-avatar', {
+      const endpoint = resolveApiUrl('/api/ai-avatar');
+      if (!endpoint) {
+        throw new Error(
+          'AI Avatar generation requires an online backend URL (VITE_API_BASE_URL). You can pick any Preset Avatar or draw your own in Pixel Canvas offline!'
+        );
+      }
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: textPrompt }),

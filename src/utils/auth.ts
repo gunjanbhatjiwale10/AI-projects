@@ -6,9 +6,12 @@
 
 import {
   createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  OAuthProvider,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -32,8 +35,33 @@ import {
 import { getUserProfile, saveUserProfile } from './avatars';
 import { setSavedPlayerName } from './leaderboard';
 import { idbClearAllSyncItems } from '../storage/indexedDb';
+import { isNativeApp } from './runtime';
+import {
+  signInWithNativeApple,
+  signInWithNativeGoogle,
+  signOutNativeAuth,
+} from './nativeBridge';
 
 const LEGACY_SIMULATED_AUTH_KEY = 'blocato_auth_user_v1';
+export const TERMS_AGREED_STORAGE_KEY = 'blocato_terms_agreed_v1';
+
+export function hasAcceptedTermsLocally(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(TERMS_AGREED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function markTermsAcceptedLocally(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(TERMS_AGREED_STORAGE_KEY, 'true');
+  } catch {
+    // ignore storage quota / private mode restrictions
+  }
+}
 
 export function getProviderDisplayLabel(provider: AuthProvider): string {
   switch (provider) {
@@ -67,6 +95,11 @@ export function isUnauthorizedDomainError(error: unknown): boolean {
   return false;
 }
 
+export function isPopupBlockedError(error: unknown): boolean {
+  const code = getFirebaseAuthErrorCode(error);
+  return code === 'auth/popup-blocked' || code === 'auth/web-storage-unsupported';
+}
+
 export function getCurrentHostname(): string {
   if (typeof window !== 'undefined' && window.location?.hostname) {
     return window.location.hostname;
@@ -91,13 +124,24 @@ export function formatFirebaseAuthError(error: unknown, providerLabel?: string):
     return `${label} is blocked because "${host}" is not yet on Firebase Authentication's Authorized domains list.`;
   }
 
+  // Catch structured Firestore permission/network JSON errors from post-sign-in hydration
+  if (error instanceof Error && error.message.trim().startsWith('{') && error.message.includes('"operationType"')) {
+    return 'Signed in, but cloud profile sync could not complete right now. Please retry or continue playing locally.';
+  }
+
   switch (code) {
     case 'auth/popup-closed-by-user':
       return 'Sign-in window was closed before completing authentication.';
     case 'auth/cancelled-popup-request':
       return 'Another sign-in window is already open. Complete or close it and try again.';
     case 'auth/popup-blocked':
-      return 'Pop-up was blocked by your browser. Please allow pop-ups and try again.';
+      return 'Pop-up was blocked by your browser. Allow pop-ups for this site (or open the app in a full browser tab) and try again.';
+    case 'auth/web-storage-unsupported':
+      return 'Third-party cookies or browser storage are blocked in this embedded view. Open Blocato® in a standalone browser tab to use Google Sign-In.';
+    case 'auth/native-google-not-configured':
+      return 'Native Google Sign-In requires Firebase mobile configuration (google-services.json / GoogleService-Info.plist). For offline-first local testing APK builds, use Email & Password or play locally.';
+    case 'auth/native-apple-not-configured':
+      return 'Native Apple Sign-In requires Apple Developer Sign in with Apple capability configured in Xcode.';
     case 'auth/account-exists-with-different-credential':
       return 'An account already exists with this email using a different sign-in provider. Sign in with your original provider (such as Google or Email/Password).';
     case 'auth/operation-not-allowed':
@@ -131,6 +175,50 @@ function clearLegacySimulatedAuth(): void {
 }
 
 /**
+ * Hydrate Firestore profile after successful Firebase Auth credential exchange.
+ * Falls back gracefully to an authenticated local session shell if Firestore is temporarily offline.
+ */
+async function hydrateAuthenticatedUser(
+  fbUser: FirebaseUser,
+  optionalPhone?: string
+): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  const localProfile = getUserProfile();
+  try {
+    const { authUser, mergedProfile, needsGuestMigrationPrompt } =
+      await ensureUserAccountAndProfile(fbUser, localProfile, {
+        phoneNumber: optionalPhone,
+        termsAcceptedAt: new Date().toISOString(),
+      });
+
+    saveUserProfile(mergedProfile);
+    setSavedPlayerName(mergedProfile.name);
+    return { user: authUser, needsGuestMigrationPrompt };
+  } catch (err) {
+    console.error('Signed in with Firebase Auth, using local profile fallback:', err);
+    const displayName = fbUser.displayName || localProfile.name || 'Arcade Player';
+    const fallbackProfile = saveUserProfile({ name: displayName });
+    setSavedPlayerName(fallbackProfile.name);
+    return {
+      user: {
+        id: fbUser.uid,
+        displayName: fallbackProfile.name,
+        email: fbUser.email || '',
+        emailVerified: fbUser.emailVerified,
+        phoneNumber: optionalPhone?.trim() || undefined,
+        provider: resolveFirebaseProvider(fbUser),
+        avatar: fallbackProfile.avatar,
+        title: fallbackProfile.title || 'Arcade Member',
+        createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
+        isVerified: fbUser.emailVerified,
+        accountStatus: 'active',
+        guestMigrated: false,
+      },
+      needsGuestMigrationPrompt: false,
+    };
+  }
+}
+
+/**
  * Subscribe to real Firebase Authentication state across page reloads
  */
 export function subscribeToAuthChanges(
@@ -147,32 +235,8 @@ export function subscribeToAuthChanges(
       return;
     }
 
-    try {
-      const localProfile = getUserProfile();
-      const { authUser, mergedProfile, needsGuestMigrationPrompt } =
-        await ensureUserAccountAndProfile(fbUser, localProfile);
-
-      saveUserProfile(mergedProfile);
-      setSavedPlayerName(mergedProfile.name);
-      onUserResolved({ user: authUser, needsGuestMigrationPrompt });
-    } catch (err) {
-      console.error('Failed to hydrate cloud user session:', err);
-      const fallbackProfile = getUserProfile();
-      onUserResolved({
-        user: {
-          id: fbUser.uid,
-          displayName: fbUser.displayName || fallbackProfile.name || 'Arcade Player',
-          email: fbUser.email || '',
-          emailVerified: fbUser.emailVerified,
-          provider: resolveFirebaseProvider(fbUser),
-          avatar: fallbackProfile.avatar,
-          title: fallbackProfile.title || 'Arcade Member',
-          createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
-          isVerified: fbUser.emailVerified,
-        },
-        needsGuestMigrationPrompt: false,
-      });
-    }
+    const resolved = await hydrateAuthenticatedUser(fbUser);
+    onUserResolved(resolved);
   });
 }
 
@@ -182,25 +246,24 @@ async function signInWithOAuthPopup(
 ): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
   clearLegacySimulatedAuth();
   const credential = await signInWithPopup(auth, provider);
-  const localProfile = getUserProfile();
-
-  const { authUser, mergedProfile, needsGuestMigrationPrompt } =
-    await ensureUserAccountAndProfile(credential.user, localProfile, {
-      phoneNumber: optionalPhone,
-      termsAcceptedAt: new Date().toISOString(),
-    });
-
-  saveUserProfile(mergedProfile);
-  setSavedPlayerName(mergedProfile.name);
-  return { user: authUser, needsGuestMigrationPrompt };
+  return hydrateAuthenticatedUser(credential.user, optionalPhone);
 }
 
 /**
- * Sign in with Google via Firebase Auth Popup
+ * Sign in with Google:
+ * - On Web / PWA: Firebase Auth Popup (immediate click gesture).
+ * - On Native Android APK / iOS IPA: Native Google Sign-In SDK bridged into Firebase Auth.
  */
 export async function signInWithGoogleAccount(
   optionalPhone?: string
 ): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  if (isNativeApp()) {
+    clearLegacySimulatedAuth();
+    const { idToken, accessToken } = await signInWithNativeGoogle();
+    const googleCred = GoogleAuthProvider.credential(idToken, accessToken);
+    const result = await signInWithCredential(auth, googleCred);
+    return hydrateAuthenticatedUser(result.user, optionalPhone);
+  }
   return signInWithOAuthPopup(googleAuthProvider, optionalPhone);
 }
 
@@ -223,11 +286,21 @@ export async function signInWithTwitterAccount(
 }
 
 /**
- * Sign in with Apple via Firebase Auth Popup (OD-01)
+ * Sign in with Apple:
+ * - On Native iOS/Android: Native Apple Sign-In bridged into Firebase Auth.
+ * - On Web: Firebase OAuth Popup.
  */
 export async function signInWithAppleAccount(
   optionalPhone?: string
 ): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  if (isNativeApp()) {
+    clearLegacySimulatedAuth();
+    const { idToken, rawNonce } = await signInWithNativeApple();
+    const appleProvider = new OAuthProvider('apple.com');
+    const appleCred = appleProvider.credential({ idToken, rawNonce });
+    const result = await signInWithCredential(auth, appleCred);
+    return hydrateAuthenticatedUser(result.user, optionalPhone);
+  }
   return signInWithOAuthPopup(appleAuthProvider, optionalPhone);
 }
 
@@ -317,5 +390,6 @@ export async function requestPasswordReset(email: string): Promise<void> {
 export async function signOutUser(): Promise<void> {
   clearLegacySimulatedAuth();
   await idbClearAllSyncItems().catch(() => {});
+  await signOutNativeAuth();
   await signOut(auth);
 }

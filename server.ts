@@ -34,6 +34,35 @@ app.set('trust proxy', Number.isFinite(trustProxyHops) && trustProxyHops >= 0 ? 
 // Hardened JSON body limit (accommodates seeded board-replay placement transcripts cleanly)
 app.use(express.json({ limit: '512kb' }));
 
+// CORS allowlist for native Capacitor Android/iOS containers and configured web origins
+const DEFAULT_MOBILE_ORIGINS = new Set([
+  'capacitor://localhost',
+  'ionic://localhost',
+  'https://localhost',
+  'http://localhost',
+  'http://localhost:3000',
+  'http://localhost:5173',
+]);
+const EXTRA_CORS_ORIGINS = new Set(
+  (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+);
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && (DEFAULT_MOBILE_ORIGINS.has(origin) || EXTRA_CORS_ORIGINS.has(origin))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  }
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
+  return next();
+});
+
 // Initialize GoogleGenAI client (GEMINI_API_KEY from environment)
 const apiKey = process.env.GEMINI_API_KEY || '';
 const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;

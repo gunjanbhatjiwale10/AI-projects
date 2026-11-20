@@ -5,6 +5,7 @@
  */
 
 import { idbGetKv, idbSetKv } from '../storage/indexedDb';
+import { resolveApiUrl } from '../utils/runtime';
 import type {
   CricketFeaturedResponse,
   CricketMatch,
@@ -105,8 +106,14 @@ export async function fetchFeaturedCricketMatches(
     limit: String(prefs.maxTickerMatches),
   });
 
+  const featuredEndpoint = resolveApiUrl(`/api/cricket/featured?${params.toString()}`);
+  if (!featuredEndpoint) {
+    const cached = await getCachedCricketFeed();
+    return buildOfflineCricketFallback(prefs, cached);
+  }
+
   try {
-    const res = await fetchFn(`/api/cricket/featured?${params.toString()}`, {
+    const res = await fetchFn(featuredEndpoint, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
@@ -132,8 +139,9 @@ export async function fetchCricketMatchSummary(
   fallbackMatch?: CricketMatch
 ): Promise<CricketMatchSummaryResponse> {
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const summaryEndpoint = resolveApiUrl(`/api/cricket/matches/${encodeURIComponent(matchId)}`);
 
-  if (!isOnline) {
+  if (!isOnline || !summaryEndpoint) {
     if (fallbackMatch) {
       return {
         success: true,
@@ -153,7 +161,7 @@ export async function fetchCricketMatchSummary(
   }
 
   try {
-    const res = await fetch(`/api/cricket/matches/${encodeURIComponent(matchId)}`, {
+    const res = await fetch(summaryEndpoint, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });

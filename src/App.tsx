@@ -47,6 +47,10 @@ import {
   refreshEmailVerificationStatus,
   signOutUser,
 } from './utils/auth';
+import {
+  initNativeShell,
+  registerNativeBackButtonHandler,
+} from './utils/nativeBridge';
 import { THEMES } from './utils/themes';
 import {
   migrateLegacyLocalStorageToIndexedDb,
@@ -328,11 +332,91 @@ export default function App() {
       }
     });
 
+    void initNativeShell();
+
     return () => {
       unsubscribeSync();
       unsubscribeAuth();
     };
   }, [shouldOfferGuestMigration]);
+
+  // Android hardware Back button: close active modal, pause active game, or return Home before minimizing
+  useEffect(() => {
+    return registerNativeBackButtonHandler(() => {
+      if (selectedCricketMatch) {
+        setSelectedCricketMatch(null);
+        return true;
+      }
+      if (isGameDetailsOpen) {
+        setIsGameDetailsOpen(false);
+        return true;
+      }
+      if (isShareOpen) {
+        setIsShareOpen(false);
+        return true;
+      }
+      if (isTermsOpen) {
+        setIsTermsOpen(false);
+        return true;
+      }
+      if (isInstallOpen) {
+        setIsInstallOpen(false);
+        return true;
+      }
+      if (isHelpOpen) {
+        setIsHelpOpen(false);
+        return true;
+      }
+      if (isSettingsOpen) {
+        setIsSettingsOpen(false);
+        return true;
+      }
+      if (isProfileOpen) {
+        setIsProfileOpen(false);
+        return true;
+      }
+      if (isLeaderboardOpen) {
+        setIsLeaderboardOpen(false);
+        return true;
+      }
+      if (isChallengeOpen) {
+        setIsChallengeOpen(false);
+        return true;
+      }
+      if (isGuestMigrationOpen) {
+        setIsGuestMigrationOpen(false);
+        return true;
+      }
+      if (isAuthOpen) {
+        setIsAuthOpen(false);
+        return true;
+      }
+      if (currentView === 'game') {
+        if (gameStatusRef.current === 'playing') {
+          setGameStatus('paused');
+          soundEngine.pauseMusic();
+          return true;
+        }
+        setCurrentView('home');
+        return true;
+      }
+      return false;
+    });
+  }, [
+    selectedCricketMatch,
+    isGameDetailsOpen,
+    isShareOpen,
+    isTermsOpen,
+    isInstallOpen,
+    isHelpOpen,
+    isSettingsOpen,
+    isProfileOpen,
+    isLeaderboardOpen,
+    isChallengeOpen,
+    isGuestMigrationOpen,
+    isAuthOpen,
+    currentView,
+  ]);
 
   // Prefetch a single-use server-seeded session while on Home Screen for zero-latency seeded gameplay
   useEffect(() => {

@@ -15,6 +15,7 @@ import {
   Repeat,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
+import { triggerHapticFeedback } from '../utils/nativeBridge';
 
 interface TouchControlsProps {
   onMoveLeft: () => void;
@@ -47,15 +48,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 }) => {
   const isGameboy = themeConfig.id === 'gameboy';
 
-  // Haptic trigger
+  // Haptic trigger (Capacitor Haptics on Android/iOS, navigator.vibrate on mobile web)
   const triggerHaptic = (duration = 15) => {
-    if (hapticEnabled && typeof window !== 'undefined' && 'vibrate' in navigator) {
-      try {
-        navigator.vibrate(duration);
-      } catch {
-        // Ignore if restricted
-      }
-    }
+    if (!hapticEnabled) return;
+    const intensity = duration >= 20 ? 'heavy' : duration >= 15 ? 'medium' : 'light';
+    triggerHapticFeedback(intensity, duration);
   };
 
   // Helper hook for repeatable buttons (DAS + ARR)

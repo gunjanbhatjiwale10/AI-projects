@@ -35,6 +35,7 @@ import {
   findCountryByCode,
   type CricketPreferences,
 } from '../types/cricket';
+import { resolveApiUrl } from '../utils/runtime';
 
 export interface ActiveCompetitiveSession {
   sessionId: string;
@@ -764,11 +765,14 @@ export async function deleteAccountAndData(): Promise<{ authDeleted: boolean }> 
 export async function startCompetitiveSession(
   mode: GameMode
 ): Promise<ActiveCompetitiveSession | null> {
+  const endpoint = resolveApiUrl('/api/sessions/start');
+  if (!endpoint) return null;
+
   const token = await getActiveIdToken();
   if (!token) return null;
 
   try {
-    const res = await fetch('/api/sessions/start', {
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -802,13 +806,18 @@ export async function verifyAndPersistCompetitiveScore(params: {
   isVictory: boolean;
   offlineFallback?: boolean;
 }): Promise<VerificationResult> {
+  const endpoint = resolveApiUrl('/api/sessions/verify');
+  if (!endpoint) {
+    throw new Error('Remote verification server is not configured in offline-first build.');
+  }
+
   const fbUser = auth.currentUser;
   const token = await getActiveIdToken();
   if (!fbUser || !token) {
     throw new Error('Authentication required to submit competitive score.');
   }
 
-  const res = await fetch('/api/sessions/verify', {
+  const res = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

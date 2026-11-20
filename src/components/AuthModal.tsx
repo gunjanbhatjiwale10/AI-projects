@@ -4,13 +4,16 @@
  * Terms & Conditions acceptance is collected during sign-in/sign-up.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AuthUser } from '../types/auth';
 import {
   formatFirebaseAuthError,
   getCurrentHostname,
   getFirebaseAuthorizedDomainsUrl,
+  hasAcceptedTermsLocally,
+  isPopupBlockedError,
   isUnauthorizedDomainError,
+  markTermsAcceptedLocally,
   requestPasswordReset,
   signInWithAppleAccount,
   signInWithEmailAccount,
@@ -64,35 +67,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
-  const [agreedTerms, setAgreedTerms] = useState(false);
+  const [agreedTerms, setAgreedTerms] = useState<boolean>(() => hasAcceptedTermsLocally());
+  const [highlightTerms, setHighlightTerms] = useState(false);
   const [showTermsDetails, setShowTermsDetails] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [popupBlocked, setPopupBlocked] = useState(false);
   const [domainCopied, setDomainCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [activeOAuthProvider, setActiveOAuthProvider] = useState<string | null>(null);
+
+  const termsCardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setTab(isMandatory ? 'signup' : initialMode);
+      setAgreedTerms((prev) => prev || hasAcceptedTermsLocally());
+      setHighlightTerms(false);
       setError(null);
       setUnauthorizedDomain(null);
+      setPopupBlocked(false);
       setDomainCopied(false);
       setNotice(null);
+      setActiveOAuthProvider(null);
     }
   }, [isOpen, initialMode, isMandatory]);
 
   if (!isOpen) return null;
 
   const isGameboy = themeConfig.id === 'gameboy';
-
-  const markTermsAgreedLocally = () => {
-    try {
-      localStorage.setItem('blocato_terms_agreed_v1', 'true');
-    } catch {
-      // ignore
-    }
-  };
 
   const handleCopyDomain = async () => {
     if (!unauthorizedDomain) return;
@@ -118,8 +122,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const [activeOAuthProvider, setActiveOAuthProvider] = useState<string | null>(null);
-
+  /**
+   * One-tap Social Sign-In:
+   * Invokes Firebase Auth immediately within the user click gesture (never blocked by an unchecked Terms box).
+   * Inline consent text beneath the social buttons records Terms agreement cleanly.
+   */
   const handleOAuthSignIn = async (
     providerKey: 'google' | 'apple' | 'facebook' | 'twitter',
     providerLabel: string,
@@ -128,25 +135,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     soundEngine.playButtonClick();
     setError(null);
     setUnauthorizedDomain(null);
+    setPopupBlocked(false);
+    setHighlightTerms(false);
     setDomainCopied(false);
     setNotice(null);
-
-    if (!agreedTerms) {
-      setError('Please accept the Terms & Conditions below before continuing.');
-      return;
-    }
-
+    setAgreedTerms(true);
     setLoading(true);
     setActiveOAuthProvider(providerKey);
+
     try {
       const { user, needsGuestMigrationPrompt } = await signInFn(phoneNumber);
-      markTermsAgreedLocally();
+      markTermsAcceptedLocally();
       soundEngine.playLevelUp();
       onAuthSuccess(user, needsGuestMigrationPrompt);
       onClose();
     } catch (err) {
       if (isUnauthorizedDomainError(err)) {
         setUnauthorizedDomain(getCurrentHostname());
+      }
+      if (isPopupBlockedError(err)) {
+        setPopupBlocked(true);
       }
       setError(formatFirebaseAuthError(err, providerLabel));
     } finally {
@@ -160,6 +168,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     soundEngine.playButtonClick();
     setError(null);
     setUnauthorizedDomain(null);
+    setPopupBlocked(false);
+    setHighlightTerms(false);
     setNotice(null);
 
     if (tab === 'recover') {
@@ -179,8 +189,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    if (!agreedTerms) {
-      setError('Please accept the Terms & Conditions below before continuing.');
+    if (tab === 'signup' && !agreedTerms) {
+      setHighlightTerms(true);
+      setError('Please check the Terms & Conditions box below to create your account.');
+      termsCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
 
@@ -199,7 +211,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (tab === 'signup') {
         const { user, needsGuestMigrationPrompt, verificationEmailSent } =
           await signUpWithEmailAccount(name, email, password, phoneNumber);
-        markTermsAgreedLocally();
+        markTermsAcceptedLocally();
         soundEngine.playLevelUp();
         onAuthSuccess(user, needsGuestMigrationPrompt);
         if (verificationEmailSent && !user.emailVerified) {
@@ -210,7 +222,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         }
       } else {
         const { user, needsGuestMigrationPrompt } = await signInWithEmailAccount(email, password);
-        markTermsAgreedLocally();
+        markTermsAcceptedLocally();
         soundEngine.playLevelUp();
         onAuthSuccess(user, needsGuestMigrationPrompt);
         onClose();
@@ -277,6 +289,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               setTab('signin');
               setError(null);
               setUnauthorizedDomain(null);
+              setPopupBlocked(false);
+              setHighlightTerms(false);
               setNotice(null);
             }}
             className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors min-h-[38px] ${
@@ -293,6 +307,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               setTab('signup');
               setError(null);
               setUnauthorizedDomain(null);
+              setPopupBlocked(false);
+              setHighlightTerms(false);
               setNotice(null);
             }}
             className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors min-h-[38px] ${
@@ -309,6 +325,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               setTab('recover');
               setError(null);
               setUnauthorizedDomain(null);
+              setPopupBlocked(false);
+              setHighlightTerms(false);
               setNotice(null);
             }}
             className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors min-h-[38px] ${
@@ -329,6 +347,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
                 <span className="leading-relaxed">{error}</span>
               </div>
+
+              {popupBlocked && typeof window !== 'undefined' && (
+                <div className="pt-2 border-t border-rose-500/20 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                  <span>Pop-ups may be blocked inside embedded previews.</span>
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 font-semibold underline underline-offset-2"
+                  >
+                    <span>Open App in New Tab</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
 
               {unauthorizedDomain && (
                 <div className="pt-2 border-t border-rose-500/20 space-y-2 text-[11px]">
@@ -391,61 +424,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           {tab !== 'recover' && (
             <>
-              {/* Terms & Conditions Acceptance (Required during Sign-In / Sign-Up) */}
-              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-left space-y-2">
-                <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={agreedTerms}
-                    onChange={(e) => {
-                      setAgreedTerms(e.target.checked);
-                      if (e.target.checked) setError(null);
-                    }}
-                    className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-cyan-400 cursor-pointer shrink-0"
-                  />
-                  <span className="text-xs text-slate-300 leading-snug">
-                    I agree to the <strong className="text-cyan-400">Blocato® Terms & Conditions</strong> and Fair Play line-wipe scoring rules (1L 1x · 2L 2x · 3L 3x · 4L 4x).
-                  </span>
-                </label>
-
-                <button
-                  type="button"
-                  onClick={() => setShowTermsDetails(!showTermsDetails)}
-                  className="w-full flex items-center justify-between text-[11px] font-mono text-cyan-400 hover:text-cyan-300 pt-1.5 border-t border-slate-800/80"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>{showTermsDetails ? 'Hide Key Terms & Fair Play Rules' : 'Read Key Terms & Fair Play Rules'}</span>
-                  </span>
-                  {showTermsDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
-
-                {showTermsDetails && (
-                  <div className="text-[11px] text-slate-400 space-y-1.5 pt-1.5 border-t border-slate-800/50 leading-relaxed">
-                    <p>
-                      <strong className="text-slate-200">2-Game Guest Limit:</strong> Registration is required after 2 free guest runs to protect leaderboard integrity.
-                    </p>
-                    <p>
-                      <strong className="text-slate-200">Line-Wipe Scoring:</strong> Points are calculated exclusively after line wipes (1L 1x, 2L 2x, 3L 3x, 4L 4x) with zero drop points.
-                    </p>
-                    <p>
-                      <strong className="text-slate-200">Server Verification:</strong> Official rankings validate session nonces and line-clear telemetry server-side.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Primary Provider: Real Google Sign-In */}
+              {/* Primary Provider: One-Tap Google Sign-In + Additional Social Providers */}
               <div className="space-y-2">
                 <button
                   type="button"
                   onClick={() => handleOAuthSignIn('google', 'Google', signInWithGoogleAccount)}
                   disabled={loading}
-                  className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2.5 border transition-colors min-h-[44px] ${
-                    agreedTerms
-                      ? 'bg-white hover:bg-slate-100 text-slate-900 border-slate-200 shadow-sm'
-                      : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:border-slate-600'
-                  }`}
+                  className="w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2.5 border transition-colors min-h-[44px] bg-white hover:bg-slate-100 active:bg-slate-200 text-slate-900 border-slate-200 shadow-sm disabled:opacity-60"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -476,11 +461,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     type="button"
                     onClick={() => handleOAuthSignIn('apple', 'Apple', signInWithAppleAccount)}
                     disabled={loading}
-                    className={`py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] ${
-                      agreedTerms
-                        ? 'bg-slate-950 hover:bg-slate-800 text-white border-slate-700'
-                        : 'bg-slate-800/70 text-slate-400 border-slate-700/80 hover:border-slate-600'
-                    }`}
+                    className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-slate-950 hover:bg-slate-800 text-white border-slate-700 disabled:opacity-60"
                   >
                     <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z" />
@@ -492,11 +473,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     type="button"
                     onClick={() => handleOAuthSignIn('facebook', 'Facebook', signInWithFacebookAccount)}
                     disabled={loading}
-                    className={`py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] ${
-                      agreedTerms
-                        ? 'bg-[#1877F2]/20 hover:bg-[#1877F2]/30 text-blue-200 border-[#1877F2]/50'
-                        : 'bg-slate-800/70 text-slate-400 border-slate-700/80 hover:border-slate-600'
-                    }`}
+                    className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-[#1877F2]/20 hover:bg-[#1877F2]/30 text-blue-200 border-[#1877F2]/50 disabled:opacity-60"
                   >
                     <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M24 12.07C24 5.41 18.63 0 12 0S0 5.41 0 12.07c0 6.02 4.39 11.01 10.13 11.93v-8.44H7.08v-3.49h3.05V9.41c0-3.02 1.79-4.69 4.53-4.69 1.31 0 2.69.24 2.69.24v2.97h-1.52c-1.49 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.49h-2.8V24C19.61 23.08 24 18.09 24 12.07z" />
@@ -508,11 +485,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     type="button"
                     onClick={() => handleOAuthSignIn('twitter', 'X', signInWithTwitterAccount)}
                     disabled={loading}
-                    className={`py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] ${
-                      agreedTerms
-                        ? 'bg-slate-950 hover:bg-slate-800 text-slate-100 border-slate-700'
-                        : 'bg-slate-800/70 text-slate-400 border-slate-700/80 hover:border-slate-600'
-                    }`}
+                    className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-slate-950 hover:bg-slate-800 text-slate-100 border-slate-700 disabled:opacity-60"
                   >
                     <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
@@ -520,6 +493,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <span>{activeOAuthProvider === 'twitter' ? '...' : 'X'}</span>
                   </button>
                 </div>
+
+                <p className="text-[11px] text-slate-400 text-center leading-snug pt-0.5">
+                  By continuing with Google, Apple, Facebook, or X, you agree to the{' '}
+                  <button
+                    type="button"
+                    onClick={() => setShowTermsDetails((prev) => !prev)}
+                    className="text-cyan-400 hover:text-cyan-300 underline underline-offset-2 font-medium"
+                  >
+                    Blocato® Terms &amp; Fair Play Rules
+                  </button>
+                  .
+                </p>
               </div>
 
               {/* Divider */}
@@ -637,14 +622,70 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
+            {/* Terms & Conditions Disclosure (Checkbox required for Email Sign-Up; expandable rules always accessible) */}
+            {tab !== 'recover' && (
+              <div
+                ref={termsCardRef}
+                className={`p-3 rounded-xl bg-slate-950/80 border text-left space-y-2 transition-colors ${
+                  highlightTerms
+                    ? 'border-amber-400 ring-2 ring-amber-400/30'
+                    : 'border-slate-800'
+                }`}
+              >
+                {tab === 'signup' && (
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={agreedTerms}
+                      onChange={(e) => {
+                        setAgreedTerms(e.target.checked);
+                        if (e.target.checked) {
+                          setHighlightTerms(false);
+                          setError(null);
+                        }
+                      }}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-cyan-400 cursor-pointer shrink-0"
+                    />
+                    <span className="text-xs text-slate-300 leading-snug">
+                      I agree to the <strong className="text-cyan-400">Blocato® Terms &amp; Conditions</strong> and Fair Play line-wipe scoring rules (1L 1x · 2L 2x · 3L 3x · 4L 4x).
+                    </span>
+                  </label>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowTermsDetails(!showTermsDetails)}
+                  className={`w-full flex items-center justify-between text-[11px] font-mono text-cyan-400 hover:text-cyan-300 ${
+                    tab === 'signup' ? 'pt-1.5 border-t border-slate-800/80' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>{showTermsDetails ? 'Hide Key Terms & Fair Play Rules' : 'Read Key Terms & Fair Play Rules'}</span>
+                  </span>
+                  {showTermsDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+
+                {showTermsDetails && (
+                  <div className="text-[11px] text-slate-400 space-y-1.5 pt-1.5 border-t border-slate-800/50 leading-relaxed">
+                    <p>
+                      <strong className="text-slate-200">2-Game Guest Limit:</strong> Registration is required after 2 free guest runs to protect leaderboard integrity.
+                    </p>
+                    <p>
+                      <strong className="text-slate-200">Line-Wipe Scoring:</strong> Points are calculated exclusively after line wipes (1L 1x, 2L 2x, 3L 3x, 4L 4x) with zero drop points.
+                    </p>
+                    <p>
+                      <strong className="text-slate-200">Server Verification:</strong> Official rankings validate session nonces and line-clear telemetry server-side.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={loading || (tab !== 'recover' && !agreedTerms)}
-              className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors min-h-[44px] ${
-                tab === 'recover' || agreedTerms
-                  ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
-                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-              }`}
+              disabled={loading}
+              className="w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors min-h-[44px] bg-cyan-500 hover:bg-cyan-400 text-slate-950 disabled:opacity-60"
             >
               {loading ? (
                 <span>Processing...</span>
@@ -655,7 +696,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       ? 'Send Password Reset Email'
                       : tab === 'signup'
                       ? 'Agree & Create Account'
-                      : 'Agree & Sign In'}
+                      : 'Sign In with Email'}
                   </span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </>
