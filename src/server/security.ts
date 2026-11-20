@@ -1,7 +1,8 @@
 /**
- * Blocato® Arcade - Backend Security Middleware, Bounded LRU/TTL Cache, & Rate Limiting (US-004, US-005)
+ * Blocato® Arcade - Backend Security Middleware, Bounded LRU/TTL Cache, & Rate Limiting (US-004, US-005, SEC-004, SEC-007)
  */
 
+import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { verifyFirebaseIdToken } from '../lib/firebase-admin.ts';
@@ -10,8 +11,41 @@ export interface AuthRequest extends Request {
   user?: DecodedIdToken;
 }
 
+const MIN_SIGNING_SECRET_LENGTH = 32;
+
 /**
- * Bounded LRU + TTL Cache to prevent unbounded memory growth on /api/ai-voice
+ * Resolves the HMAC session signing secret with fail-closed enforcement in production (SEC-004).
+ * - In production (`NODE_ENV === 'production'`), throws a fatal startup error if missing or < 32 chars.
+ * - Outside production, generates a per-process ephemeral secret and emits a warning.
+ */
+export function resolveSessionSigningSecret(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const configured = typeof env.SESSION_SIGNING_SECRET === 'string'
+    ? env.SESSION_SIGNING_SECRET.trim()
+    : '';
+
+  if (configured.length >= MIN_SIGNING_SECRET_LENGTH) {
+    return configured;
+  }
+
+  if (env.NODE_ENV === 'production') {
+    throw new Error(
+      `FATAL SECURITY CONFIG: SESSION_SIGNING_SECRET must be set to at least ${MIN_SIGNING_SECRET_LENGTH} characters in production.`
+    );
+  }
+
+  if (configured.length > 0 && configured.length < MIN_SIGNING_SECRET_LENGTH) {
+    auditSecurityEvent('session_signing_secret_weak_dev', {
+      minLength: MIN_SIGNING_SECRET_LENGTH,
+    });
+  }
+
+  return crypto.randomBytes(32).toString('hex');
+}
+
+/**
+ * Bounded LRU + TTL Cache to prevent unbounded memory growth on /api/ai-voice and cricket feed
  */
 export class BoundedTtlCache<V> {
   private map = new Map<string, { value: V; expiresAt: number }>();
@@ -34,7 +68,7 @@ export class BoundedTtlCache<V> {
     return entry.value;
   }
 
-  set(key: string, value: V): void {
+  set(key: string, value: V, customTtlMs?: number): void {
     if (this.map.has(key)) {
       this.map.delete(key);
     } else if (this.map.size >= this.maxEntries) {
@@ -43,7 +77,15 @@ export class BoundedTtlCache<V> {
         this.map.delete(oldestKey);
       }
     }
-    this.map.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+    this.map.set(key, { value, expiresAt: Date.now() + (customTtlMs ?? this.ttlMs) });
+  }
+
+  delete(key: string): void {
+    this.map.delete(key);
+  }
+
+  clear(): void {
+    this.map.clear();
   }
 
   get size(): number {
@@ -52,7 +94,7 @@ export class BoundedTtlCache<V> {
 }
 
 /**
- * Sliding-window in-memory rate limiter keyed by user UID or IP address
+ * Sliding-window in-memory rate limiter keyed by user UID or proxy-aware req.ip (SEC-007)
  */
 export function createRateLimiter(options: {
   windowMs: number;
@@ -63,12 +105,9 @@ export function createRateLimiter(options: {
 
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     const now = Date.now();
-    const key =
-      req.user?.uid ||
-      (typeof req.headers['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for'].split(',')[0].trim()
-        : req.ip) ||
-      'unknown';
+    // Relies on Express `trust proxy` configuration rather than trusting arbitrary raw X-Forwarded-For headers
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const key = req.user?.uid || clientIp;
 
     const windowStart = now - options.windowMs;
     const history = (buckets.get(key) || []).filter((ts) => ts > windowStart);

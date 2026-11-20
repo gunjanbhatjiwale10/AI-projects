@@ -64,7 +64,7 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32))
-        && data.provider in ['google', 'email']
+        && data.provider in ['google', 'email', 'facebook', 'twitter', 'apple']
         && data.role in ['player', 'admin']
         && data.accountStatus in ['active', 'deletion_requested', 'deleted']
         && data.termsAcceptedAt is string && data.termsAcceptedAt.size() >= 10 && data.termsAcceptedAt.size() <= 64
@@ -78,7 +78,8 @@ service cloud.firestore {
           'userId', 'displayName', 'avatar', 'title', 'badges', 'xp', 'version', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'userId', 'displayName', 'avatar', 'title', 'badges', 'xp', 'version', 'createdAt', 'updatedAt'
+          'userId', 'displayName', 'avatar', 'title', 'badges', 'xp',
+          'countryCode', 'countryName', 'version', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.userId)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30
@@ -87,6 +88,8 @@ service cloud.firestore {
         && data.badges is list && data.badges.size() <= 20
         && (data.badges.size() == 0 || (data.badges[0] is string && data.badges[0].size() <= 64))
         && data.xp is int && data.xp >= 0 && data.xp <= 1000000
+        && (!('countryCode' in data) || (data.countryCode is string && data.countryCode.size() == 2 && data.countryCode.matches('^[A-Z]{2}$')))
+        && (!('countryName' in data) || (data.countryName is string && data.countryName.size() >= 1 && data.countryName.size() <= 60))
         && data.version is int && data.version >= 1 && data.version <= 1000000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -96,7 +99,7 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'kind', 'version', 'data', 'updatedAt'])
         && data.keys().hasOnly(['userId', 'kind', 'version', 'data', 'updatedAt'])
         && isValidId(data.userId)
-        && data.kind in ['settings', 'daily_challenge']
+        && data.kind in ['settings', 'daily_challenge', 'cricketPreferences']
         && data.version is int && data.version >= 1 && data.version <= 1000000
         && data.data is map && data.data.size() <= 40
         && data.updatedAt is timestamp;
@@ -208,12 +211,12 @@ service cloud.firestore {
       match /private/{docId} {
         allow get: if isOwner(userId)
           && isValidId(userId)
-          && docId in ['settings', 'daily_challenge'];
+          && docId in ['settings', 'daily_challenge', 'cricketPreferences'];
         allow list: if false;
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && docId in ['settings', 'daily_challenge']
+          && docId in ['settings', 'daily_challenge', 'cricketPreferences']
           && isValidPrivateUserData(incoming())
           && incoming().userId == request.auth.uid
           && incoming().kind == docId
@@ -222,7 +225,7 @@ service cloud.firestore {
 
         allow update: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && docId in ['settings', 'daily_challenge']
+          && docId in ['settings', 'daily_challenge', 'cricketPreferences']
           && isValidPrivateUserData(incoming())
           && incoming().userId == existing().userId
           && incoming().kind == existing().kind
@@ -233,7 +236,7 @@ service cloud.firestore {
 
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && docId in ['settings', 'daily_challenge'];
+          && docId in ['settings', 'daily_challenge', 'cricketPreferences'];
       }
 
       // Subcollection: /users/{userId}/migrations/{migrationId} (Immutable Idempotency Log)
@@ -282,8 +285,10 @@ service cloud.firestore {
             isVerifiedOwner(userId)
             && incoming().version >= existing().version
             && (
-              // Action: Update display profile & avatar
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'title', 'version', 'updatedAt'])
+              // Action: Update display profile, avatar, & country selection
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'avatar', 'title', 'countryCode', 'countryName', 'version', 'updatedAt'
+              ])
               ||
               // Action: Append earned daily challenge badges/XP (monotonic)
               (
@@ -292,10 +297,12 @@ service cloud.firestore {
                 && incoming().diff(existing()).affectedKeys().hasOnly(['badges', 'xp', 'version', 'updatedAt'])
               )
               ||
-              // Action: Combined profile & badge sync (monotonic XP)
+              // Action: Combined profile, country & badge sync (monotonic XP)
               (
                 incoming().xp >= existing().xp
-                && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'title', 'badges', 'xp', 'version', 'updatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'displayName', 'avatar', 'title', 'countryCode', 'countryName', 'badges', 'xp', 'version', 'updatedAt'
+                ])
               )
             )
           )

@@ -12,8 +12,11 @@ import {
   getFirebaseAuthorizedDomainsUrl,
   isUnauthorizedDomainError,
   requestPasswordReset,
+  signInWithAppleAccount,
   signInWithEmailAccount,
+  signInWithFacebookAccount,
   signInWithGoogleAccount,
+  signInWithTwitterAccount,
   signUpWithEmailAccount,
 } from '../utils/auth';
 import { soundEngine } from '../utils/soundEngine';
@@ -115,7 +118,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const [activeOAuthProvider, setActiveOAuthProvider] = useState<string | null>(null);
+
+  const handleOAuthSignIn = async (
+    providerKey: 'google' | 'apple' | 'facebook' | 'twitter',
+    providerLabel: string,
+    signInFn: (phone?: string) => Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }>
+  ) => {
     soundEngine.playButtonClick();
     setError(null);
     setUnauthorizedDomain(null);
@@ -128,8 +137,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     setLoading(true);
+    setActiveOAuthProvider(providerKey);
     try {
-      const { user, needsGuestMigrationPrompt } = await signInWithGoogleAccount(phoneNumber);
+      const { user, needsGuestMigrationPrompt } = await signInFn(phoneNumber);
       markTermsAgreedLocally();
       soundEngine.playLevelUp();
       onAuthSuccess(user, needsGuestMigrationPrompt);
@@ -138,9 +148,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (isUnauthorizedDomainError(err)) {
         setUnauthorizedDomain(getCurrentHostname());
       }
-      setError(formatFirebaseAuthError(err));
+      setError(formatFirebaseAuthError(err, providerLabel));
     } finally {
       setLoading(false);
+      setActiveOAuthProvider(null);
     }
   };
 
@@ -205,7 +216,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onClose();
       }
     } catch (err) {
-      setError(formatFirebaseAuthError(err));
+      setError(formatFirebaseAuthError(err, 'Email/Password'));
     } finally {
       setLoading(false);
     }
@@ -425,36 +436,91 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
 
               {/* Primary Provider: Real Google Sign-In */}
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={loading}
-                className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2.5 border transition-colors min-h-[44px] ${
-                  agreedTerms
-                    ? 'bg-white hover:bg-slate-100 text-slate-900 border-slate-200 shadow-sm'
-                    : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:border-slate-600'
-                }`}
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.87-3a7.17 7.17 0 0 1-10.67-3.77H1.4v3.09A12 12 0 0 0 12 24z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.39 14.33A7.2 7.2 0 0 1 5.01 12c0-.81.14-1.6.38-2.33V6.58H1.4A12 12 0 0 0 0 12c0 1.94.46 3.77 1.4 5.42l3.99-3.09z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.58l3.99 3.09c.95-2.85 3.6-4.9 6.61-4.9z"
-                  />
-                </svg>
-                <span>{loading ? 'Connecting to Google...' : 'Continue with Google'}</span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => handleOAuthSignIn('google', 'Google', signInWithGoogleAccount)}
+                  disabled={loading}
+                  className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2.5 border transition-colors min-h-[44px] ${
+                    agreedTerms
+                      ? 'bg-white hover:bg-slate-100 text-slate-900 border-slate-200 shadow-sm'
+                      : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:border-slate-600'
+                  }`}
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.87-3a7.17 7.17 0 0 1-10.67-3.77H1.4v3.09A12 12 0 0 0 12 24z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.39 14.33A7.2 7.2 0 0 1 5.01 12c0-.81.14-1.6.38-2.33V6.58H1.4A12 12 0 0 0 0 12c0 1.94.46 3.77 1.4 5.42l3.99-3.09z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.58l3.99 3.09c.95-2.85 3.6-4.9 6.61-4.9z"
+                    />
+                  </svg>
+                  <span>
+                    {activeOAuthProvider === 'google' ? 'Connecting to Google...' : 'Continue with Google'}
+                  </span>
+                </button>
+
+                {/* Additional Release-1 Social Providers: Apple, Facebook, X (OD-01) */}
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOAuthSignIn('apple', 'Apple', signInWithAppleAccount)}
+                    disabled={loading}
+                    className={`py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] ${
+                      agreedTerms
+                        ? 'bg-slate-950 hover:bg-slate-800 text-white border-slate-700'
+                        : 'bg-slate-800/70 text-slate-400 border-slate-700/80 hover:border-slate-600'
+                    }`}
+                  >
+                    <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z" />
+                    </svg>
+                    <span>{activeOAuthProvider === 'apple' ? '...' : 'Apple'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOAuthSignIn('facebook', 'Facebook', signInWithFacebookAccount)}
+                    disabled={loading}
+                    className={`py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] ${
+                      agreedTerms
+                        ? 'bg-[#1877F2]/20 hover:bg-[#1877F2]/30 text-blue-200 border-[#1877F2]/50'
+                        : 'bg-slate-800/70 text-slate-400 border-slate-700/80 hover:border-slate-600'
+                    }`}
+                  >
+                    <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M24 12.07C24 5.41 18.63 0 12 0S0 5.41 0 12.07c0 6.02 4.39 11.01 10.13 11.93v-8.44H7.08v-3.49h3.05V9.41c0-3.02 1.79-4.69 4.53-4.69 1.31 0 2.69.24 2.69.24v2.97h-1.52c-1.49 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.49h-2.8V24C19.61 23.08 24 18.09 24 12.07z" />
+                    </svg>
+                    <span>{activeOAuthProvider === 'facebook' ? '...' : 'Facebook'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOAuthSignIn('twitter', 'X', signInWithTwitterAccount)}
+                    disabled={loading}
+                    className={`py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] ${
+                      agreedTerms
+                        ? 'bg-slate-950 hover:bg-slate-800 text-slate-100 border-slate-700'
+                        : 'bg-slate-800/70 text-slate-400 border-slate-700/80 hover:border-slate-600'
+                    }`}
+                  >
+                    <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                    </svg>
+                    <span>{activeOAuthProvider === 'twitter' ? '...' : 'X'}</span>
+                  </button>
+                </div>
+              </div>
 
               {/* Divider */}
               <div className="relative flex items-center justify-center">
@@ -600,7 +666,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* Footer */}
         <div className="p-3 bg-slate-950/60 border-t border-slate-800 text-center text-[10px] text-slate-500 font-mono">
-          BLOCATO<span className="text-amber-500">®</span> IDENTITY · Google & Email/Password
+          BLOCATO<span className="text-amber-500">®</span> IDENTITY · Google · Apple · Facebook · X · Email
         </div>
       </div>
     </div>

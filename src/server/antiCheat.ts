@@ -1,17 +1,33 @@
 /**
- * Blocato® Arcade - Server-Side Competitive Session & Anti-Cheat Engine (US-013, US-014)
- * Issues single-use session nonces, recomputes exact line-wipe (1x-4x) scores from
- * clear-event telemetry, validates timing bounds, enforces idempotency, and signs receipts.
+ * Blocato® Arcade - Server-Side Competitive Session & Seeded Replay Anti-Cheat Engine
+ * (US-013, US-014, SEC-004, SEC-005, FR-045)
+ * Issues single-use session nonces + deterministic 32-bit 7-bag seeds, simulates seeded
+ * piece-lock placements on a 24x10 guideline matrix, recomputes exact line-wipe (1x-4x)
+ * scores, validates timing bounds, enforces idempotency, and signs verification receipts.
  */
 
 import crypto from 'node:crypto';
-import { calculateScore } from '../utils/tetrisLogic.ts';
-import type { GameMode } from '../types/tetris.ts';
+import {
+  BagRandomizer,
+  calculateScore,
+  clearLinesFromMatrix,
+  createEmptyBoard,
+  findCompletedLines,
+  isTSpinMove,
+  isValidPosition,
+  lockPieceToMatrix,
+} from '../utils/tetrisLogic.ts';
+import type { GameMode, Rotation, TetrominoType } from '../types/tetris.ts';
+import { resolveSessionSigningSecret } from './security.ts';
 
 export const RULESET_VERSION = 'line-wipe-v1';
 export const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const MAX_ACTIVE_SESSIONS = 2000;
 export const MAX_IDEMPOTENCY_ENTRIES = 2000;
+export const MAX_REPLAY_PLACEMENTS = 6000;
+
+const VALID_PIECE_TYPES = new Set<TetrominoType>(['I', 'J', 'L', 'O', 'S', 'T', 'Z']);
+const VALID_ROTATIONS = new Set<Rotation>([0, 1, 2, 3]);
 
 export interface ClearEvent {
   seq: number;
@@ -21,9 +37,21 @@ export interface ClearEvent {
   piecesSinceLastClear: number;
 }
 
+export interface PiecePlacement {
+  seq: number;
+  pieceType: TetrominoType;
+  rotation: Rotation;
+  x: number;
+  y: number;
+  usedHold: boolean;
+  isTSpin: boolean;
+  elapsedMs: number;
+}
+
 export interface CompetitiveSession {
   sessionId: string;
   nonce: string;
+  seed: number;
   userId: string;
   mode: GameMode;
   rulesetVersion: string;
@@ -44,6 +72,7 @@ export interface VerifyRunInput {
   elapsedMs: number;
   piecesDropped: number;
   events: ClearEvent[];
+  placements?: PiecePlacement[];
   isVictory?: boolean;
   offlineFallback?: boolean;
 }
@@ -59,11 +88,20 @@ export interface VerificationResult {
   rulesetVersion: string;
   reasonCodes: string[];
   verificationSignature: string;
+  replayVerified?: boolean;
   replayedIdempotency?: boolean;
 }
 
-const SIGNING_SECRET =
-  process.env.SESSION_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
+export interface ReplaySimulationResult {
+  valid: boolean;
+  score: number;
+  lines: number;
+  level: number;
+  piecesProcessed: number;
+  reasonCodes: string[];
+}
+
+const SIGNING_SECRET = resolveSessionSigningSecret();
 
 export function signVerificationReceipt(payload: {
   userId: string;
@@ -88,6 +126,187 @@ export function signVerificationReceipt(payload: {
     .createHmac('sha256', SIGNING_SECRET)
     .update(canonical)
     .digest('hex');
+}
+
+/**
+ * Deterministic server-side board replay against a server-issued 7-bag seed (SEC-005).
+ * Validates piece sequence, hold-slot transitions, matrix collision & grounding legality,
+ * 3-corner T-Spin claims, line clears, combo, B2B, and line-wipe-only scoring (1x-4x).
+ */
+export function replaySeededPlacements(
+  seed: number,
+  mode: GameMode,
+  placements: PiecePlacement[]
+): ReplaySimulationResult {
+  if (!Array.isArray(placements)) {
+    return {
+      valid: false,
+      score: 0,
+      lines: 0,
+      level: 1,
+      piecesProcessed: 0,
+      reasonCodes: ['INVALID_PLACEMENTS_PAYLOAD'],
+    };
+  }
+
+  if (placements.length > MAX_REPLAY_PLACEMENTS) {
+    return {
+      valid: false,
+      score: 0,
+      lines: 0,
+      level: 1,
+      piecesProcessed: 0,
+      reasonCodes: ['PLACEMENTS_LIMIT_EXCEEDED'],
+    };
+  }
+
+  const bag = new BagRandomizer(seed);
+  let board = createEmptyBoard();
+  let activeType: TetrominoType = bag.next();
+  let holdType: TetrominoType | null = null;
+
+  let score = 0;
+  let totalLines = 0;
+  let level = 1;
+  let combo = -1;
+  let backToBack = false;
+  let prevElapsed = -1;
+
+  for (let i = 0; i < placements.length; i++) {
+    const p = placements[i];
+    if (
+      !p ||
+      !VALID_PIECE_TYPES.has(p.pieceType) ||
+      !VALID_ROTATIONS.has(p.rotation) ||
+      typeof p.x !== 'number' ||
+      !Number.isInteger(p.x) ||
+      typeof p.y !== 'number' ||
+      !Number.isInteger(p.y) ||
+      typeof p.elapsedMs !== 'number' ||
+      !Number.isFinite(p.elapsedMs) ||
+      p.elapsedMs < 0
+    ) {
+      return {
+        valid: false,
+        score,
+        lines: totalLines,
+        level,
+        piecesProcessed: i,
+        reasonCodes: ['MALFORMED_PLACEMENT_EVENT'],
+      };
+    }
+
+    if (p.elapsedMs < prevElapsed) {
+      return {
+        valid: false,
+        score,
+        lines: totalLines,
+        level,
+        piecesProcessed: i,
+        reasonCodes: ['NON_MONOTONIC_PLACEMENT_TIMESTAMPS'],
+      };
+    }
+    prevElapsed = p.elapsedMs;
+
+    // Apply optional single-use hold transition for this piece turn
+    if (p.usedHold) {
+      if (holdType === null) {
+        holdType = activeType;
+        activeType = bag.next();
+      } else {
+        const swapped = holdType;
+        holdType = activeType;
+        activeType = swapped;
+      }
+    }
+
+    if (p.pieceType !== activeType) {
+      return {
+        valid: false,
+        score,
+        lines: totalLines,
+        level,
+        piecesProcessed: i,
+        reasonCodes: ['ILLEGAL_PIECE_SEQUENCE'],
+      };
+    }
+
+    const pos = { x: p.x, y: p.y };
+    if (!isValidPosition(board, p.pieceType, p.rotation, pos)) {
+      return {
+        valid: false,
+        score,
+        lines: totalLines,
+        level,
+        piecesProcessed: i,
+        reasonCodes: ['ILLEGAL_PLACEMENT_COLLISION'],
+      };
+    }
+
+    // Piece must be grounded (cannot fall 1 row further) when locked
+    if (isValidPosition(board, p.pieceType, p.rotation, { x: pos.x, y: pos.y + 1 })) {
+      return {
+        valid: false,
+        score,
+        lines: totalLines,
+        level,
+        piecesProcessed: i,
+        reasonCodes: ['FLOATING_PLACEMENT_DETECTED'],
+      };
+    }
+
+    const activePieceObj = {
+      type: p.pieceType,
+      rotation: p.rotation,
+      position: pos,
+    };
+
+    const claimedTSpin = Boolean(p.isTSpin);
+    if (claimedTSpin && !isTSpinMove(board, activePieceObj, true)) {
+      return {
+        valid: false,
+        score,
+        lines: totalLines,
+        level,
+        piecesProcessed: i,
+        reasonCodes: ['FORGED_TSPIN_CLAIMED'],
+      };
+    }
+
+    board = lockPieceToMatrix(board, activePieceObj);
+    const completedLines = findCompletedLines(board);
+    const linesCount = completedLines.length;
+
+    const newCombo = linesCount > 0 ? combo + 1 : -1;
+    const { points, isB2B } = calculateScore(
+      linesCount,
+      level,
+      claimedTSpin,
+      backToBack,
+      newCombo
+    );
+
+    score += points;
+    totalLines += linesCount;
+    level = mode === 'zen' ? 1 : Math.floor(totalLines / 10) + 1;
+    combo = newCombo;
+    backToBack = linesCount > 0 ? isB2B : backToBack;
+
+    if (linesCount > 0) {
+      board = clearLinesFromMatrix(board, completedLines);
+    }
+
+    activeType = bag.next();
+  }
+
+  return {
+    valid: true,
+    score,
+    lines: totalLines,
+    level,
+    piecesProcessed: placements.length,
+    reasonCodes: [],
+  };
 }
 
 /**
@@ -200,10 +419,12 @@ export class CompetitiveSessionManager {
     this.pruneOldSessions(nowMs);
     const sessionId = `sess_${crypto.randomBytes(12).toString('hex')}`;
     const nonce = crypto.randomBytes(16).toString('hex');
+    const seed = crypto.randomInt(1, 0xffffffff);
 
     const session: CompetitiveSession = {
       sessionId,
       nonce,
+      seed,
       userId,
       mode,
       rulesetVersion: RULESET_VERSION,
@@ -341,11 +562,36 @@ export class CompetitiveSessionManager {
       };
     }
 
+    let authoritativeScore = recomputed.score;
+    let authoritativeLines = recomputed.lines;
+    let authoritativeLevel = recomputed.level;
+    let replayVerified = false;
+
+    // 2b. Deterministic seeded board replay verification when placements transcript is supplied (SEC-005)
+    if (activeSession && Array.isArray(input.placements) && input.placements.length > 0) {
+      const replay = replaySeededPlacements(activeSession.seed, input.mode, input.placements);
+      if (!replay.valid) {
+        reasonCodes.push(...replay.reasonCodes);
+      } else {
+        replayVerified = true;
+        authoritativeScore = replay.score;
+        authoritativeLines = replay.lines;
+        authoritativeLevel = replay.level;
+
+        if (replay.score !== recomputed.score) {
+          reasonCodes.push('REPLAY_SCORE_MISMATCH');
+        }
+        if (replay.lines !== recomputed.lines) {
+          reasonCodes.push('REPLAY_LINES_MISMATCH');
+        }
+      }
+    }
+
     // 3. Detect client score or line tampering
-    if (input.claimedScore !== recomputed.score) {
+    if (input.claimedScore !== authoritativeScore) {
       reasonCodes.push('SCORE_MISMATCH_DETECTED');
     }
-    if (input.claimedLines !== recomputed.lines) {
+    if (input.claimedLines !== authoritativeLines) {
       reasonCodes.push('LINES_MISMATCH_DETECTED');
     }
 
@@ -354,7 +600,7 @@ export class CompetitiveSessionManager {
       reasonCodes.push('ZEN_MODE_NON_COMPETITIVE');
     }
 
-    if (input.mode === 'sprint' && recomputed.lines >= 40) {
+    if (input.mode === 'sprint' && authoritativeLines >= 40) {
       if (safeElapsedMs < 12000) {
         reasonCodes.push('IMPLAUSIBLE_SPRINT_TIME');
       }
@@ -364,7 +610,7 @@ export class CompetitiveSessionManager {
       reasonCodes.push('ULTRA_DURATION_EXCEEDED');
     }
 
-    if (recomputed.lines >= 10 && safeElapsedMs > 0 && safeElapsedMs / recomputed.lines < 180) {
+    if (authoritativeLines >= 10 && safeElapsedMs > 0 && safeElapsedMs / authoritativeLines < 180) {
       reasonCodes.push('IMPLAUSIBLE_CLEAR_RATE');
     }
 
@@ -384,8 +630,8 @@ export class CompetitiveSessionManager {
           userId: input.userId,
           sessionId: resolvedSessionId,
           mode: input.mode,
-          verifiedScore: recomputed.score,
-          lines: recomputed.lines,
+          verifiedScore: authoritativeScore,
+          lines: authoritativeLines,
           elapsedMs: safeElapsedMs,
           rulesetVersion: RULESET_VERSION,
         })
@@ -394,14 +640,15 @@ export class CompetitiveSessionManager {
     const result: VerificationResult = {
       accepted: true,
       validationStatus,
-      verifiedScore: recomputed.score,
-      lines: recomputed.lines,
-      level: recomputed.level,
+      verifiedScore: authoritativeScore,
+      lines: authoritativeLines,
+      level: authoritativeLevel,
       elapsedMs: safeElapsedMs,
       sessionId: resolvedSessionId,
       rulesetVersion: RULESET_VERSION,
       reasonCodes,
       verificationSignature,
+      replayVerified,
     };
 
     this.pruneIdempotency();

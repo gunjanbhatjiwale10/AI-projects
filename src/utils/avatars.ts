@@ -170,6 +170,8 @@ export const DEFAULT_USER_PROFILE: UserProfile = {
   name: 'Arcade Player',
   avatar: 'preset:ninja',
   title: 'Arcade Novice',
+  countryCode: 'IN',
+  countryName: 'India',
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
   badges: [],
@@ -196,10 +198,21 @@ export function getUserProfile(): UserProfile {
       return initial;
     }
     const parsed = JSON.parse(raw);
+    const countryCode =
+      typeof parsed.countryCode === 'string' && /^[A-Z]{2}$/.test(parsed.countryCode.trim().toUpperCase())
+        ? parsed.countryCode.trim().toUpperCase()
+        : 'IN';
+    const countryName =
+      typeof parsed.countryName === 'string' && parsed.countryName.trim().length > 0
+        ? parsed.countryName.trim().slice(0, 60)
+        : 'India';
+
     return {
       name: parsed.name || 'Arcade Player',
       avatar: parsed.avatar || 'preset:ninja',
       title: parsed.title || 'Arcade Novice',
+      countryCode,
+      countryName,
       createdAt: parsed.createdAt || new Date().toISOString(),
       updatedAt: parsed.updatedAt || new Date().toISOString(),
       badges: Array.isArray(parsed.badges) ? parsed.badges : [],
@@ -216,11 +229,22 @@ export function getUserProfile(): UserProfile {
  */
 export function saveUserProfile(updates: Partial<UserProfile>): UserProfile {
   const current = getUserProfile();
+  const nextCountryCode =
+    typeof updates.countryCode === 'string' && /^[A-Z]{2}$/.test(updates.countryCode.trim().toUpperCase())
+      ? updates.countryCode.trim().toUpperCase()
+      : current.countryCode || 'IN';
+  const nextCountryName =
+    typeof updates.countryName === 'string' && updates.countryName.trim().length > 0
+      ? updates.countryName.trim().slice(0, 60)
+      : current.countryName || 'India';
+
   const next: UserProfile = {
     ...current,
     ...updates,
     name: updates.name?.trim() ? updates.name.trim().slice(0, 30) : current.name,
     title: updates.title?.trim() ? updates.title.trim().slice(0, 40) : current.title,
+    countryCode: nextCountryCode,
+    countryName: nextCountryName,
     badges: updates.badges ?? current.badges ?? [],
     xp: typeof updates.xp === 'number' ? Math.max(0, updates.xp) : current.xp ?? 0,
     version:

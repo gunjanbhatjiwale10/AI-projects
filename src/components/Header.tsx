@@ -7,6 +7,7 @@ import { GameMode, GameStatus, ThemeId, UserProfile } from '../types/tetris';
 import { AuthUser } from '../types/auth';
 import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw, Smartphone, User, Share2, LogIn, LogOut, Home, Calendar } from 'lucide-react';
 import { soundEngine } from '../utils/soundEngine';
+import { getProviderDisplayLabel } from '../utils/auth';
 import { PixelAvatar } from './PixelAvatar';
 
 interface HeaderProps {
@@ -250,7 +251,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {currentUser.displayName}
                 </span>
                 <span className="text-[9px] px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 font-mono font-bold uppercase">
-                  {currentUser.provider === 'google' ? 'GOOGLE' : 'EMAIL'}
+                  {getProviderDisplayLabel(currentUser.provider).toUpperCase()}
                 </span>
               </button>
 

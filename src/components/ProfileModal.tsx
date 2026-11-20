@@ -43,14 +43,28 @@ import {
   resendAccountEmailVerification,
   sendAccountPasswordReset,
 } from '../services/cloudService';
-import { refreshEmailVerificationStatus } from '../utils/auth';
+import {
+  getProviderDisplayLabel,
+  refreshEmailVerificationStatus,
+} from '../utils/auth';
 import { syncQueue, type SyncStatusSnapshot } from '../sync/syncQueue';
+import {
+  SUPPORTED_COUNTRIES,
+  findCountryByCode,
+  type CricketPreferences,
+} from '../types/cricket';
+import {
+  getCricketPreferences,
+  saveCricketPreferences,
+} from '../services/cricketPreferences';
 
 interface ProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
   userProfile: UserProfile;
   onProfileUpdated: (updated: UserProfile) => void;
+  cricketPreferences?: CricketPreferences;
+  onCricketPreferencesUpdated?: (updated: CricketPreferences) => void;
   themeConfig: ThemeConfig;
   currentUser?: AuthUser | null;
   syncStatus?: SyncStatusSnapshot;
@@ -87,6 +101,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onClose,
   userProfile,
   onProfileUpdated,
+  cricketPreferences,
+  onCricketPreferencesUpdated,
   themeConfig,
   currentUser,
   syncStatus,
@@ -99,7 +115,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [activeTab, setActiveTab] = useState<TabMode>('presets');
   const [name, setName] = useState(userProfile.name);
   const [title, setTitle] = useState(userProfile.title || 'Arcade Novice');
+  const [countryCode, setCountryCode] = useState(userProfile.countryCode || 'IN');
   const [selectedAvatar, setSelectedAvatar] = useState(userProfile.avatar);
+
+  // Cricket Live Ticker Preferences (Default India, IPL + ICC Events)
+  const [localCricketPrefs, setLocalCricketPrefs] = useState<CricketPreferences>(() =>
+    cricketPreferences || getCricketPreferences()
+  );
 
   // Editor State
   const [editorGrid, setEditorGrid] = useState<string[][]>(() =>
@@ -130,11 +152,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     if (isOpen) {
       setName(userProfile.name);
       setTitle(userProfile.title || 'Arcade Novice');
+      setCountryCode(userProfile.countryCode || 'IN');
       setSelectedAvatar(userProfile.avatar);
       setEditorGrid(resolveAvatarGrid(userProfile.avatar));
+      setLocalCricketPrefs(cricketPreferences || getCricketPreferences());
       setAiError(null);
     }
-  }, [isOpen, userProfile]);
+  }, [isOpen, userProfile, cricketPreferences]);
 
   if (!isOpen) return null;
 
@@ -244,18 +268,28 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     soundEngine.playButtonClick();
   };
 
-  // Save full profile locally and enqueue cloud sync
+  // Save full profile & country/cricket preferences locally and enqueue cloud sync
   const handleSaveProfile = () => {
     soundEngine.playButtonClick();
+    const country = findCountryByCode(countryCode);
     const updated = saveUserProfile({
       name: name.trim() || 'Arcade Player',
       avatar: selectedAvatar,
       title: title.trim(),
+      countryCode: country.code,
+      countryName: country.name,
+    });
+    const updatedCricket = saveCricketPreferences({
+      ...localCricketPrefs,
+      countryCode: country.code,
+      countryName: country.name,
     });
     if (currentUser && currentUser.emailVerified) {
       void syncQueue.enqueueProfileSync(updated);
+      void syncQueue.enqueueCricketPreferencesSync(updatedCricket);
     }
     onProfileUpdated(updated);
+    onCricketPreferencesUpdated?.(updatedCricket);
     onClose();
   };
 
@@ -391,11 +425,33 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   ))}
                 </select>
 
+                <select
+                  value={countryCode}
+                  onChange={(e) => {
+                    const nextCode = e.target.value;
+                    const chosen = findCountryByCode(nextCode);
+                    setCountryCode(chosen.code);
+                    setLocalCricketPrefs((prev) => ({
+                      ...prev,
+                      countryCode: chosen.code,
+                      countryName: chosen.name,
+                    }));
+                  }}
+                  aria-label="Player Country"
+                  className="text-xs bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-slate-200 font-medium focus:outline-none focus:border-cyan-500"
+                >
+                  {SUPPORTED_COUNTRIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))}
+                </select>
+
                 {currentUser ? (
                   <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-mono">
                     <ShieldCheck className="w-3.5 h-3.5" />
                     <span>
-                      {currentUser.provider === 'google' ? 'Google' : 'Email'} ·{' '}
+                      {getProviderDisplayLabel(currentUser.provider)} ·{' '}
                       {currentUser.emailVerified ? 'Verified' : 'Verify Email'}
                     </span>
                   </span>
@@ -410,7 +466,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1"
                     >
                       <LogIn className="w-3 h-3" />
-                      <span>Sign in with Google or Email for cloud sync</span>
+                      <span>Sign in for cloud sync</span>
                     </button>
                   )
                 )}
@@ -941,14 +997,120 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               )}
             </div>
           )}
-          {/* TAB 5: ACCOUNT & PRIVACY (US-007, US-009) */}
+          {/* TAB 5: ACCOUNT, COUNTRY & CRICKET PREFERENCES */}
           {activeTab === 'account' && (
             <div className="space-y-4 text-xs">
+              {/* Country & Cricket Live Ticker Preferences (Available to all players, synced when signed in) */}
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-bold text-slate-100">Country &amp; Cricket Ticker</div>
+                    <div className="text-[11px] text-slate-400">
+                      Shown on Home Screen only when an eligible live match is active. Never interrupts gameplay.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="profile-country-select" className="text-slate-300 font-medium">
+                    Country (Changeable Anytime)
+                  </label>
+                  <select
+                    id="profile-country-select"
+                    value={countryCode}
+                    onChange={(e) => {
+                      const chosen = findCountryByCode(e.target.value);
+                      setCountryCode(chosen.code);
+                      setLocalCricketPrefs((prev) => ({
+                        ...prev,
+                        countryCode: chosen.code,
+                        countryName: chosen.name,
+                      }));
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-cyan-500"
+                  >
+                    {SUPPORTED_COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.name} ({c.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/70 border border-slate-800 cursor-pointer">
+                    <span className="text-slate-300">Show Home Live Ticker</span>
+                    <input
+                      type="checkbox"
+                      checked={localCricketPrefs.showLiveTicker}
+                      onChange={(e) =>
+                        setLocalCricketPrefs((prev) => ({
+                          ...prev,
+                          showLiveTicker: e.target.checked,
+                        }))
+                      }
+                      className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-cyan-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/70 border border-slate-800 cursor-pointer">
+                    <span className="text-slate-300">Cached Scores Offline</span>
+                    <input
+                      type="checkbox"
+                      checked={localCricketPrefs.showCachedOfflineScores}
+                      onChange={(e) =>
+                        setLocalCricketPrefs((prev) => ({
+                          ...prev,
+                          showCachedOfflineScores: e.target.checked,
+                        }))
+                      }
+                      className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-cyan-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/70 border border-slate-800 cursor-pointer">
+                    <span className="text-slate-300">IPL (All Franchises)</span>
+                    <input
+                      type="checkbox"
+                      checked={localCricketPrefs.followedCompetitions.includes('ipl')}
+                      onChange={(e) =>
+                        setLocalCricketPrefs((prev) => {
+                          const next = e.target.checked
+                            ? Array.from(new Set([...prev.followedCompetitions, 'ipl' as const]))
+                            : prev.followedCompetitions.filter((c) => c !== 'ipl');
+                          return { ...prev, followedCompetitions: next };
+                        })
+                      }
+                      className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-cyan-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/70 border border-slate-800 cursor-pointer">
+                    <span className="text-slate-300">ICC Events (India)</span>
+                    <input
+                      type="checkbox"
+                      checked={localCricketPrefs.followedCompetitions.includes('icc_events')}
+                      onChange={(e) =>
+                        setLocalCricketPrefs((prev) => {
+                          const next = e.target.checked
+                            ? Array.from(
+                                new Set([...prev.followedCompetitions, 'icc_events' as const])
+                              )
+                            : prev.followedCompetitions.filter((c) => c !== 'icc_events');
+                          return { ...prev, followedCompetitions: next };
+                        })
+                      }
+                      className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-cyan-500"
+                    />
+                  </label>
+                </div>
+              </div>
+
               {!currentUser ? (
-                <div className="py-6 text-center space-y-3">
+                <div className="py-5 text-center space-y-3">
                   <ShieldCheck className="w-8 h-8 text-slate-600 mx-auto" />
                   <p className="text-slate-300">
-                    Sign in with Google or Email/Password to back up your profile across devices and submit official verified leaderboard scores.
+                    Sign in with Google, Apple, Facebook, X, or Email/Password to back up your profile across devices and submit official verified leaderboard scores.
                   </p>
                   {onOpenAuth && (
                     <button

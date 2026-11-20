@@ -1,6 +1,6 @@
 /**
- * Blocato® Arcade - Real Firebase Authentication Service (Sprint 2: US-006, US-009)
- * Supports Google Sign-In (popup OAuth) and Email/Password with password recovery.
+ * Blocato® Arcade - Real Firebase Authentication Service (Sprint 2 + PRS v1.2 OD-01)
+ * Supports Google, Apple, Facebook, X (Twitter), and Email/Password via Firebase Auth.
  * Never fabricates identities or stores auth tokens in localStorage.
  */
 
@@ -13,17 +13,43 @@ import {
   signInWithPopup,
   signOut,
   updateProfile,
+  type AuthProvider as FirebaseAuthProvider,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase';
+import {
+  appleAuthProvider,
+  auth,
+  facebookAuthProvider,
+  googleAuthProvider,
+  twitterAuthProvider,
+} from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { AuthUser } from '../types/auth';
-import { ensureUserAccountAndProfile } from '../services/cloudService';
+import type { AuthProvider, AuthUser } from '../types/auth';
+import {
+  ensureUserAccountAndProfile,
+  resolveFirebaseProvider,
+} from '../services/cloudService';
 import { getUserProfile, saveUserProfile } from './avatars';
 import { setSavedPlayerName } from './leaderboard';
 import { idbClearAllSyncItems } from '../storage/indexedDb';
 
 const LEGACY_SIMULATED_AUTH_KEY = 'blocato_auth_user_v1';
+
+export function getProviderDisplayLabel(provider: AuthProvider): string {
+  switch (provider) {
+    case 'google':
+      return 'Google';
+    case 'apple':
+      return 'Apple';
+    case 'facebook':
+      return 'Facebook';
+    case 'twitter':
+      return 'X';
+    case 'email':
+    default:
+      return 'Email';
+  }
+}
 
 export function getFirebaseAuthErrorCode(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'code' in error) {
@@ -56,21 +82,26 @@ export function getFirebaseAuthorizedDomainsUrl(projectId?: string): string {
   return `https://console.firebase.google.com/project/${encodeURIComponent(targetProject)}/authentication/settings`;
 }
 
-export function formatFirebaseAuthError(error: unknown): string {
+export function formatFirebaseAuthError(error: unknown, providerLabel?: string): string {
   const code = getFirebaseAuthErrorCode(error);
+  const label = providerLabel || 'Sign-in';
 
   if (isUnauthorizedDomainError(error)) {
     const host = getCurrentHostname();
-    return `Google Sign-In is blocked because "${host}" is not yet on Firebase Authentication's Authorized domains list.`;
+    return `${label} is blocked because "${host}" is not yet on Firebase Authentication's Authorized domains list.`;
   }
 
   switch (code) {
     case 'auth/popup-closed-by-user':
       return 'Sign-in window was closed before completing authentication.';
+    case 'auth/cancelled-popup-request':
+      return 'Another sign-in window is already open. Complete or close it and try again.';
     case 'auth/popup-blocked':
       return 'Pop-up was blocked by your browser. Please allow pop-ups and try again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in provider. Sign in with your original provider (such as Google or Email/Password).';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not yet enabled in the Firebase Console for this project. Use Google Sign-In, or enable Email/Password under Authentication → Sign-in method.';
+      return `${providerLabel ? `${providerLabel} sign-in` : 'This sign-in provider'} is not yet enabled in Firebase Console → Authentication → Sign-in method. Enable it in Firebase Console or use Google Sign-In.`;
     case 'auth/email-already-in-use':
       return 'An account with this email already exists. Switch to Sign In instead.';
     case 'auth/invalid-credential':
@@ -133,9 +164,7 @@ export function subscribeToAuthChanges(
           displayName: fbUser.displayName || fallbackProfile.name || 'Arcade Player',
           email: fbUser.email || '',
           emailVerified: fbUser.emailVerified,
-          provider: fbUser.providerData.some((p) => p.providerId === 'google.com')
-            ? 'google'
-            : 'email',
+          provider: resolveFirebaseProvider(fbUser),
           avatar: fallbackProfile.avatar,
           title: fallbackProfile.title || 'Arcade Member',
           createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
@@ -147,14 +176,12 @@ export function subscribeToAuthChanges(
   });
 }
 
-/**
- * Sign in with Google via Firebase Auth Popup
- */
-export async function signInWithGoogleAccount(
+async function signInWithOAuthPopup(
+  provider: FirebaseAuthProvider,
   optionalPhone?: string
 ): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
   clearLegacySimulatedAuth();
-  const credential = await signInWithPopup(auth, googleAuthProvider);
+  const credential = await signInWithPopup(auth, provider);
   const localProfile = getUserProfile();
 
   const { authUser, mergedProfile, needsGuestMigrationPrompt } =
@@ -166,6 +193,42 @@ export async function signInWithGoogleAccount(
   saveUserProfile(mergedProfile);
   setSavedPlayerName(mergedProfile.name);
   return { user: authUser, needsGuestMigrationPrompt };
+}
+
+/**
+ * Sign in with Google via Firebase Auth Popup
+ */
+export async function signInWithGoogleAccount(
+  optionalPhone?: string
+): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  return signInWithOAuthPopup(googleAuthProvider, optionalPhone);
+}
+
+/**
+ * Sign in with Facebook via Firebase Auth Popup (OD-01)
+ */
+export async function signInWithFacebookAccount(
+  optionalPhone?: string
+): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  return signInWithOAuthPopup(facebookAuthProvider, optionalPhone);
+}
+
+/**
+ * Sign in with X (Twitter) via Firebase Auth Popup (OD-01)
+ */
+export async function signInWithTwitterAccount(
+  optionalPhone?: string
+): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  return signInWithOAuthPopup(twitterAuthProvider, optionalPhone);
+}
+
+/**
+ * Sign in with Apple via Firebase Auth Popup (OD-01)
+ */
+export async function signInWithAppleAccount(
+  optionalPhone?: string
+): Promise<{ user: AuthUser; needsGuestMigrationPrompt: boolean }> {
+  return signInWithOAuthPopup(appleAuthProvider, optionalPhone);
 }
 
 /**

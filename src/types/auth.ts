@@ -2,7 +2,7 @@
  * Blocato® Arcade - Authentication & Account Types (Sprint 2: Real Firebase Auth)
  */
 
-export type AuthProvider = 'google' | 'email';
+export type AuthProvider = 'google' | 'email' | 'facebook' | 'twitter' | 'apple';
 
 export interface AuthUser {
   id: string; // Firebase Auth UID

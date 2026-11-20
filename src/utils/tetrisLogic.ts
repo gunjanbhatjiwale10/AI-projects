@@ -185,15 +185,41 @@ export function getSpawnPosition(type: TetrominoType): Point {
   return { x: 3, y: 2 };
 }
 
-// 7-Bag Randomizer
+/**
+ * Deterministic 32-bit PRNG (Mulberry32) used for server-seeded 7-bag replay verification.
+ */
+export function createSeededRng(seed: number): () => number {
+  let state = (seed >>> 0) || 1;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// 7-Bag Randomizer (supports optional deterministic seed for anti-cheat replay)
 export class BagRandomizer {
   private bag: TetrominoType[] = [];
+  private readonly rng: () => number;
+  public readonly seed: number | null;
+
+  constructor(seed?: number) {
+    if (typeof seed === 'number' && Number.isFinite(seed)) {
+      const normalizedSeed = (seed >>> 0) || 1;
+      this.seed = normalizedSeed;
+      this.rng = createSeededRng(normalizedSeed);
+    } else {
+      this.seed = null;
+      this.rng = Math.random;
+    }
+  }
 
   private refill() {
     const pieces: TetrominoType[] = ['I', 'J', 'L', 'O', 'S', 'T', 'Z'];
     // Fisher-Yates shuffle
     for (let i = pieces.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(this.rng() * (i + 1));
       [pieces[i], pieces[j]] = [pieces[j], pieces[i]];
     }
     this.bag = pieces;

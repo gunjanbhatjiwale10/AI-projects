@@ -12,8 +12,10 @@ import {
 } from './src/server/security.ts';
 import {
   ClearEvent,
+  PiecePlacement,
   sessionManager,
 } from './src/server/antiCheat.ts';
+import { cricketFeedService } from './src/server/cricketService.ts';
 import type { GameMode } from './src/types/tetris.ts';
 
 dotenv.config();
@@ -25,8 +27,12 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const port = parseInt(process.env.PORT || '3000', 10);
 
-// Hardened JSON body limit (US-004)
-app.use(express.json({ limit: '128kb' }));
+// Trust reverse-proxy hop count for accurate req.ip rate limiting (SEC-007)
+const trustProxyHops = parseInt(process.env.TRUST_PROXY || '1', 10);
+app.set('trust proxy', Number.isFinite(trustProxyHops) && trustProxyHops >= 0 ? trustProxyHops : 1);
+
+// Hardened JSON body limit (accommodates seeded board-replay placement transcripts cleanly)
+app.use(express.json({ limit: '512kb' }));
 
 // Initialize GoogleGenAI client (GEMINI_API_KEY from environment)
 const apiKey = process.env.GEMINI_API_KEY || '';
@@ -108,6 +114,12 @@ const sessionVerifyLimiter = createRateLimiter({
   label: 'sessions_verify',
 });
 
+const cricketFeedLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 60,
+  label: 'cricket_feed',
+});
+
 // Minimal health endpoint
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -138,6 +150,7 @@ app.post('/api/sessions/start', requireAuth, sessionStartLimiter, (req: AuthRequ
     return res.status(201).json({
       sessionId: session.sessionId,
       nonce: session.nonce,
+      seed: session.seed,
       mode: session.mode,
       rulesetVersion: session.rulesetVersion,
       startedAtMs: session.startedAtMs,
@@ -171,6 +184,9 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     }
 
     const events: ClearEvent[] = Array.isArray(body.events) ? body.events : [];
+    const placements: PiecePlacement[] | undefined = Array.isArray(body.placements)
+      ? body.placements
+      : undefined;
     const result = sessionManager.verifySubmission({
       userId: uid,
       sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
@@ -183,6 +199,7 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
       elapsedMs: Math.round(body.elapsedMs),
       piecesDropped: typeof body.piecesDropped === 'number' ? Math.round(body.piecesDropped) : 0,
       events,
+      placements,
       isVictory: Boolean(body.isVictory),
       offlineFallback: Boolean(body.offlineFallback),
     });
@@ -201,6 +218,7 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
         uid,
         mode,
         score: result.verifiedScore,
+        replayVerified: Boolean(result.replayVerified),
         reason: result.reasonCodes.join(','),
       });
     }
@@ -210,6 +228,88 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     console.error('Error verifying session submission:', error);
     return res.status(500).json({ error: 'Unable to verify score submission.' });
   }
+});
+
+// ============================================================================
+// Cricket Live-Score Foundation API Routes (PRS v1.2: FR-050 – FR-059)
+// ============================================================================
+app.get('/api/cricket/featured', cricketFeedLimiter, async (req, res) => {
+  try {
+    const rawCountry = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : 'IN';
+    const countryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : 'IN';
+
+    const rawCompetitions =
+      typeof req.query.competitions === 'string'
+        ? req.query.competitions
+            .split(',')
+            .map((v) => v.trim().toLowerCase())
+            .filter((v) => v === 'ipl' || v === 'icc_events')
+        : undefined;
+
+    const rawTeams =
+      typeof req.query.teams === 'string'
+        ? req.query.teams
+            .split(',')
+            .map((v) => v.trim().toLowerCase())
+            .filter((v) => /^[a-z0-9_]{2,32}$/.test(v))
+            .slice(0, 12)
+        : undefined;
+
+    const rawLimit = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 5;
+    const maxMatches = Number.isFinite(rawLimit) ? Math.max(1, Math.min(5, rawLimit)) : 5;
+
+    const response = await cricketFeedService.getFeaturedMatches({
+      countryCode,
+      followedCompetitions: rawCompetitions,
+      followedTeams: rawTeams,
+      maxMatches,
+    });
+    return res.json(response);
+  } catch (error) {
+    console.error('Error fetching featured cricket matches:', error);
+    return res.status(500).json({
+      success: false,
+      displayTicker: false,
+      dataFreshness: 'unavailable',
+      lastUpdatedAt: null,
+      matches: [],
+      providerConfigured: cricketFeedService.isConfigured(),
+    });
+  }
+});
+
+app.get('/api/cricket/matches/:matchId', cricketFeedLimiter, async (req, res) => {
+  try {
+    const matchId = typeof req.params.matchId === 'string' ? req.params.matchId : '';
+    const response = await cricketFeedService.getMatchSummary(matchId);
+    if (!response.success) {
+      return res.status(400).json(response);
+    }
+    return res.json(response);
+  } catch (error) {
+    console.error('Error fetching cricket match summary:', error);
+    return res.status(500).json({
+      success: false,
+      dataFreshness: 'unavailable',
+      lastUpdatedAt: null,
+      match: null,
+      providerConfigured: cricketFeedService.isConfigured(),
+    });
+  }
+});
+
+app.get('/api/cricket/teams', cricketFeedLimiter, (_req, res) => {
+  res.json({
+    success: true,
+    teams: cricketFeedService.getSupportedTeams(),
+  });
+});
+
+app.get('/api/cricket/competitions', cricketFeedLimiter, (_req, res) => {
+  res.json({
+    success: true,
+    competitions: cricketFeedService.getSupportedCompetitions(),
+  });
 });
 
 // ============================================================================

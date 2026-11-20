@@ -16,10 +16,12 @@ import {
   type SyncOutboxItem,
 } from '../storage/indexedDb';
 import {
+  syncCricketPreferencesToCloud,
   syncProfileToCloud,
   syncSettingsToCloud,
   verifyAndPersistCompetitiveScore,
 } from '../services/cloudService';
+import type { CricketPreferences } from '../types/cricket';
 import type { GameSettings, UserProfile } from '../types/tetris';
 import { updateLocalScoreVerificationStatus } from '../utils/leaderboard';
 
@@ -127,6 +129,10 @@ class SyncQueueManager {
     return this.enqueue('sync_settings', { settings, version });
   }
 
+  async enqueueCricketPreferencesSync(preferences: CricketPreferences): Promise<string> {
+    return this.enqueue('sync_cricket_preferences', { preferences });
+  }
+
   async enqueueScoreSubmission(scorePayload: QueuedScorePayload): Promise<string> {
     return this.enqueue(
       'submit_score',
@@ -220,6 +226,11 @@ class SyncQueueManager {
         const settings = item.payload.settings as GameSettings;
         const version = Number(item.payload.version || 1);
         await syncSettingsToCloud(settings, version);
+        break;
+      }
+      case 'sync_cricket_preferences': {
+        const preferences = item.payload.preferences as CricketPreferences;
+        await syncCricketPreferencesToCloud(preferences);
         break;
       }
       case 'submit_score': {

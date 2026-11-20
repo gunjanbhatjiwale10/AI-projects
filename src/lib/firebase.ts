@@ -3,7 +3,13 @@
  */
 
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  FacebookAuthProvider,
+  TwitterAuthProvider,
+  OAuthProvider,
+} from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -12,8 +18,18 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 // CRITICAL: Pass firebaseConfig.firestoreDatabaseId to connect to the provisioned named database
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const facebookAuthProvider = new FacebookAuthProvider();
+facebookAuthProvider.addScope('email');
+
+export const twitterAuthProvider = new TwitterAuthProvider();
+
+export const appleAuthProvider = new OAuthProvider('apple.com');
+appleAuthProvider.addScope('email');
+appleAuthProvider.addScope('name');
 
 export enum OperationType {
   CREATE = 'create',

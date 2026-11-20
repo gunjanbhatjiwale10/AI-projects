@@ -29,11 +29,17 @@ import type { AuthProvider, AuthUser } from '../types/auth';
 import type { GameMode, GameSettings, ScoreEntry, UserProfile } from '../types/tetris';
 import { CHALLENGE_POOL } from '../utils/dailyChallenge';
 import { resolveProfileConflict, type CloudProfileSnapshot } from '../sync/conflictResolution';
-import type { ClearEvent, VerificationResult } from '../server/antiCheat';
+import type { ClearEvent, PiecePlacement, VerificationResult } from '../server/antiCheat';
+import {
+  DEFAULT_CRICKET_PREFERENCES,
+  findCountryByCode,
+  type CricketPreferences,
+} from '../types/cricket';
 
 export interface ActiveCompetitiveSession {
   sessionId: string;
   nonce: string;
+  seed?: number;
   mode: GameMode;
   rulesetVersion: string;
   startedAtMs: number;
@@ -96,8 +102,12 @@ export async function getActiveIdToken(forceRefresh = false): Promise<string | n
 }
 
 export function resolveFirebaseProvider(fbUser: FirebaseUser): AuthProvider {
-  const hasGoogle = fbUser.providerData.some((p) => p.providerId === 'google.com');
-  return hasGoogle ? 'google' : 'email';
+  const providerIds = new Set(fbUser.providerData.map((p) => p.providerId));
+  if (providerIds.has('google.com')) return 'google';
+  if (providerIds.has('apple.com')) return 'apple';
+  if (providerIds.has('facebook.com')) return 'facebook';
+  if (providerIds.has('twitter.com')) return 'twitter';
+  return 'email';
 }
 
 const inFlightUserBootstrap = new Map<
@@ -246,6 +256,7 @@ async function runEnsureUserAccountAndProfile(
     const localBadgeIds = (localProfile.badges || []).map((b) => b.id).slice(0, 20);
 
     if (!profileSnap.exists()) {
+      const country = findCountryByCode(localProfile.countryCode);
       const initialProfile = {
         userId: uid,
         displayName: displayNameFallback,
@@ -253,6 +264,8 @@ async function runEnsureUserAccountAndProfile(
         title: clampString(localProfile.title, 40, 'Arcade Novice'),
         badges: localBadgeIds,
         xp: Math.max(0, Math.min(1000000, Math.round(localProfile.xp || 0))),
+        countryCode: country.code,
+        countryName: country.name,
         version: 1,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -262,6 +275,8 @@ async function runEnsureUserAccountAndProfile(
         name: initialProfile.displayName,
         avatar: initialProfile.avatar,
         title: initialProfile.title,
+        countryCode: initialProfile.countryCode,
+        countryName: initialProfile.countryName,
         badges: localProfile.badges || [],
         xp: initialProfile.xp,
         version: 1,
@@ -290,6 +305,11 @@ async function runEnsureUserAccountAndProfile(
       };
 
       const { merged } = resolveProfileConflict(localSnapshot, remoteSnapshot);
+      const resolvedCountry = findCountryByCode(
+        typeof remoteData.countryCode === 'string'
+          ? remoteData.countryCode
+          : localProfile.countryCode
+      );
 
       // Rehydrate full Badge objects from CHALLENGE_POOL for UI display
       const hydratedBadges = merged.badges
@@ -305,6 +325,11 @@ async function runEnsureUserAccountAndProfile(
         name: merged.displayName,
         avatar: merged.avatar,
         title: merged.title,
+        countryCode: resolvedCountry.code,
+        countryName:
+          typeof remoteData.countryName === 'string' && remoteData.countryName.trim()
+            ? remoteData.countryName.trim().slice(0, 60)
+            : resolvedCountry.name,
         badges: hydratedBadges,
         xp: merged.xp,
         version: merged.version,
@@ -358,6 +383,8 @@ export async function syncProfileToCloud(profile: UserProfile): Promise<UserProf
       updatedAtMs: Date.now(),
     };
 
+    const country = findCountryByCode(profile.countryCode);
+
     if (!snap.exists()) {
       await setDoc(profileDocRef, {
         userId: uid,
@@ -366,11 +393,19 @@ export async function syncProfileToCloud(profile: UserProfile): Promise<UserProf
         title: localSnapshot.title,
         badges: localSnapshot.badges,
         xp: localSnapshot.xp,
+        countryCode: country.code,
+        countryName: country.name,
         version: 1,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      return { ...profile, version: 1, updatedAt: new Date().toISOString() };
+      return {
+        ...profile,
+        countryCode: country.code,
+        countryName: country.name,
+        version: 1,
+        updatedAt: new Date().toISOString(),
+      };
     }
 
     const remoteData = snap.data();
@@ -396,6 +431,8 @@ export async function syncProfileToCloud(profile: UserProfile): Promise<UserProf
       title: merged.title,
       badges: merged.badges,
       xp: merged.xp,
+      countryCode: country.code,
+      countryName: country.name,
       version: merged.version,
       updatedAt: serverTimestamp(),
     });
@@ -405,6 +442,8 @@ export async function syncProfileToCloud(profile: UserProfile): Promise<UserProf
       name: merged.displayName,
       avatar: merged.avatar,
       title: merged.title,
+      countryCode: country.code,
+      countryName: country.name,
       xp: merged.xp,
       version: merged.version,
       updatedAt: new Date().toISOString(),
@@ -468,6 +507,107 @@ export async function syncSettingsToCloud(
     return nextVersion;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${uid}/private/settings`);
+  }
+}
+
+/**
+ * Load private cricket & country preferences from /users/{uid}/private/cricketPreferences
+ */
+export async function loadCricketPreferencesFromCloud(): Promise<CricketPreferences | null> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return null;
+  const uid = fbUser.uid;
+  const ref = doc(db, 'users', uid, 'private', 'cricketPreferences');
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    const raw = snap.data()?.data || {};
+    const country = findCountryByCode(raw.countryCode);
+    const followedCompetitions = Array.isArray(raw.followedCompetitions)
+      ? raw.followedCompetitions.filter((c: unknown): c is 'ipl' | 'icc_events' => c === 'ipl' || c === 'icc_events')
+      : DEFAULT_CRICKET_PREFERENCES.followedCompetitions;
+    const followedTeams = Array.isArray(raw.followedTeams)
+      ? raw.followedTeams.filter((t: unknown): t is string => typeof t === 'string' && t.length > 0).slice(0, 12)
+      : DEFAULT_CRICKET_PREFERENCES.followedTeams;
+
+    return {
+      ...DEFAULT_CRICKET_PREFERENCES,
+      countryCode: country.code,
+      countryName: country.name,
+      followedTeams: followedTeams.length > 0 ? followedTeams : ['india'],
+      followedCompetitions,
+      showLiveTicker: typeof raw.showLiveTicker === 'boolean' ? raw.showLiveTicker : true,
+      tickerMode: raw.tickerMode === 'live_and_recent' ? 'live_and_recent' : 'live_only',
+      showCachedOfflineScores:
+        typeof raw.showCachedOfflineScores === 'boolean' ? raw.showCachedOfflineScores : true,
+      matchDetailMode: 'summary',
+      maxTickerMatches:
+        typeof raw.maxTickerMatches === 'number'
+          ? Math.max(1, Math.min(5, Math.round(raw.maxTickerMatches)))
+          : 5,
+      preferredLanguage: typeof raw.preferredLanguage === 'string' ? raw.preferredLanguage.slice(0, 12) : 'en',
+      timezone: typeof raw.timezone === 'string' ? raw.timezone.slice(0, 60) : 'Asia/Kolkata',
+      version: typeof snap.data()?.version === 'number' ? snap.data().version : 1,
+      updatedAt: new Date(timestampToMs(snap.data()?.updatedAt)).toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}/private/cricketPreferences`);
+  }
+}
+
+/**
+ * Sync private cricket & country preferences to /users/{uid}/private/cricketPreferences
+ */
+export async function syncCricketPreferencesToCloud(
+  prefs: CricketPreferences
+): Promise<number | null> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return null;
+  const uid = fbUser.uid;
+  const ref = doc(db, 'users', uid, 'private', 'cricketPreferences');
+
+  try {
+    const snap = await getDoc(ref);
+    const nextVersion = snap.exists()
+      ? Math.max((snap.data().version || 1) + 1, prefs.version || 1)
+      : Math.max(1, prefs.version || 1);
+
+    const country = findCountryByCode(prefs.countryCode);
+    const safeMap: Record<string, unknown> = {
+      countryCode: country.code,
+      countryName: country.name,
+      followedTeams: prefs.followedTeams.slice(0, 12),
+      followedCompetitions: prefs.followedCompetitions.filter(
+        (c) => c === 'ipl' || c === 'icc_events'
+      ),
+      showLiveTicker: Boolean(prefs.showLiveTicker),
+      tickerMode: prefs.tickerMode === 'live_and_recent' ? 'live_and_recent' : 'live_only',
+      showCachedOfflineScores: Boolean(prefs.showCachedOfflineScores),
+      matchDetailMode: 'summary',
+      maxTickerMatches: Math.max(1, Math.min(5, Math.round(prefs.maxTickerMatches || 5))),
+      preferredLanguage: (prefs.preferredLanguage || 'en').slice(0, 12),
+      timezone: (prefs.timezone || 'Asia/Kolkata').slice(0, 60),
+    };
+
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        userId: uid,
+        kind: 'cricketPreferences',
+        version: nextVersion,
+        data: safeMap,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        version: nextVersion,
+        data: safeMap,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return nextVersion;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}/private/cricketPreferences`);
   }
 }
 
@@ -599,6 +739,7 @@ export async function deleteAccountAndData(): Promise<{ authDeleted: boolean }> 
       }
       await deleteDoc(doc(db, 'profiles', uid)).catch(() => {});
       await deleteDoc(doc(db, 'users', uid, 'private', 'settings')).catch(() => {});
+      await deleteDoc(doc(db, 'users', uid, 'private', 'cricketPreferences')).catch(() => {});
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
     }
@@ -657,6 +798,7 @@ export async function verifyAndPersistCompetitiveScore(params: {
   avatar: string;
   date: string;
   events: ClearEvent[];
+  placements?: PiecePlacement[];
   isVictory: boolean;
   offlineFallback?: boolean;
 }): Promise<VerificationResult> {
@@ -683,6 +825,7 @@ export async function verifyAndPersistCompetitiveScore(params: {
       elapsedMs: params.elapsedMs,
       piecesDropped: params.piecesDropped,
       events: params.events,
+      placements: params.placements,
       isVictory: params.isVictory,
       offlineFallback: params.offlineFallback,
     }),

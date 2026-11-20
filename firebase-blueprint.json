@@ -25,7 +25,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["google", "email"],
+          "enum": ["google", "email", "facebook", "twitter", "apple"],
           "description": "Active Firebase authentication provider."
         },
         "role": {
@@ -99,6 +99,19 @@
           "type": "integer",
           "description": "Accumulated player XP."
         },
+        "countryCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 2,
+          "pattern": "^[A-Z]{2}$",
+          "description": "ISO-3166 alpha-2 uppercase country code (default IN)."
+        },
+        "countryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display country name for player profile and Country Leaderboards."
+        },
         "version": {
           "type": "integer",
           "description": "Monotonic optimistic concurrency version."
@@ -129,7 +142,7 @@
         },
         "kind": {
           "type": "string",
-          "enum": ["settings", "daily_challenge"]
+          "enum": ["settings", "daily_challenge", "cricketPreferences"]
         },
         "version": {
           "type": "integer"
@@ -293,7 +306,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/PrivateUserData" },
-      "description": "Private settings and daily challenge sync state (owner only, Master Gate verified)."
+      "description": "Private settings, daily challenge, and cricket preferences sync state (owner only, Master Gate verified)."
     },
     "/users/{userId}/migrations/{migrationId}": {
       "schema": { "$ref": "#/entities/GuestMigration" },

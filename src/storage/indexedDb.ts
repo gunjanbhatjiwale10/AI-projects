@@ -6,7 +6,7 @@
 
 import type { GameSettings, ScoreEntry, UserProfile } from '../types/tetris';
 import type { DailyChallenge } from '../types/challenge';
-import type { ClearEvent } from '../server/antiCheat';
+import type { ClearEvent, PiecePlacement } from '../server/antiCheat';
 
 const DB_NAME = 'blocato_arcade_db';
 const DB_VERSION = 1;
@@ -20,6 +20,7 @@ export type SyncJobType =
   | 'sync_profile'
   | 'sync_settings'
   | 'sync_daily_challenge'
+  | 'sync_cricket_preferences'
   | 'migrate_guest';
 
 export interface SyncOutboxItem {
@@ -47,6 +48,7 @@ export interface QueuedScorePayload {
   avatar: string;
   date: string;
   events: ClearEvent[];
+  placements?: PiecePlacement[];
   isVictory: boolean;
   offlineFallback?: boolean;
 }

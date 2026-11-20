@@ -55,10 +55,22 @@ import {
 } from './storage/indexedDb';
 import { syncQueue, type SyncStatusSnapshot } from './sync/syncQueue';
 import {
+  loadCricketPreferencesFromCloud,
   startCompetitiveSession,
   type ActiveCompetitiveSession,
 } from './services/cloudService';
-import type { ClearEvent } from './server/antiCheat';
+import type { ClearEvent, PiecePlacement } from './server/antiCheat';
+import type {
+  CricketFeaturedResponse,
+  CricketMatch,
+  CricketPreferences,
+} from './types/cricket';
+import {
+  getCricketPreferences,
+  hydrateCricketPreferencesFromIdb,
+  saveCricketPreferences,
+} from './services/cricketPreferences';
+import { fetchFeaturedCricketMatches } from './services/cricketService';
 
 import { Header } from './components/Header';
 import { TetrisBoard } from './components/TetrisBoard';
@@ -80,6 +92,7 @@ import { LoadingScreen } from './components/LoadingScreen';
 import { DailyChallengeModal } from './components/DailyChallengeModal';
 import { TermsModal } from './components/TermsModal';
 import { GameDetailsModal } from './components/GameDetailsModal';
+import { CricketMatchSummaryModal } from './components/CricketMatchSummaryModal';
 import { Home, SlidersHorizontal, Pause, Play, RotateCcw } from 'lucide-react';
 import { getDailyChallenge, recordChallengeProgress } from './utils/dailyChallenge';
 import { DailyChallenge, Badge } from './types/challenge';
@@ -160,10 +173,15 @@ export default function App() {
     color: string;
   } | null>(null);
 
-  // User Profile & Avatar State
+  // User Profile, Avatar & Cricket Preferences State
   const [userProfile, setUserProfile] = useState<UserProfile>(() => getUserProfile());
+  const [cricketPreferences, setCricketPreferences] = useState<CricketPreferences>(() =>
+    getCricketPreferences()
+  );
+  const [cricketFeed, setCricketFeed] = useState<CricketFeaturedResponse | null>(null);
+  const [selectedCricketMatch, setSelectedCricketMatch] = useState<CricketMatch | null>(null);
 
-  // Authentication State (Real Firebase Auth: Google Sign-In & Email/Password)
+  // Authentication State (Real Firebase Auth: Google, Apple, Facebook, X & Email/Password)
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
@@ -245,10 +263,13 @@ export default function App() {
   const userProfileRef = useRef<UserProfile>(userProfile);
   userProfileRef.current = userProfile;
 
-  // Competitive Session & Offline Sync Refs (Sprint 3 & 4)
+  // Competitive Session, Seeded Replay & Offline Sync Refs (Sprint 3, 4 & PRS v1.2 SEC-005)
   const settingsVersionRef = useRef<number>(1);
   const activeSessionRef = useRef<ActiveCompetitiveSession | null>(null);
+  const prefetchedSessionRef = useRef<ActiveCompetitiveSession | null>(null);
   const clearEventsRef = useRef<ClearEvent[]>([]);
+  const placementsRef = useRef<PiecePlacement[]>([]);
+  const usedHoldThisPieceRef = useRef<boolean>(false);
   const piecesSinceLastClearRef = useRef<number>(0);
   const runIdempotencyKeyRef = useRef<string>(generateIdempotencyKey('run'));
   const hasSubmittedRunRef = useRef<boolean>(false);
@@ -267,9 +288,13 @@ export default function App() {
     return localScores.length > 0 || hasCustomProfile;
   }, []);
 
-  // Initialize IndexedDB legacy migration, durable sync outbox, and Firebase Auth observer
+  // Initialize IndexedDB legacy migration, durable sync outbox, cricket preferences, and Firebase Auth observer
   useEffect(() => {
-    void migrateLegacyLocalStorageToIndexedDb();
+    void migrateLegacyLocalStorageToIndexedDb().then(() =>
+      hydrateCricketPreferencesFromIdb().then((prefs) => {
+        setCricketPreferences(prefs);
+      })
+    );
     syncQueue.init();
     const unsubscribeSync = syncQueue.subscribe(setSyncStatus);
 
@@ -284,6 +309,14 @@ export default function App() {
         setIsAuthMandatory(false);
         if (user.emailVerified) {
           void syncQueue.flush();
+          void loadCricketPreferencesFromCloud()
+            .then((cloudPrefs) => {
+              if (cloudPrefs) {
+                const saved = saveCricketPreferences(cloudPrefs);
+                setCricketPreferences(saved);
+              }
+            })
+            .catch(() => {});
         }
         if (shouldOfferGuestMigration(needsGuestMigrationPrompt)) {
           migrationPromptShownRef.current = true;
@@ -291,6 +324,7 @@ export default function App() {
         }
       } else {
         migrationPromptShownRef.current = false;
+        prefetchedSessionRef.current = null;
       }
     });
 
@@ -299,6 +333,47 @@ export default function App() {
       unsubscribeAuth();
     };
   }, [shouldOfferGuestMigration]);
+
+  // Prefetch a single-use server-seeded session while on Home Screen for zero-latency seeded gameplay
+  useEffect(() => {
+    if (currentView !== 'home' || !currentUser?.emailVerified) return;
+    const existing = prefetchedSessionRef.current;
+    if (existing && existing.mode === gameMode && existing.expiresAtMs > Date.now() + 60000) {
+      return;
+    }
+    let cancelled = false;
+    void startCompetitiveSession(gameMode).then((session) => {
+      if (!cancelled && session) {
+        prefetchedSessionRef.current = session;
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentView, currentUser, gameMode]);
+
+  // Refresh Home Screen live cricket ticker (strictly on Home Screen only, never during active gameplay)
+  useEffect(() => {
+    if (currentView !== 'home') return;
+    let cancelled = false;
+
+    const refreshCricket = async () => {
+      const feed = await fetchFeaturedCricketMatches(cricketPreferences);
+      if (!cancelled) {
+        setCricketFeed(feed);
+      }
+    };
+
+    void refreshCricket();
+    const interval = window.setInterval(() => {
+      void refreshCricket();
+    }, 60 * 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [currentView, cricketPreferences, syncStatus.online]);
 
   // Initialize & Synchronize Audio State
   useEffect(() => {
@@ -383,96 +458,145 @@ export default function App() {
   }, []);
 
   // Spawn next piece
-  const spawnPiece = useCallback(() => {
-    ensureNextQueue();
-    const type = nextQueueRef.current.shift()!;
-    setNextQueueDisplay([...nextQueueRef.current]);
+  const spawnPiece = useCallback(
+    (fromHold = false) => {
+      ensureNextQueue();
+      const type = nextQueueRef.current.shift()!;
+      setNextQueueDisplay([...nextQueueRef.current]);
 
-    const pos = getSpawnPosition(type);
-    const piece: ActivePiece = {
-      type,
-      rotation: 0,
-      position: pos,
-    };
+      const pos = getSpawnPosition(type);
+      const piece: ActivePiece = {
+        type,
+        rotation: 0,
+        position: pos,
+      };
 
-    lastMoveWasRotateRef.current = false;
-    lockResetsCountRef.current = 0;
-    if (lockTimerRef.current) {
-      window.clearTimeout(lockTimerRef.current);
-      lockTimerRef.current = null;
-    }
+      lastMoveWasRotateRef.current = false;
+      usedHoldThisPieceRef.current = fromHold;
+      lockResetsCountRef.current = 0;
+      if (lockTimerRef.current) {
+        window.clearTimeout(lockTimerRef.current);
+        lockTimerRef.current = null;
+      }
 
-    // Check if spawn position is blocked -> GAME OVER
-    if (!isValidPosition(boardRef.current, piece.type, piece.rotation, piece.position)) {
-      handleGameOver(false);
-      return;
-    }
+      // Check if spawn position is blocked -> GAME OVER
+      if (!isValidPosition(boardRef.current, piece.type, piece.rotation, piece.position)) {
+        handleGameOver(false);
+        return;
+      }
 
-    setActivePiece(piece);
-    setCanHold(true);
-  }, [ensureNextQueue]);
+      setActivePiece(piece);
+      setCanHold(!fromHold);
+    },
+    [ensureNextQueue]
+  );
 
-  // Start / Reset Game
+  // Start / Reset Game (uses server-issued 7-bag seed when available without blocking offline play)
   const handleStartGame = useCallback(
     (modeOverride?: GameMode) => {
       const effectiveMode = modeOverride || gameModeRef.current;
       gameModeRef.current = effectiveMode;
 
-      soundEngine.init();
-      setCurrentView('game');
-      bagRef.current = new BagRandomizer();
-      nextQueueRef.current = [];
-      ensureNextQueue();
+      const launchRun = (session: ActiveCompetitiveSession | null) => {
+        soundEngine.init();
+        setCurrentView('game');
+        bagRef.current = new BagRandomizer(session?.seed);
+        nextQueueRef.current = [];
+        ensureNextQueue();
 
-      const empty = createEmptyBoard();
-      setBoard(empty);
-      boardRef.current = empty;
+        const empty = createEmptyBoard();
+        setBoard(empty);
+        boardRef.current = empty;
 
-      setHoldPiece(null);
-      setCanHold(true);
-      setClearingRows([]);
-      setFloatingText(null);
+        setHoldPiece(null);
+        setCanHold(true);
+        setClearingRows([]);
+        setFloatingText(null);
 
-      // Reset anti-cheat telemetry & session nonce for this run
-      clearEventsRef.current = [];
-      piecesSinceLastClearRef.current = 0;
-      hasSubmittedRunRef.current = false;
-      currentRunLocalScoreIdRef.current = null;
-      runIdempotencyKeyRef.current = generateIdempotencyKey('run');
-      activeSessionRef.current = null;
+        // Reset anti-cheat telemetry, seeded placements & session nonce for this run
+        clearEventsRef.current = [];
+        placementsRef.current = [];
+        usedHoldThisPieceRef.current = false;
+        piecesSinceLastClearRef.current = 0;
+        hasSubmittedRunRef.current = false;
+        currentRunLocalScoreIdRef.current = null;
+        runIdempotencyKeyRef.current = generateIdempotencyKey('run');
+        activeSessionRef.current = session;
 
-      // Request server-issued single-use competitive session asynchronously (never blocks gameplay)
-      if (currentUserRef.current?.emailVerified) {
-        const expectedKey = runIdempotencyKeyRef.current;
+        // If online & verified without a session yet (e.g. slow network race), request one asynchronously
+        if (!session && currentUserRef.current?.emailVerified) {
+          const expectedKey = runIdempotencyKeyRef.current;
+          void startCompetitiveSession(effectiveMode).then((lateSession) => {
+            if (lateSession && runIdempotencyKeyRef.current === expectedKey) {
+              // Late session lacks matching initial seed; keep seed undefined so replay isn't mismatched
+              activeSessionRef.current = { ...lateSession, seed: undefined };
+            }
+          });
+        }
+
+        const initialStats: GameStatsType = {
+          ...INITIAL_STATS,
+          timeElapsed: 0,
+        };
+        setStats(initialStats);
+        statsRef.current = initialStats;
+
+        gameStartTimeRef.current = Date.now();
+        setGameStatus('playing');
+        gameStatusRef.current = 'playing';
+
+        // AI voice announcement
+        soundEngine.playAIVoice('ready_go');
+
+        if (settings.musicEnabled && settings.musicMode === 'always') {
+          soundEngine.startMusic('classic_korobeiniki');
+        } else {
+          // In default 'menu_only' mode, background music is silenced while playing
+          soundEngine.stopMusic();
+        }
+
+        spawnPiece(false);
+      };
+
+      // Consume prefetched seeded session immediately for 0ms start latency
+      const prefetched = prefetchedSessionRef.current;
+      if (
+        prefetched &&
+        prefetched.mode === effectiveMode &&
+        prefetched.expiresAtMs > Date.now() + 30000
+      ) {
+        prefetchedSessionRef.current = null;
+        launchRun(prefetched);
+        return;
+      }
+
+      // If signed-in, verified, and online, race session start with a tight 350ms cap so gameplay never stalls
+      if (
+        currentUserRef.current?.emailVerified &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        let settled = false;
+        const fallbackTimer = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            launchRun(null);
+          }
+        }, 350);
+
         void startCompetitiveSession(effectiveMode).then((session) => {
-          if (session && runIdempotencyKeyRef.current === expectedKey) {
-            activeSessionRef.current = session;
+          window.clearTimeout(fallbackTimer);
+          if (!settled) {
+            settled = true;
+            launchRun(session);
+          } else if (session) {
+            // Save for next run instead of discarding
+            prefetchedSessionRef.current = session;
           }
         });
+        return;
       }
 
-      const initialStats: GameStatsType = {
-        ...INITIAL_STATS,
-        timeElapsed: 0,
-      };
-      setStats(initialStats);
-      statsRef.current = initialStats;
-
-      gameStartTimeRef.current = Date.now();
-      setGameStatus('playing');
-      gameStatusRef.current = 'playing';
-
-      // AI voice announcement
-      soundEngine.playAIVoice('ready_go');
-
-      if (settings.musicEnabled && settings.musicMode === 'always') {
-        soundEngine.startMusic('classic_korobeiniki');
-      } else {
-        // In default 'menu_only' mode, background music is silenced while playing
-        soundEngine.stopMusic();
-      }
-
-      spawnPiece();
+      launchRun(null);
     },
     [ensureNextQueue, settings.musicEnabled, settings.musicMode, spawnPiece]
   );
@@ -537,14 +661,27 @@ export default function App() {
     const completedLines = findCompletedLines(newBoard);
     const linesCount = completedLines.length;
 
-    // Record line-wipe clear events OUTSIDE setStats updater (safe under React 19 StrictMode)
+    // Record seeded piece-lock placement & clear events OUTSIDE setStats updater (safe under React 19 StrictMode)
+    const lockElapsedMs = Math.max(0, Date.now() - gameStartTimeRef.current);
+    placementsRef.current.push({
+      seq: placementsRef.current.length,
+      pieceType: piece.type,
+      rotation: piece.rotation,
+      x: piece.position.x,
+      y: piece.position.y,
+      usedHold: usedHoldThisPieceRef.current,
+      isTSpin,
+      elapsedMs: lockElapsedMs,
+    });
+    usedHoldThisPieceRef.current = false;
+
     piecesSinceLastClearRef.current += 1;
     if (linesCount >= 1 && linesCount <= 4) {
       clearEventsRef.current.push({
         seq: clearEventsRef.current.length,
         linesCleared: linesCount as 1 | 2 | 3 | 4,
         isTSpin,
-        elapsedMs: Math.max(0, Date.now() - gameStartTimeRef.current),
+        elapsedMs: lockElapsedMs,
         piecesSinceLastClear: piecesSinceLastClearRef.current,
       });
       piecesSinceLastClearRef.current = 0;
@@ -713,6 +850,7 @@ export default function App() {
         avatar: userProfileRef.current.avatar,
         date: new Date().toISOString().split('T')[0],
         events: [...clearEventsRef.current],
+        placements: session?.seed ? [...placementsRef.current] : undefined,
         isVictory,
         offlineFallback: !session,
       });
@@ -900,7 +1038,7 @@ export default function App() {
 
     if (holdPiece === null) {
       setHoldPiece(piece.type);
-      spawnPiece();
+      spawnPiece(true);
     } else {
       const swappedType = holdPiece;
       setHoldPiece(piece.type);
@@ -910,6 +1048,7 @@ export default function App() {
         rotation: 0,
         position: pos,
       });
+      usedHoldThisPieceRef.current = true;
       lastMoveWasRotateRef.current = false;
       lockResetsCountRef.current = 0;
     }
@@ -1189,6 +1328,8 @@ export default function App() {
             dailyChallenge={dailyChallenge}
             themeConfig={currentThemeConfig}
             topScore={topScore}
+            cricketFeed={cricketFeed}
+            onSelectCricketMatch={(match) => setSelectedCricketMatch(match)}
           />
 
           <footer className="w-full text-center px-4 py-3 text-[10px] font-mono text-slate-500 border-t border-slate-800/40 bg-slate-950/90">
@@ -1470,6 +1611,10 @@ export default function App() {
           setUserProfile(updated);
           userProfileRef.current = updated;
         }}
+        cricketPreferences={cricketPreferences}
+        onCricketPreferencesUpdated={(updated) => {
+          setCricketPreferences(updated);
+        }}
         themeConfig={currentThemeConfig}
         currentUser={currentUser}
         syncStatus={syncStatus}
@@ -1622,6 +1767,13 @@ export default function App() {
       <InstallAppModal
         isOpen={isInstallOpen}
         onClose={() => setIsInstallOpen(false)}
+        themeConfig={currentThemeConfig}
+      />
+
+      <CricketMatchSummaryModal
+        match={selectedCricketMatch}
+        initialFreshness={cricketFeed?.dataFreshness || 'unavailable'}
+        onClose={() => setSelectedCricketMatch(null)}
         themeConfig={currentThemeConfig}
       />
     </div>

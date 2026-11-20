@@ -67,6 +67,8 @@ export interface UserProfile {
   name: string;
   avatar: string;
   title?: string;
+  countryCode?: string;
+  countryName?: string;
   createdAt?: string;
   updatedAt?: string;
   badges?: Badge[];

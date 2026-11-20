@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { AuthUser } from '../types/auth';
+import type { CricketFeaturedResponse, CricketMatch } from '../types/cricket';
+import { CricketTicker } from './CricketTicker';
 
 interface HomeScreenProps {
   onPlayMode: (mode: GameMode) => void;
@@ -43,6 +45,8 @@ interface HomeScreenProps {
   dailyChallenge: DailyChallenge;
   themeConfig: ThemeConfig;
   topScore: number;
+  cricketFeed?: CricketFeaturedResponse | null;
+  onSelectCricketMatch?: (match: CricketMatch) => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -59,6 +63,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   dailyChallenge,
   themeConfig,
   topScore,
+  cricketFeed,
+  onSelectCricketMatch,
 }) => {
   const isGameboy = themeConfig.id === 'gameboy';
   const isGuestLimitReached = !currentUser && guestGamesPlayed >= 2;
@@ -299,7 +305,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   {userProfile.title || 'Arcade Veteran'}
                 </span>
                 <span className="text-[11px] text-slate-400 mt-0.5 block font-mono">
-                  Badges Earned: {userProfile.badges?.length || 0} · XP: {userProfile.xp || 0}
+                  {userProfile.countryName || 'India'} · Badges: {userProfile.badges?.length || 0} · XP: {userProfile.xp || 0}
                 </span>
               </div>
             </div>
@@ -307,7 +313,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
           <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between">
             <span className="text-xs text-slate-400">
-              Customize avatar & view unlocked badges
+              Customize avatar, country &amp; unlocked badges
             </span>
             <span className="text-xs text-cyan-400 font-semibold flex items-center gap-1">
               Edit Profile →
@@ -315,6 +321,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 2b. Live Cricket Ticker (Home Screen Only, Directly Above Game Mode Selection — Hidden When Inactive) */}
+      {cricketFeed && onSelectCricketMatch && (
+        <CricketTicker
+          feed={cricketFeed}
+          onSelectMatch={onSelectCricketMatch}
+          themeConfig={themeConfig}
+        />
+      )}
 
       {/* 3. Game Mode Cards Grid */}
       <div>
