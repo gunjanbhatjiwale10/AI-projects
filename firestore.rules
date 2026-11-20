@@ -309,8 +309,9 @@ service cloud.firestore {
     // =========================================================================
     match /scores/{scoreId} {
       allow get: if isValidId(scoreId) && (
-        (existing().validationStatus == 'verified' && existing().mode in ['marathon', 'sprint', 'ultra'])
-        || (isSignedIn() && existing().userId == request.auth.uid)
+        (isSignedIn() && resource == null)
+        || (resource != null && existing().validationStatus == 'verified' && existing().mode in ['marathon', 'sprint', 'ultra'])
+        || (isSignedIn() && resource != null && existing().userId == request.auth.uid)
         || isAdmin()
       );
 

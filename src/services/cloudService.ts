@@ -100,10 +100,61 @@ export function resolveFirebaseProvider(fbUser: FirebaseUser): AuthProvider {
   return hasGoogle ? 'google' : 'email';
 }
 
+const inFlightUserBootstrap = new Map<
+  string,
+  Promise<{ authUser: AuthUser; mergedProfile: UserProfile; needsGuestMigrationPrompt: boolean }>
+>();
+
 /**
  * Bootstrap or load private /users/{uid} and public-safe /profiles/{uid} on sign-in.
+ * Serialized per UID so concurrent onAuthStateChanged + signInWithPopup callbacks never
+ * issue racing setDoc() creates that collide on immutable createdAt rules.
  */
 export async function ensureUserAccountAndProfile(
+  fbUser: FirebaseUser,
+  localProfile: UserProfile,
+  options?: { phoneNumber?: string; termsAcceptedAt?: string }
+): Promise<{ authUser: AuthUser; mergedProfile: UserProfile; needsGuestMigrationPrompt: boolean }> {
+  const uid = fbUser.uid;
+  const existingPromise = inFlightUserBootstrap.get(uid);
+  if (existingPromise) {
+    const result = await existingPromise;
+    // If the caller also provided a phone number after the first call started, apply it safely via updateDoc
+    const extraPhone = options?.phoneNumber?.trim().slice(0, 32);
+    if (
+      extraPhone &&
+      fbUser.emailVerified &&
+      result.authUser.accountStatus !== 'deleted' &&
+      extraPhone !== result.authUser.phoneNumber
+    ) {
+      try {
+        await updateDoc(doc(db, 'users', uid), {
+          phoneNumber: extraPhone,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          ...result,
+          authUser: { ...result.authUser, phoneNumber: extraPhone },
+        };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+      }
+    }
+    return result;
+  }
+
+  const bootstrapPromise = runEnsureUserAccountAndProfile(fbUser, localProfile, options);
+  inFlightUserBootstrap.set(uid, bootstrapPromise);
+  try {
+    return await bootstrapPromise;
+  } finally {
+    if (inFlightUserBootstrap.get(uid) === bootstrapPromise) {
+      inFlightUserBootstrap.delete(uid);
+    }
+  }
+}
+
+async function runEnsureUserAccountAndProfile(
   fbUser: FirebaseUser,
   localProfile: UserProfile,
   options?: { phoneNumber?: string; termsAcceptedAt?: string }
