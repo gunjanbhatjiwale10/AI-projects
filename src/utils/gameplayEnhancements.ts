@@ -15,6 +15,10 @@ import {
   SLOW_MOTION_MIN_DURATION_MS,
 } from '../config/gameplayConfig';
 import type {
+  CoinEconomyConfigBundle,
+  CoinMilestoneDefinition,
+} from '../config/coinEconomyConfig';
+import type {
   ActivePiece,
   BoardMatrix,
   GameMode,
@@ -138,70 +142,77 @@ export function applySlowMotionToDropInterval(
 }
 
 // ============================================================================
-// FE-002: Gold Coin Reward Calculator
+// FE-016 & FE-017: Milestone-Based Free-to-Play Coin Evaluator
 // ============================================================================
 
-export interface CoinRewardBreakdown {
+export interface VerifiedRunMilestoneInput {
   mode: GameMode;
-  eligible: boolean;
-  baseCoins: number;
-  scoreCoins: number;
-  lineCoins: number;
-  victoryBonus: number;
-  totalCoins: number;
-  configVersion: string;
+  verifiedScore: number;
+  verifiedLines: number;
+  completedGame: boolean;
+  isSprint40Complete: boolean;
+  isUltra2MComplete: boolean;
 }
 
 /**
- * Deterministically computes the post-game Gold Coin reward from the centrally configured table.
- * Requires at least 1 cleared line or 100 score (or mode victory) to earn base completion coins,
- * preventing 0-point instant top-out farming.
+ * Computes a deterministic YYYY-MM-DD calendar key in the configured IANA timezone
+ * for daily repeatable milestone caps and resets (FE-017).
  */
-export function calculateCoinReward(input: {
-  mode: GameMode;
-  score: number;
-  lines: number;
-  isVictory?: boolean;
-}): CoinRewardBreakdown {
-  const rule = COIN_ECONOMY_CONFIG.rewardsByMode[input.mode];
-  const safeScore = Math.max(0, Math.floor(input.score || 0));
-  const safeLines = Math.max(0, Math.floor(input.lines || 0));
-  const isVictory = Boolean(input.isVictory);
+export function formatDateKeyInTimezone(nowMs: number, timeZone = 'UTC'): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(nowMs));
+    const year = parts.find((p) => p.type === 'year')?.value;
+    const month = parts.find((p) => p.type === 'month')?.value;
+    const day = parts.find((p) => p.type === 'day')?.value;
+    if (year && month && day) {
+      return `${year}-${month}-${day}`;
+    }
+  } catch {
+    // Fallback cleanly to UTC if an unsupported timezone string is supplied
+  }
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
 
-  if (!rule || !rule.eligible) {
-    return {
-      mode: input.mode,
-      eligible: false,
-      baseCoins: 0,
-      scoreCoins: 0,
-      lineCoins: 0,
-      victoryBonus: 0,
-      totalCoins: 0,
-      configVersion: COIN_ECONOMY_CONFIG.configVersion,
-    };
+/**
+ * Evaluates which predefined milestones from `config.milestones` are satisfied by a
+ * server-replayed run. Client-submitted scores alone are never sufficient evidence (FE-016).
+ */
+export function evaluateVerifiedRunMilestones(
+  input: VerifiedRunMilestoneInput,
+  config: CoinEconomyConfigBundle = COIN_ECONOMY_CONFIG
+): CoinMilestoneDefinition[] {
+  if (!input.completedGame) {
+    return [];
+  }
+  if (input.mode === 'zen' && !config.zenCoinEligible) {
+    return [];
   }
 
-  const qualifiedForBase = safeLines >= 1 || safeScore >= 100 || isVictory;
-  const baseCoins = qualifiedForBase ? rule.baseCompletionCoins : 0;
-  const scoreCoins =
-    rule.scorePointsPerCoin > 0 ? Math.floor(safeScore / rule.scorePointsPerCoin) : 0;
-  const lineCoins =
-    rule.linesPerCoin > 0 ? Math.floor(safeLines / rule.linesPerCoin) : 0;
-  const victoryBonus = isVictory ? rule.victoryBonusCoins : 0;
+  const safeLines = Math.max(0, Math.floor(input.verifiedLines || 0));
 
-  const unclamped = baseCoins + scoreCoins + lineCoins + victoryBonus;
-  const totalCoins = Math.max(0, Math.min(rule.maxSessionCoins, unclamped));
+  return config.milestones.filter((milestone) => {
+    if (!milestone.eligibleModes.includes(input.mode)) {
+      return false;
+    }
 
-  return {
-    mode: input.mode,
-    eligible: true,
-    baseCoins,
-    scoreCoins,
-    lineCoins,
-    victoryBonus,
-    totalCoins,
-    configVersion: COIN_ECONOMY_CONFIG.configVersion,
-  };
+    switch (milestone.conditionType) {
+      case 'first_completed_game':
+        return input.completedGame;
+      case 'min_lines_in_session':
+        return safeLines >= (milestone.thresholdValue ?? 1);
+      case 'sprint_40_complete':
+        return input.mode === 'sprint' && input.isSprint40Complete && safeLines >= (milestone.thresholdValue ?? 40);
+      case 'ultra_2m_complete':
+        return input.mode === 'ultra' && input.isUltra2MComplete;
+      default:
+        return false;
+    }
+  });
 }
 
 // ============================================================================

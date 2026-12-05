@@ -23,8 +23,8 @@ import {
 import {
   applyDeterministicReviveRecovery,
   applySlowMotionToDropInterval,
-  calculateCoinReward,
   evaluateSlowMotionMilestone,
+  evaluateVerifiedRunMilestones,
   executeHoldTransition,
 } from '../src/utils/gameplayEnhancements';
 import {
@@ -310,67 +310,90 @@ describe('FE-004: Hold Mechanic Correctness, Queue Integrity & Spawn Collision',
   });
 });
 
-describe('FE-002: Gold Coin Wallet, Idempotent Rewards & Atomic Ledger Reconciliation', () => {
-  it('calculates rewards deterministically, awards 0 for Zen & 0-point instant top-outs, and respects caps', () => {
-    const zen = calculateCoinReward({ mode: 'zen', score: 10_000, lines: 40, isVictory: false });
-    expect(zen.eligible).toBe(false);
-    expect(zen.totalCoins).toBe(0);
+describe('FE-002 & FE-016..FE-018: Milestone Gold Coin Wallet, Idempotent Claims & Atomic Ledger Reconciliation', () => {
+  it('evaluates verified milestones deterministically and awards 0 for Zen or uncompleted runs', () => {
+    const zen = evaluateVerifiedRunMilestones({
+      mode: 'zen',
+      verifiedScore: 10_000,
+      verifiedLines: 40,
+      completedGame: true,
+      isSprint40Complete: false,
+      isUltra2MComplete: false,
+    });
+    expect(zen).toHaveLength(0);
 
-    const instantTopOut = calculateCoinReward({ mode: 'marathon', score: 0, lines: 0, isVictory: false });
-    expect(instantTopOut.totalCoins).toBe(0);
+    const incomplete = evaluateVerifiedRunMilestones({
+      mode: 'marathon',
+      verifiedScore: 5000,
+      verifiedLines: 20,
+      completedGame: false,
+      isSprint40Complete: false,
+      isUltra2MComplete: false,
+    });
+    expect(incomplete).toHaveLength(0);
 
-    const sprintWin = calculateCoinReward({ mode: 'sprint', score: 3000, lines: 40, isVictory: true });
-    expect(sprintWin.baseCoins).toBe(COIN_ECONOMY_CONFIG.rewardsByMode.sprint.baseCompletionCoins);
-    expect(sprintWin.victoryBonus).toBe(COIN_ECONOMY_CONFIG.rewardsByMode.sprint.victoryBonusCoins);
-    expect(sprintWin.totalCoins).toBeGreaterThan(0);
-    expect(sprintWin.totalCoins).toBeLessThanOrEqual(
-      COIN_ECONOMY_CONFIG.rewardsByMode.sprint.maxSessionCoins
-    );
-
-    const capped = calculateCoinReward({ mode: 'marathon', score: 999_999, lines: 500, isVictory: false });
-    expect(capped.totalCoins).toBe(COIN_ECONOMY_CONFIG.rewardsByMode.marathon.maxSessionCoins);
+    const sprintWin = evaluateVerifiedRunMilestones({
+      mode: 'sprint',
+      verifiedScore: 3000,
+      verifiedLines: 40,
+      completedGame: true,
+      isSprint40Complete: true,
+      isUltra2MComplete: false,
+    });
+    const ids = sprintWin.map((m) => m.id);
+    expect(ids).toContain('ms_first_completed_game');
+    expect(ids).toContain('ms_first_40_line_clear');
+    expect(ids).toContain('ms_session_10_lines');
+    expect(ids).toContain('ms_complete_sprint_40');
+    expect(ids).toContain('ms_daily_20_line_mastery');
   });
 
-  it('prevents duplicate reward credits, enforces atomic spend/insufficient funds, and survives restarts via durable file store', () => {
-    const storePath = makeTempFile('blocato-wallet-v14-');
+  it('prevents duplicate milestone credits, enforces atomic spend/insufficient funds, and survives restarts via durable file store', () => {
+    const storePath = makeTempFile('blocato-wallet-v16-');
     const storeA = new FileBackedCoinWalletStore({ filePath: storePath });
 
-    // Credit reward once
-    const firstCredit = storeA.creditGameRewardAtomically({
+    // Credit verified Sprint 40L milestones once (20 + 25 + 10 + 30 + 25 = 110 illustrative coins)
+    const firstCredit = storeA.creditVerifiedMilestonesAtomically({
       userId: 'user-1',
       sessionId: 'sess-1',
       idempotencyKey: 'rew-1',
       mode: 'sprint',
-      score: 6000,
-      lines: 40,
-      isVictory: true,
+      verifiedScore: 6000,
+      verifiedLines: 40,
+      completedGame: true,
+      isSprint40Complete: true,
+      isUltra2MComplete: false,
     });
     expect(firstCredit.ok).toBe(true);
     expect(firstCredit.duplicate).toBe(false);
     expect(firstCredit.creditedCoins).toBeGreaterThanOrEqual(COIN_ECONOMY_CONFIG.reviveCostCoins);
 
     // Retry with same idempotencyKey -> must NOT credit twice
-    const retryCredit = storeA.creditGameRewardAtomically({
+    const retryCredit = storeA.creditVerifiedMilestonesAtomically({
       userId: 'user-1',
       sessionId: 'sess-1',
       idempotencyKey: 'rew-1',
       mode: 'sprint',
-      score: 6000,
-      lines: 40,
-      isVictory: true,
+      verifiedScore: 6000,
+      verifiedLines: 40,
+      completedGame: true,
+      isSprint40Complete: true,
+      isUltra2MComplete: false,
     });
     expect(retryCredit.duplicate).toBe(true);
     expect(retryCredit.balance).toBe(firstCredit.balance);
 
-    // Retry with DIFFERENT idempotencyKey for same session & same score -> 0 incremental coins
-    const sameSessionAgain = storeA.creditGameRewardAtomically({
+    // Retry with DIFFERENT idempotencyKey for same session -> 0 incremental coins (all already claimed on session)
+    const sameSessionAgain = storeA.creditVerifiedMilestonesAtomically({
       userId: 'user-1',
       sessionId: 'sess-1',
       idempotencyKey: 'rew-1-alt',
       mode: 'sprint',
-      score: 6000,
-      lines: 40,
-      isVictory: true,
+      verifiedScore: 6000,
+      verifiedLines: 40,
+      completedGame: true,
+      isSprint40Complete: true,
+      isUltra2MComplete: false,
     });
     expect(sameSessionAgain.creditedCoins).toBe(0);
     expect(sameSessionAgain.balance).toBe(firstCredit.balance);
@@ -439,13 +462,16 @@ describe('FE-002: Gold Coin Wallet, Idempotent Rewards & Atomic Ledger Reconcili
 
   it('supports compensating refund when downstream session commit fails', () => {
     const store = new MemoryCoinWalletStore();
-    store.creditGameRewardAtomically({
+    store.creditVerifiedMilestonesAtomically({
       userId: 'u-ref',
       sessionId: 's-earn',
       idempotencyKey: 'k-earn',
-      mode: 'marathon',
-      score: 12_500,
-      lines: 30,
+      mode: 'sprint',
+      verifiedScore: 12_500,
+      verifiedLines: 40,
+      completedGame: true,
+      isSprint40Complete: true,
+      isUltra2MComplete: false,
     });
     const before = store.getWallet('u-ref').balance;
 

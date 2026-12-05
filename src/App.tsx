@@ -67,6 +67,7 @@ import {
   startCompetitiveSession,
   type ActiveCompetitiveSession,
   type ClientCoinRewardResponse,
+  type ClientMilestoneStatus,
 } from './services/cloudService';
 import type { ClearEvent, PiecePlacement } from './server/antiCheat';
 import { COIN_ECONOMY_CONFIG } from './config/gameplayConfig';
@@ -254,6 +255,7 @@ export default function App() {
   const [slowMotionRemainingMs, setSlowMotionRemainingMs] = useState<number>(0);
   const [walletBalance, setWalletBalance] = useState<number | null>(null);
   const [walletReviveCost, setWalletReviveCost] = useState<number>(COIN_ECONOMY_CONFIG.reviveCostCoins);
+  const [walletMilestones, setWalletMilestones] = useState<ClientMilestoneStatus[]>([]);
   const [lastCoinReward, setLastCoinReward] = useState<ClientCoinRewardResponse | null>(null);
   const [reviveUsed, setReviveUsed] = useState<boolean>(false);
   const [reviveTransactionId, setReviveTransactionId] = useState<string | null>(null);
@@ -359,6 +361,7 @@ export default function App() {
               if (wallet) {
                 setWalletBalance(wallet.balance);
                 setWalletReviveCost(wallet.reviveCostCoins);
+                setWalletMilestones(wallet.milestones || []);
               }
             })
             .catch(() => {});
@@ -379,6 +382,7 @@ export default function App() {
         migrationPromptShownRef.current = false;
         prefetchedSessionRef.current = null;
         setWalletBalance(null);
+        setWalletMilestones([]);
       }
     });
 
@@ -1190,24 +1194,32 @@ export default function App() {
           return next;
         });
       } else {
-        // Credit Gold Coin reward idempotently via trusted backend (FE-002 & Section 16).
-        // Earned coins can immediately fund a revive once credited successfully.
-        const rewardSessionId =
-          activeSessionRef.current?.sessionId || runIdempotencyKeyRef.current;
-        const rewardIdemKey = `${runIdempotencyKeyRef.current}_rew_${reviveUsedRef.current ? 'final' : 'first'}`;
-        void claimGameCoinReward({
-          sessionId: rewardSessionId,
-          idempotencyKey: rewardIdemKey,
-          mode: gameModeRef.current,
-          score: statsRef.current.score,
-          lines: statsRef.current.lines,
-          isVictory,
-        }).then((rewardRes) => {
-          if (rewardRes) {
-            setLastCoinReward(rewardRes);
-            setWalletBalance(rewardRes.balance);
-          }
-        });
+        // Credit milestone-based Gold Coins strictly via server replay verification (v1.6 FE-016..FE-018).
+        // Earned coins can immediately fund a revive once verified & credited by the backend.
+        const currentSession = activeSessionRef.current;
+        const recordedPlacements = [...placementsRef.current];
+        if (currentSession?.sessionId && currentSession?.nonce && recordedPlacements.length > 0) {
+          const rewardIdemKey = `${runIdempotencyKeyRef.current}_ms_${reviveUsedRef.current ? 'final' : 'first'}`;
+          void claimGameCoinReward({
+            sessionId: currentSession.sessionId,
+            nonce: currentSession.nonce,
+            idempotencyKey: rewardIdemKey,
+            mode: gameModeRef.current,
+            elapsedMs: statsRef.current.timeElapsed,
+            placements: recordedPlacements,
+            isVictory,
+          }).then((rewardRes) => {
+            if (rewardRes) {
+              setLastCoinReward(rewardRes);
+              if (rewardRes.ok) {
+                setWalletBalance(rewardRes.balance);
+                if (Array.isArray(rewardRes.milestones)) {
+                  setWalletMilestones(rewardRes.milestones);
+                }
+              }
+            }
+          });
+        }
 
         // If revive is NOT available, finalize & submit competitive score immediately.
         // If revive IS available, defer finalization until player exits/restarts without reviving.
@@ -1863,6 +1875,7 @@ export default function App() {
             themeConfig={currentThemeConfig}
             topScore={topScore}
             walletBalance={walletBalance}
+            walletMilestones={walletMilestones}
             cricketFeed={cricketFeed}
             onSelectCricketMatch={(match) => setSelectedCricketMatch(match)}
           />
@@ -2301,6 +2314,7 @@ export default function App() {
         onSaveScoreAndOpenLeaderboard={handleSaveScoreAndOpenLeaderboard}
         isAuthenticated={Boolean(currentUser?.emailVerified)}
         walletBalance={walletBalance}
+        walletMilestones={walletMilestones}
         reviveCostCoins={walletReviveCost}
         coinReward={lastCoinReward}
         canRevive={

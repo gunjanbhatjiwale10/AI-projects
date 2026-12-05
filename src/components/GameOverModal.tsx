@@ -10,7 +10,7 @@ import { GameMode, GameStats, UserProfile } from '../types/tetris';
 import type { Badge } from '../types/challenge';
 import { getSavedPlayerName, setSavedPlayerName, checkIsHighScore } from '../utils/leaderboard';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
-import type { ClientCoinRewardResponse } from '../services/cloudService';
+import type { ClientCoinRewardResponse, ClientMilestoneStatus } from '../services/cloudService';
 import {
   Trophy,
   RotateCcw,
@@ -43,6 +43,7 @@ interface GameOverModalProps {
   onSaveScoreAndOpenLeaderboard: (playerName: string) => void;
   isAuthenticated?: boolean;
   walletBalance?: number | null;
+  walletMilestones?: ClientMilestoneStatus[];
   reviveCostCoins?: number;
   coinReward?: ClientCoinRewardResponse | null;
   canRevive?: boolean;
@@ -72,6 +73,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onSaveScoreAndOpenLeaderboard,
   isAuthenticated = false,
   walletBalance = null,
+  walletMilestones = [],
   reviveCostCoins = COIN_ECONOMY_CONFIG.reviveCostCoins,
   coinReward = null,
   canRevive = false,
@@ -143,10 +145,13 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   };
 
   const scoreDelta = previousBestScore > 0 ? stats.score - previousBestScore : 0;
-  const rewardedCoins =
-    coinReward?.ok && coinReward.breakdown
-      ? coinReward.breakdown.totalCoins
-      : coinReward?.creditedCoins ?? 0;
+  const rewardedCoins = coinReward?.ok ? coinReward.creditedCoins : 0;
+  const awardedMilestones = coinReward?.ok ? coinReward.awardedMilestones : [];
+  const activeMilestones =
+    coinReward?.ok && coinReward.milestones.length > 0 ? coinReward.milestones : walletMilestones;
+  const nextAvailableModeMilestones = activeMilestones
+    .filter((m) => m.eligibleModes.includes(mode) && m.status === 'available')
+    .slice(0, 2);
 
   return (
     <div
@@ -259,12 +264,12 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         </div>
 
-        {/* Gold Coin Wallet & Reward Breakdown (FE-002) */}
+        {/* Free-to-Play Milestone Gold Coin Wallet (v1.6: FE-015..FE-018) */}
         <div className="w-full p-3 rounded-xl bg-slate-950/70 border border-amber-500/25 my-2 text-left">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
               <Coins className="w-3.5 h-3.5" />
-              <span>Gold Coin Wallet</span>
+              <span>Gold Coin Wallet · Free-to-Play</span>
             </span>
             {isAuthenticated && walletBalance !== null ? (
               <span className="text-xs font-mono font-bold text-amber-300 tabular-nums">
@@ -276,36 +281,73 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
 
           {isAuthenticated ? (
-            mode === 'zen' ? (
-              <p className="text-[11px] text-slate-400 mt-1 font-mono">
+            mode === 'zen' && !COIN_ECONOMY_CONFIG.zenCoinEligible ? (
+              <p className="text-[11px] text-slate-400 mt-1.5 font-mono">
                 Zen practice sessions do not award Gold Coins.
               </p>
             ) : coinReward?.ok ? (
-              <div className="mt-1.5 space-y-0.5 text-[11px] font-mono">
-                <div className="flex items-center justify-between text-emerald-400 font-bold">
-                  <span>Session Reward {coinReward.duplicate ? '(Credited)' : 'Credited'}</span>
-                  <span>+{rewardedCoins} Coins</span>
-                </div>
-                {coinReward.breakdown && (
-                  <p className="text-[10px] text-slate-400">
-                    Base {coinReward.breakdown.baseCoins} · Score +{coinReward.breakdown.scoreCoins} · Lines +
-                    {coinReward.breakdown.lineCoins}
-                    {coinReward.breakdown.victoryBonus > 0
-                      ? ` · Victory +${coinReward.breakdown.victoryBonus}`
-                      : ''}
-                  </p>
+              <div className="mt-2 space-y-1.5 text-[11px] font-mono">
+                {awardedMilestones.length > 0 ? (
+                  <>
+                    <div className="flex items-center justify-between text-emerald-400 font-bold">
+                      <span>
+                        Verified Milestones {coinReward.duplicate ? '(Already Credited)' : 'Credited'}
+                      </span>
+                      <span>+{rewardedCoins} Coins</span>
+                    </div>
+                    <div className="divide-y divide-slate-800/80 border-t border-slate-800/80 pt-1">
+                      {awardedMilestones.map((ms) => (
+                        <div key={ms.transactionId} className="py-1 flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between gap-2 text-slate-100">
+                            <span className="font-semibold">{ms.name}</span>
+                            <span className="text-amber-300 font-bold shrink-0">+{ms.coins} Coins</span>
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {ms.rewardClass === 'one_time_account' ? 'One-time account' : 'Repeatable'}
+                            {' · '}
+                            {ms.nextEligibilityLabel}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-1">
+                    <p className="text-slate-300">
+                      No new milestones unlocked on this verified run (+0 Coins).
+                    </p>
+                    {nextAvailableModeMilestones.length > 0 && (
+                      <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                        {nextAvailableModeMilestones.map((m) => (
+                          <div key={m.id} className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                            <span>
+                              Next: <strong className="text-slate-200">{m.name}</strong> ({m.rewardClass === 'one_time_account' ? 'One-time' : 'Repeatable'})
+                            </span>
+                            <span className="text-amber-300/90 font-semibold shrink-0">+{m.coins}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
+            ) : coinReward && !coinReward.ok ? (
+              <p className="text-[11px] text-amber-300/90 mt-1.5 font-mono">
+                {coinReward.error || 'Verified seeded replay is required to earn milestone coins.'}
+              </p>
             ) : (
-              <p className="text-[11px] text-slate-400 mt-1 font-mono">
-                Complete a ranked run with at least 1 line or 100 pts to earn Gold Coins.
+              <p className="text-[11px] text-slate-400 mt-1.5 font-mono">
+                Play an online verified session to earn Gold Coins via gameplay milestones.
               </p>
             )
           ) : (
-            <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+            <p className="text-[11px] text-slate-400 mt-1.5 leading-snug">
               {COIN_ECONOMY_CONFIG.guestPolicy.disclosureText}
             </p>
           )}
+          <p className="text-[10px] font-mono text-slate-500 mt-1.5 pt-1 border-t border-slate-800/70">
+            Free-to-play policy: Gold Coins are earned strictly from server-verified milestones and are never sold.
+          </p>
         </div>
 
         {/* Unlocked Achievements / Badges (FE-008) */}

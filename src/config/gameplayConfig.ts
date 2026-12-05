@@ -143,69 +143,36 @@ export const SLOW_MOTION_CONFIG: Record<GameMode, SlowMotionModeConfig> = {
   },
 };
 
-export interface CoinRewardRule {
-  eligible: boolean;
-  /** Base completion reward for finishing a run with at least 1 line or 100 score */
-  baseCompletionCoins: number;
-  /** Score points required per +1 bonus coin */
-  scorePointsPerCoin: number;
-  /** Lines cleared required per +1 bonus coin */
-  linesPerCoin: number;
-  /** Victory bonus (e.g. clearing Sprint 40L or completing full Ultra 2M) */
-  victoryBonusCoins: number;
-  /** Maximum coins awarded from a single session */
-  maxSessionCoins: number;
-}
+import {
+  ACTIVE_COIN_ECONOMY_CONFIG,
+  APPROVED_PRODUCTION_COIN_ECONOMY,
+  FREE_TO_PLAY_POLICY,
+  ILLUSTRATIVE_COIN_ECONOMY_BUNDLE,
+  ILLUSTRATIVE_MILESTONE_CATALOGUE,
+  type CoinEconomyConfigBundle,
+  type CoinMilestoneDefinition,
+  type FreeToPlayPolicy,
+  type MilestoneConditionType,
+  type MilestoneFrequency,
+  type MilestoneRewardClass,
+} from './coinEconomyConfig';
 
-export const COIN_ECONOMY_CONFIG = {
-  /** Configuration version identifier recorded on wallet ledger entries */
-  configVersion: 'coin-economy-v1.4-default',
-  /** Fixed centrally configured price for the single allowed session revive (Section 16) */
-  reviveCostCoins: 50,
-  /** Maximum revives permitted per competitive session (Section 16) */
-  maxRevivesPerSession: 1,
-  /** Deterministic board recovery rule: clear up to top 4 occupied visible rows with zero score/line credit */
-  reviveClearTopOccupiedRows: 4,
-  /** Explicit policy for guest players (Section 16 & FE-002) */
-  guestPolicy: {
-    canHoldWallet: false,
-    canEarnCoins: false,
-    canRevive: false,
-    disclosureText:
-      'Gold Coin wallet and ranked Revive require a signed-in account. Guests play up to 2 local games without a client-only coin balance.',
-  },
-  rewardsByMode: {
-    marathon: {
-      eligible: true,
-      baseCompletionCoins: 10,
-      scorePointsPerCoin: 250,
-      linesPerCoin: 2,
-      victoryBonusCoins: 0,
-      maxSessionCoins: 150,
-    },
-    sprint: {
-      eligible: true,
-      baseCompletionCoins: 10,
-      scorePointsPerCoin: 300,
-      linesPerCoin: 2,
-      victoryBonusCoins: 25,
-      maxSessionCoins: 120,
-    },
-    ultra: {
-      eligible: true,
-      baseCompletionCoins: 10,
-      scorePointsPerCoin: 250,
-      linesPerCoin: 2,
-      victoryBonusCoins: 15,
-      maxSessionCoins: 140,
-    },
-    zen: {
-      eligible: false,
-      baseCompletionCoins: 0,
-      scorePointsPerCoin: 0,
-      linesPerCoin: 0,
-      victoryBonusCoins: 0,
-      maxSessionCoins: 0,
-    },
-  } satisfies Record<GameMode, CoinRewardRule>,
-} as const;
+export {
+  ACTIVE_COIN_ECONOMY_CONFIG,
+  APPROVED_PRODUCTION_COIN_ECONOMY,
+  FREE_TO_PLAY_POLICY,
+  ILLUSTRATIVE_COIN_ECONOMY_BUNDLE,
+  ILLUSTRATIVE_MILESTONE_CATALOGUE,
+  type CoinEconomyConfigBundle,
+  type CoinMilestoneDefinition,
+  type FreeToPlayPolicy,
+  type MilestoneConditionType,
+  type MilestoneFrequency,
+  type MilestoneRewardClass,
+};
+
+/**
+ * Alias to the active centralized coin economy bundle (FE-019).
+ * Approval status is explicitly tracked via `COIN_ECONOMY_CONFIG.approvalStatus`.
+ */
+export const COIN_ECONOMY_CONFIG = ACTIVE_COIN_ECONOMY_CONFIG;

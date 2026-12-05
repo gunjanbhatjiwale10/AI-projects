@@ -17,6 +17,7 @@ import {
 } from './src/server/antiCheat.ts';
 import { cricketFeedService } from './src/server/cricketService.ts';
 import { coinWalletStore } from './src/server/coinWalletStore.ts';
+import { verifyAndCreditMilestoneReward } from './src/server/milestoneRewardService.ts';
 import { COIN_ECONOMY_CONFIG } from './src/config/gameplayConfig.ts';
 import type { SlowMotionEvent } from './src/utils/gameplayEnhancements.ts';
 import type { GameMode } from './src/types/tetris.ts';
@@ -280,7 +281,8 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
 });
 
 // ============================================================================
-// Gold Coin Wallet & One-Revive-Per-Session Ranked Continue API (v1.4: FE-002, Section 16)
+// Gold Coin Wallet & One-Revive-Per-Session Ranked Continue API
+// (v1.6: FE-015..FE-019 Free-to-Play Milestone Economy + Section 5.2 Ranked Revive)
 // ============================================================================
 app.get('/api/wallet', requireAuth, walletLimiter, (req: AuthRequest, res) => {
   try {
@@ -305,52 +307,48 @@ app.post('/api/wallet/reward', requireAuth, walletLimiter, (req: AuthRequest, re
 
     const body = req.body || {};
     const mode = body.mode as GameMode;
-    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
-
     if (!VALID_MODES.has(mode)) {
-      return res.status(400).json({ error: 'Invalid game mode.' });
-    }
-    if (!sessionId || sessionId.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(sessionId)) {
-      return res.status(400).json({ error: 'Valid sessionId is required.' });
-    }
-    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
-      return res.status(400).json({ error: 'Valid idempotencyKey is required.' });
-    }
-    if (typeof body.score !== 'number' || typeof body.lines !== 'number') {
-      return res.status(400).json({ error: 'Numeric score and lines are required.' });
+      return res.status(400).json({ ok: false, error: 'Invalid game mode.' });
     }
 
-    // Verify ownership if sessionId references a server-issued session
-    const session = sessionManager.getSession(sessionId);
-    if (session && session.userId !== uid) {
-      return res.status(403).json({ error: 'Session does not belong to authenticated user.' });
-    }
+    const placements: PiecePlacement[] | undefined = Array.isArray(body.placements)
+      ? body.placements
+      : undefined;
 
-    const outcome = coinWalletStore.creditGameRewardAtomically({
+    const result = verifyAndCreditMilestoneReward({
       userId: uid,
-      sessionId,
-      idempotencyKey,
+      sessionId: typeof body.sessionId === 'string' ? body.sessionId : '',
+      nonce: typeof body.nonce === 'string' ? body.nonce : '',
+      idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : '',
       mode,
-      score: Math.max(0, Math.min(50_000_000, Math.round(body.score))),
-      lines: Math.max(0, Math.min(100_000, Math.round(body.lines))),
-      isVictory: Boolean(body.isVictory),
+      elapsedMs: typeof body.elapsedMs === 'number' ? body.elapsedMs : 0,
+      placements,
     });
 
-    if (!outcome.duplicate && outcome.creditedCoins > 0) {
-      auditSecurityEvent('coin_reward_credited', {
+    if (!result.ok) {
+      auditSecurityEvent('coin_milestone_claim_rejected', {
         uid,
-        sessionId,
         mode,
-        creditedCoins: outcome.creditedCoins,
-        balance: outcome.balance,
+        reason: result.reason,
+      });
+      return res.status(result.statusCode).json(result);
+    }
+
+    if (!result.duplicate && result.creditedCoins > 0) {
+      auditSecurityEvent('coin_milestone_reward_credited', {
+        uid,
+        sessionId: typeof body.sessionId === 'string' ? body.sessionId : '',
+        mode,
+        creditedCoins: result.creditedCoins,
+        milestones: result.awardedMilestones.map((m) => m.milestoneId).join(','),
+        balance: result.balance,
       });
     }
 
-    return res.json(outcome);
+    return res.json(result);
   } catch (error) {
-    console.error('Error crediting coin reward:', error);
-    return res.status(500).json({ error: 'Unable to credit game coin reward.' });
+    console.error('Error crediting milestone coin reward:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to verify milestone coin reward.' });
   }
 });
 

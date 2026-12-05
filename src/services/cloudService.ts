@@ -29,7 +29,12 @@ import type { GameMode, GameSettings, ScoreEntry, UserProfile } from '../types/t
 import { CHALLENGE_POOL } from '../utils/dailyChallenge';
 import { resolveProfileConflict, type CloudProfileSnapshot } from '../sync/conflictResolution';
 import type { ClearEvent, PiecePlacement, VerificationResult } from '../server/antiCheat';
-import type { CoinRewardBreakdown, SlowMotionEvent } from '../utils/gameplayEnhancements';
+import type { SlowMotionEvent } from '../utils/gameplayEnhancements';
+import type {
+  FreeToPlayPolicy,
+  MilestoneFrequency,
+  MilestoneRewardClass,
+} from '../config/coinEconomyConfig';
 import {
   DEFAULT_CRICKET_PREFERENCES,
   findCountryByCode,
@@ -40,30 +45,67 @@ import { resolveApiUrl } from '../utils/runtime';
 export interface ClientWalletTransaction {
   transactionId: string;
   sessionId: string;
-  type: 'game_reward' | 'revive_spend' | 'revive_refund';
+  type: 'milestone_reward' | 'revive_spend' | 'revive_refund';
   amount: number;
   balanceAfter: number;
   mode?: GameMode;
+  milestoneId?: string;
+  milestoneName?: string;
+  rewardClass?: MilestoneRewardClass;
+  frequency?: MilestoneFrequency;
   createdAtMs: number;
+}
+
+export interface ClientAwardedMilestone {
+  milestoneId: string;
+  name: string;
+  coins: number;
+  rewardClass: MilestoneRewardClass;
+  frequency: MilestoneFrequency;
+  transactionId: string;
+  nextEligibilityLabel: string;
+}
+
+export interface ClientMilestoneStatus {
+  id: string;
+  name: string;
+  description: string;
+  coins: number;
+  rewardClass: MilestoneRewardClass;
+  frequency: MilestoneFrequency;
+  eligibleModes: readonly GameMode[];
+  maxClaimsPerPeriod: number;
+  resetTimezone: string;
+  status: 'available' | 'claimed_once' | 'period_cap_reached';
+  claimsInCurrentPeriod: number;
+  nextEligibilityLabel: string;
 }
 
 export interface ClientCoinWallet {
   userId: string;
   balance: number;
   transactions: ClientWalletTransaction[];
+  milestones: ClientMilestoneStatus[];
   reviveCostCoins: number;
   maxRevivesPerSession: number;
   configVersion: string;
+  approvalStatus: 'illustrative_unapproved' | 'approved_production';
+  freeToPlayPolicy: FreeToPlayPolicy;
 }
 
 export interface ClientCoinRewardResponse {
   ok: boolean;
   balance: number;
   creditedCoins: number;
-  totalSessionCreditedCoins: number;
-  breakdown: CoinRewardBreakdown;
-  transaction: ClientWalletTransaction | null;
+  awardedMilestones: ClientAwardedMilestone[];
+  transactions: ClientWalletTransaction[];
+  milestones: ClientMilestoneStatus[];
+  configVersion: string;
+  approvalStatus: 'illustrative_unapproved' | 'approved_production';
   duplicate: boolean;
+  replayVerified?: boolean;
+  reason?: string;
+  error?: string;
 }
 
 export interface ClientReviveResponse {
@@ -957,10 +999,11 @@ export async function fetchCoinWallet(): Promise<ClientCoinWallet | null> {
 
 export async function claimGameCoinReward(params: {
   sessionId: string;
+  nonce: string;
   idempotencyKey: string;
   mode: GameMode;
-  score: number;
-  lines: number;
+  elapsedMs: number;
+  placements: PiecePlacement[];
   isVictory: boolean;
 }): Promise<ClientCoinRewardResponse | null> {
   const endpoint = resolveApiUrl('/api/wallet/reward');
@@ -977,8 +1020,23 @@ export async function claimGameCoinReward(params: {
       },
       body: JSON.stringify(params),
     });
-    if (!res.ok) return null;
-    return (await res.json()) as ClientCoinRewardResponse;
+    const data = (await res.json()) as ClientCoinRewardResponse;
+    if (!res.ok) {
+      return {
+        ok: false,
+        balance: 0,
+        creditedCoins: 0,
+        awardedMilestones: [],
+        transactions: [],
+        milestones: [],
+        configVersion: '',
+        approvalStatus: 'illustrative_unapproved',
+        duplicate: false,
+        reason: data.reason,
+        error: data.error || 'Milestone verification failed.',
+      };
+    }
+    return data;
   } catch {
     return null;
   }

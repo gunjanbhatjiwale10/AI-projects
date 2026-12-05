@@ -4,7 +4,7 @@
  * Hall of Fame preview, and one-click play.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { GameMode, UserProfile } from '../types/tetris';
 import { DailyChallenge } from '../types/challenge';
 import { PixelAvatar } from './PixelAvatar';
@@ -26,10 +26,13 @@ import {
   FileText,
   CheckCircle2,
   Coins,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { AuthUser } from '../types/auth';
 import type { CricketFeaturedResponse, CricketMatch } from '../types/cricket';
+import type { ClientMilestoneStatus } from '../services/cloudService';
 import { CricketTicker } from './CricketTicker';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
 
@@ -48,6 +51,7 @@ interface HomeScreenProps {
   themeConfig: ThemeConfig;
   topScore: number;
   walletBalance?: number | null;
+  walletMilestones?: ClientMilestoneStatus[];
   cricketFeed?: CricketFeaturedResponse | null;
   onSelectCricketMatch?: (match: CricketMatch) => void;
 }
@@ -67,11 +71,36 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   themeConfig,
   topScore,
   walletBalance = null,
+  walletMilestones = [],
   cricketFeed,
   onSelectCricketMatch,
 }) => {
+  const [showMilestones, setShowMilestones] = useState(false);
   const isGameboy = themeConfig.id === 'gameboy';
   const isGuestLimitReached = !currentUser && guestGamesPlayed >= 2;
+
+  const displayedMilestones: ClientMilestoneStatus[] =
+    walletMilestones.length > 0
+      ? walletMilestones
+      : COIN_ECONOMY_CONFIG.milestones.map((m) => ({
+          id: m.id,
+          name: m.name,
+          description: m.description,
+          coins: m.coins,
+          rewardClass: m.rewardClass,
+          frequency: m.frequency,
+          eligibleModes: m.eligibleModes,
+          maxClaimsPerPeriod: m.maxClaimsPerPeriod,
+          resetTimezone: m.resetTimezone,
+          status: 'available',
+          claimsInCurrentPeriod: 0,
+          nextEligibilityLabel:
+            m.rewardClass === 'one_time_account'
+              ? 'Available once per account'
+              : m.frequency === 'once_per_day'
+              ? `Repeatable daily (${m.maxClaimsPerPeriod}/day · resets 00:00 ${m.resetTimezone})`
+              : 'Repeatable once per eligible session',
+        }));
 
   const modes: {
     id: GameMode;
@@ -182,7 +211,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             }`}
           >
             <Play className="w-5 h-5 fill-current" />
-            <span>INSERT COIN · PLAY MARATHON</span>
+            <span>PLAY MARATHON · FREE TO PLAY</span>
           </button>
         )}
 
@@ -305,6 +334,86 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </span>
           </div>
         </div>
+      </div>
+
+      {/* 2a. Free-to-Play Gold Coin Milestones Summary (v1.6 Section 5 & FE-015..FE-019) */}
+      <div
+        className={`rounded-2xl border px-4 py-3 ${
+          isGameboy
+            ? 'bg-[#8b956d] border-2 border-[#2b3820] text-[#1e2816]'
+            : 'bg-slate-900/75 border-slate-800/90 text-slate-100'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            soundEngine.playButtonClick();
+            setShowMilestones((prev) => !prev);
+          }}
+          className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+          aria-expanded={showMilestones}
+        >
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="text-xs font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+              <Coins className="w-4 h-4" />
+              <span>Gold Coin Milestones</span>
+            </span>
+            <span className="text-[11px] font-mono text-slate-400">
+              Free-to-play · Earned via verified gameplay only · 1 Revive = {COIN_ECONOMY_CONFIG.reviveCostCoins} Coins
+            </span>
+          </div>
+          <span className="text-xs font-mono text-cyan-400 flex items-center gap-1 shrink-0">
+            <span>{showMilestones ? 'Hide' : `${displayedMilestones.length} Milestones`}</span>
+            {showMilestones ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </span>
+        </button>
+
+        {showMilestones && (
+          <div className="mt-3 pt-3 border-t border-slate-800/80 space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {displayedMilestones.map((ms) => (
+                <div
+                  key={ms.id}
+                  className="p-2.5 rounded-xl bg-slate-950/65 border border-slate-800/80 flex flex-col justify-between gap-1"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-slate-100">{ms.name}</div>
+                      <div className="text-[11px] text-slate-400 leading-snug">{ms.description}</div>
+                    </div>
+                    <span className="text-xs font-mono font-bold text-amber-300 shrink-0 tabular-nums">
+                      +{ms.coins} Coins
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400 pt-1 border-t border-slate-800/60 flex flex-wrap items-center justify-between gap-1">
+                    <span>
+                      {ms.rewardClass === 'one_time_account' ? 'One-time account' : 'Repeatable'}
+                      {' · '}
+                      {ms.eligibleModes.map((m) => GAME_MODE_RULES[m].label).join(', ')}
+                    </span>
+                    <span
+                      className={
+                        ms.status === 'claimed_once'
+                          ? 'text-emerald-400'
+                          : ms.status === 'period_cap_reached'
+                          ? 'text-amber-300'
+                          : 'text-cyan-300'
+                      }
+                    >
+                      {ms.nextEligibilityLabel}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p className="text-[10px] font-mono text-slate-500">
+              All four modes are free to play with zero coin purchases, subscriptions, or pay-to-win perks.
+              {COIN_ECONOMY_CONFIG.approvalStatus === 'illustrative_unapproved'
+                ? ' Displayed coin amounts reflect the illustrative v1.6 balancing table pending final product sign-off.'
+                : ''}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* 2b. Live Cricket Ticker (Home Screen Only, Directly Above Game Mode Selection — Hidden When Inactive) */}

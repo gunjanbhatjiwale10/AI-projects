@@ -89,5 +89,28 @@ Pending final product sign-off prior to public release:
 - **Deterministic Revive Recovery**: Clears top `4` occupied visible rows + hidden buffer, `0` bonus score/lines
 - **Slow-Motion Duration & Factor**: `7,000 ms` (Marathon) / `6,000 ms` (Sprint, Ultra) within 5–10s window; `0.45` gravity speed factor
 - **Slow-Motion Score Milestones**: Marathon `[1500, 4000, 8000, 15000, 25000, 40000]`, Sprint `[1200, 3000, 6000]`, Ultra `[1500, 3500, 7000, 12000]`, Zen disabled
-- **Coin Reward Formula**: Base `10` coins + score bonus + line bonus + Sprint (`+25`) / Ultra (`+15`) victory bonus, capped per mode (`150` Marathon / `120` Sprint / `140` Ultra / `0` Zen)
+- **Coin Reward Formula**: Superseded by v1.6 milestone-based coin economy below (`src/config/coinEconomyConfig.ts`).
+
+---
+
+## 5. v1.6 Refreshed Product Requirements Consolidation (FE-015 – FE-019)
+
+Consolidates PRS v1.2, v1.3 stabilization, v1.4 gameplay addendum, and v1.5 free-to-play milestone-based coin economy decisions while preserving core gameplay (`src/utils/tetrisLogic.ts`) and excluding P2/P3 engagement features (`FE-009`–`FE-014`).
+
+| ID | Priority | Requirement | Status in This Build | Evidence / Remaining Gate |
+| --- | --- | --- | --- | --- |
+| **FE-015** | P0 | Free-to-play policy | **Implemented & Automated-Tested** | All four core modes remain free (`FREE_TO_PLAY_POLICY` in `src/config/coinEconomyConfig.ts`); zero paid coin purchases, subscriptions, ad-based coin purchases, or pay-to-win perks. Home screen CTA updated to `PLAY MARATHON · FREE TO PLAY`. |
+| **FE-016** | P0 | Milestone-based coin earning | **Implemented & Automated-Tested** | Replaced continuous score/line payout formula with predefined verifiable milestones (`ILLUSTRATIVE_MILESTONE_CATALOGUE`). `POST /api/wallet/reward` (`src/server/milestoneRewardService.ts`) requires a valid server-issued session, matching nonce, and deterministic `replaySeededPlacements` verification; client-submitted scores alone are rejected (`422 REPLAY_VERIFICATION_REQUIRED_FOR_COINS`). Ultra 2M milestone additionally enforces a server wall-clock guard. |
+| **FE-017** | P0 | Milestone frequency & claim rules | **Implemented & Automated-Tested** | Every milestone centrally declares `rewardClass` (`one_time_account` vs `repeatable_gameplay`), `frequency` (`once_per_account`, `once_per_session`, `once_per_day`), `maxClaimsPerPeriod`, `resetTimezone` (`UTC`), and `eligibleModes`. Enforced atomically in `src/server/coinWalletStore.ts` (schema v2) and surfaced with name, coin amount, class, and next eligibility in `HomeScreen` and `GameOverModal`. |
+| **FE-018** | P0 | Authoritative coin wallet & ledger | **Implemented & Automated-Tested (Starter Tier Note)** | Durable lockfile-backed ledger reconciles balance with immutable transaction records (`milestone_reward`, `revive_spend`, `revive_refund`), rejects client balance edits, and enforces guest no-local-wallet policy. Cross-device Firestore Admin SDK persistence activates when `steam-tine-083d0` upgrades off Starter Tier. |
+| **FE-019** | P1 | Coin economy configuration separation | **Implemented & Automated-Tested** | `APPROVED_PRODUCTION_COIN_ECONOMY` is explicitly `null` and separated from `ILLUSTRATIVE_COIN_ECONOMY_BUNDLE` (`approvalStatus: 'illustrative_unapproved'`) in `src/config/coinEconomyConfig.ts` until Section 10 product sign-off is completed. |
+
+### Section 10 Product Configuration Decisions Pending Final Sign-Off
+1. Final production milestone catalogue, coin amounts, and eligible modes (`APPROVED_PRODUCTION_COIN_ECONOMY`).
+2. Repeatable milestone frequency, per-session/daily caps, and reset timezone (`UTC` currently configured).
+3. Final approved fixed revive cost (illustrative `50` Gold Coins) and deterministic board-recovery row count (illustrative top `4` occupied visible rows).
+4. Confirmation of same-run milestone revive spending policy (currently `allowSameRunMilestoneRevive: true` after backend verification).
+5. Final per-mode slow-motion score thresholds and durations (`5–10s`), plus Zen coin eligibility (`zenCoinEligible: false`).
+6. Production shared database target (e.g. Firestore Admin SDK / managed DB after Starter Tier → user-owned GCP upgrade) and physical-device staging APK validation (`FE-005`).
+
 
