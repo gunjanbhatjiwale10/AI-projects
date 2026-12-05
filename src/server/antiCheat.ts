@@ -26,8 +26,19 @@ import {
 } from './security.ts';
 import {
   FileBackedDurableSessionStore,
+  type AtomicReviveOutcome,
   type DurableSessionStore,
 } from './sessionStore.ts';
+import {
+  COIN_ECONOMY_CONFIG,
+  SLOW_MOTION_CONFIG,
+  SLOW_MOTION_MAX_DURATION_MS,
+  SLOW_MOTION_MIN_DURATION_MS,
+} from '../config/gameplayConfig.ts';
+import {
+  applyDeterministicReviveRecovery,
+  type SlowMotionEvent,
+} from '../utils/gameplayEnhancements.ts';
 
 export const RULESET_VERSION = 'line-wipe-v1';
 export const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -68,6 +79,10 @@ export interface CompetitiveSession {
   startedAtMs: number;
   expiresAtMs: number;
   consumed: boolean;
+  reviveUsed?: boolean;
+  reviveCount?: number;
+  reviveTransactionId?: string;
+  revivePlacementSeq?: number;
 }
 
 export interface VerifyRunInput {
@@ -83,6 +98,8 @@ export interface VerifyRunInput {
   piecesDropped: number;
   events: ClearEvent[];
   placements?: PiecePlacement[];
+  slowMotionEvents?: SlowMotionEvent[];
+  claimedRevived?: boolean;
   isVictory?: boolean;
   offlineFallback?: boolean;
 }
@@ -100,6 +117,10 @@ export interface VerificationResult {
   verificationSignature: string;
   replayVerified?: boolean;
   replayedIdempotency?: boolean;
+  revived?: boolean;
+  reviveCount?: number;
+  reviveTransactionId?: string;
+  slowMotionEvents?: SlowMotionEvent[];
 }
 
 export interface ReplaySimulationResult {
@@ -108,6 +129,7 @@ export interface ReplaySimulationResult {
   lines: number;
   level: number;
   piecesProcessed: number;
+  reviveApplied?: boolean;
   reasonCodes: string[];
 }
 
@@ -177,16 +199,23 @@ export function verifyReceiptSignature(
   return false;
 }
 
+export interface ReplayOptions {
+  reviveAtSeq?: number;
+  clearTopOccupiedRows?: number;
+}
+
 /**
- * Deterministic server-side board replay against a server-issued 7-bag seed (BR-004, SEC-A04, SEC-A05).
+ * Deterministic server-side board replay against a server-issued 7-bag seed (BR-004, SEC-A04, SEC-A05, v1.4 Section 16).
  * Enforces strictly contiguous `seq === i`, piece sequence, hold-slot transitions,
+ * optional deterministic revive board recovery at the exact server-recorded placement index,
  * matrix collision & grounding legality, 3-corner T-Spin claims, line clears, combo,
  * B2B, and line-wipe-only scoring (1x-4x).
  */
 export function replaySeededPlacements(
   seed: number,
   mode: GameMode,
-  placements: PiecePlacement[]
+  placements: PiecePlacement[],
+  options?: ReplayOptions
 ): ReplaySimulationResult {
   if (!Array.isArray(placements)) {
     return {
@@ -221,6 +250,21 @@ export function replaySeededPlacements(
     };
   }
 
+  const reviveAtSeq = options?.reviveAtSeq;
+  if (
+    reviveAtSeq !== undefined &&
+    (!Number.isInteger(reviveAtSeq) || reviveAtSeq < 0 || reviveAtSeq > placements.length)
+  ) {
+    return {
+      valid: false,
+      score: 0,
+      lines: 0,
+      level: 1,
+      piecesProcessed: 0,
+      reasonCodes: ['INVALID_REVIVE_SEQUENCE_INDEX'],
+    };
+  }
+
   const bag = new BagRandomizer(seed);
   let board = createEmptyBoard();
   let activeType: TetrominoType = bag.next();
@@ -232,8 +276,20 @@ export function replaySeededPlacements(
   let combo = -1;
   let backToBack = false;
   let prevElapsed = -1;
+  let reviveApplied = false;
 
   for (let i = 0; i < placements.length; i++) {
+    // Apply deterministic revive board recovery immediately before the post-revive placement (Section 16)
+    if (reviveAtSeq !== undefined && i === reviveAtSeq) {
+      const recovery = applyDeterministicReviveRecovery(
+        board,
+        activeType,
+        options?.clearTopOccupiedRows ?? COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows
+      );
+      board = recovery.board;
+      reviveApplied = true;
+    }
+
     const p = placements[i];
     if (
       !p ||
@@ -374,14 +430,90 @@ export function replaySeededPlacements(
     activeType = bag.next();
   }
 
+  if (reviveAtSeq !== undefined && reviveAtSeq === placements.length && !reviveApplied) {
+    applyDeterministicReviveRecovery(
+      board,
+      activeType,
+      options?.clearTopOccupiedRows ?? COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows
+    );
+    reviveApplied = true;
+  }
+
   return {
     valid: true,
     score,
     lines: totalLines,
     level,
     piecesProcessed: placements.length,
+    reviveApplied,
     reasonCodes: [],
   };
+}
+
+/**
+ * Validates slow-motion events submitted in a session transcript (FE-001).
+ * Ensures milestones belong to the configured mode table, durations fall within 5-10s,
+ * activations do not stack/overlap, and every claimed milestone was actually reached.
+ */
+export function validateSlowMotionTranscript(
+  mode: GameMode,
+  authoritativeScore: number,
+  elapsedMs: number,
+  events?: SlowMotionEvent[]
+): { valid: boolean; sanitized: SlowMotionEvent[]; reasonCodes: string[] } {
+  if (!events || events.length === 0) {
+    return { valid: true, sanitized: [], reasonCodes: [] };
+  }
+
+  const cfg = SLOW_MOTION_CONFIG[mode];
+  if (!cfg || !cfg.enabled) {
+    return { valid: false, sanitized: [], reasonCodes: ['SLOW_MOTION_NOT_ENABLED_FOR_MODE'] };
+  }
+
+  if (events.length > cfg.maxActivationsPerSession) {
+    return { valid: false, sanitized: [], reasonCodes: ['SLOW_MOTION_LIMIT_EXCEEDED'] };
+  }
+
+  const allowedMilestones = new Set(cfg.milestones);
+  const seenMilestones = new Set<number>();
+  const sanitized: SlowMotionEvent[] = [];
+  let prevEndMs = -1;
+
+  for (const ev of events) {
+    if (
+      !ev ||
+      typeof ev.milestoneScore !== 'number' ||
+      typeof ev.triggeredAtElapsedMs !== 'number' ||
+      typeof ev.durationMs !== 'number' ||
+      typeof ev.gravitySpeedFactor !== 'number' ||
+      !allowedMilestones.has(ev.milestoneScore) ||
+      seenMilestones.has(ev.milestoneScore) ||
+      ev.milestoneScore > authoritativeScore ||
+      ev.durationMs < SLOW_MOTION_MIN_DURATION_MS ||
+      ev.durationMs > SLOW_MOTION_MAX_DURATION_MS ||
+      ev.triggeredAtElapsedMs < 0 ||
+      ev.triggeredAtElapsedMs > elapsedMs + 2000 ||
+      Math.abs(ev.gravitySpeedFactor - cfg.gravitySpeedFactor) > 0.01
+    ) {
+      return { valid: false, sanitized: [], reasonCodes: ['INVALID_SLOW_MOTION_EVENT'] };
+    }
+
+    // Prevent stacked/overlapping slow-motion windows
+    if (prevEndMs >= 0 && ev.triggeredAtElapsedMs < prevEndMs) {
+      return { valid: false, sanitized: [], reasonCodes: ['OVERLAPPING_SLOW_MOTION_EVENT'] };
+    }
+
+    seenMilestones.add(ev.milestoneScore);
+    prevEndMs = ev.triggeredAtElapsedMs + ev.durationMs;
+    sanitized.push({
+      milestoneScore: ev.milestoneScore,
+      triggeredAtElapsedMs: Math.round(ev.triggeredAtElapsedMs),
+      durationMs: Math.round(ev.durationMs),
+      gravitySpeedFactor: cfg.gravitySpeedFactor,
+    });
+  }
+
+  return { valid: true, sanitized, reasonCodes: [] };
 }
 
 /**
@@ -513,6 +645,24 @@ export class CompetitiveSessionManager {
     return session;
   }
 
+  getSession(sessionId: string): CompetitiveSession | undefined {
+    return this.store.getSession(sessionId);
+  }
+
+  recordSessionRevive(params: {
+    sessionId: string;
+    userId: string;
+    nonce?: string;
+    transactionId: string;
+    placementSeq: number;
+    nowMs?: number;
+  }): AtomicReviveOutcome {
+    return this.store.recordSessionReviveAtomically({
+      ...params,
+      nowMs: params.nowMs ?? Date.now(),
+    });
+  }
+
   pruneExpired(nowMs: number = Date.now()): { removedSessions: number; removedReceipts: number } {
     return this.store.pruneExpired(nowMs);
   }
@@ -585,7 +735,17 @@ export class CompetitiveSessionManager {
         return rejected;
       }
 
-      const replay = replaySeededPlacements(activeSession.seed, input.mode, input.placements);
+      const replay = replaySeededPlacements(
+        activeSession.seed,
+        input.mode,
+        input.placements,
+        activeSession.reviveUsed
+          ? {
+              reviveAtSeq: activeSession.revivePlacementSeq,
+              clearTopOccupiedRows: COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows,
+            }
+          : undefined
+      );
       if (!replay.valid) {
         const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, replay.reasonCodes);
         this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
@@ -626,6 +786,25 @@ export class CompetitiveSessionManager {
       } else {
         reasonCodes.push(...replay.reasonCodes);
       }
+    }
+
+    // 2c. Never trust client-submitted revive claims alone (Section 16)
+    const serverRevived = Boolean(activeSession?.reviveUsed);
+    const serverReviveCount = serverRevived ? activeSession?.reviveCount || 1 : 0;
+    const serverReviveTxId = serverRevived ? activeSession?.reviveTransactionId : undefined;
+    if (input.claimedRevived && !serverRevived) {
+      reasonCodes.push('UNVERIFIED_REVIVE_CLAIM');
+    }
+
+    // 2d. Validate slow-motion power-up events against mode milestones and score (FE-001)
+    const slowMoCheck = validateSlowMotionTranscript(
+      input.mode,
+      authoritativeScore,
+      safeElapsedMs,
+      input.slowMotionEvents
+    );
+    if (!slowMoCheck.valid) {
+      reasonCodes.push(...slowMoCheck.reasonCodes);
     }
 
     // 3. Detect client score, line, or level tampering against authoritative server replay
@@ -693,6 +872,10 @@ export class CompetitiveSessionManager {
       reasonCodes,
       verificationSignature,
       replayVerified,
+      revived: serverRevived,
+      reviveCount: serverReviveCount,
+      ...(serverReviveTxId ? { reviveTransactionId: serverReviveTxId } : {}),
+      slowMotionEvents: slowMoCheck.sanitized,
     };
 
     this.store.saveIdempotencyReceipt(idemCompositeKey, result, nowMs);

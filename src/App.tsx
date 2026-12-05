@@ -49,6 +49,7 @@ import {
 } from './utils/auth';
 import {
   initNativeShell,
+  registerNativeAppLifecycleHandler,
   registerNativeBackButtonHandler,
 } from './utils/nativeBridge';
 import { THEMES } from './utils/themes';
@@ -59,11 +60,23 @@ import {
 } from './storage/indexedDb';
 import { syncQueue, type SyncStatusSnapshot } from './sync/syncQueue';
 import {
+  claimGameCoinReward,
+  fetchCoinWallet,
   loadCricketPreferencesFromCloud,
+  requestSessionRevive,
   startCompetitiveSession,
   type ActiveCompetitiveSession,
+  type ClientCoinRewardResponse,
 } from './services/cloudService';
 import type { ClearEvent, PiecePlacement } from './server/antiCheat';
+import { COIN_ECONOMY_CONFIG } from './config/gameplayConfig';
+import {
+  applyDeterministicReviveRecovery,
+  applySlowMotionToDropInterval,
+  evaluateSlowMotionMilestone,
+  executeHoldTransition,
+  type SlowMotionEvent,
+} from './utils/gameplayEnhancements';
 import type {
   CricketFeaturedResponse,
   CricketMatch,
@@ -236,16 +249,41 @@ export default function App() {
   });
   const [isAuthMandatory, setIsAuthMandatory] = useState(false);
 
+  // v1.4 Gameplay Enhancements State (FE-001 Slow-Motion, FE-002 Wallet & Revive, FE-007 Pause, FE-008 Summary)
+  const [pauseReason, setPauseReason] = useState<'manual' | 'background' | null>(null);
+  const [slowMotionRemainingMs, setSlowMotionRemainingMs] = useState<number>(0);
+  const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const [walletReviveCost, setWalletReviveCost] = useState<number>(COIN_ECONOMY_CONFIG.reviveCostCoins);
+  const [lastCoinReward, setLastCoinReward] = useState<ClientCoinRewardResponse | null>(null);
+  const [reviveUsed, setReviveUsed] = useState<boolean>(false);
+  const [reviveTransactionId, setReviveTransactionId] = useState<string | null>(null);
+  const [reviveLoading, setReviveLoading] = useState<boolean>(false);
+  const [reviveError, setReviveError] = useState<string | null>(null);
+  const [lastGameOverReason, setLastGameOverReason] = useState<'top_out' | 'sprint_complete' | 'ultra_timeout' | null>(null);
+  const [previousBestScore, setPreviousBestScore] = useState<number>(0);
+  const [sessionUnlockedBadges, setSessionUnlockedBadges] = useState<Badge[]>([]);
+
   // Refs for loop, physics & competitive session anti-cheat
   const bagRef = useRef<BagRandomizer>(new BagRandomizer());
   const nextQueueRef = useRef<TetrominoType[]>([]);
   const [nextQueueDisplay, setNextQueueDisplay] = useState<TetrominoType[]>([]);
   const lockTimerRef = useRef<number | null>(null);
+  const lineClearTimerRef = useRef<number | null>(null);
   const lockResetsCountRef = useRef(0);
   const lastMoveWasRotateRef = useRef(false);
   const dropTimerRef = useRef<number | null>(null);
   const gameClockRef = useRef<number | null>(null);
   const gameStartTimeRef = useRef<number>(0);
+  const pauseStartedAtRef = useRef<number | null>(null);
+  const pausedDurationMsRef = useRef<number>(0);
+  const slowMotionRemainingRef = useRef<number>(0);
+  const slowMotionFactorRef = useRef<number>(1);
+  const triggeredSlowMoMilestonesRef = useRef<number[]>([]);
+  const slowMotionEventsRef = useRef<SlowMotionEvent[]>([]);
+  const reviveUsedRef = useRef<boolean>(false);
+  const reviveTransactionIdRef = useRef<string | null>(null);
+  const pendingRevivePieceTypeRef = useRef<TetrominoType | null>(null);
+  const gameOverStartedAtRef = useRef<number | null>(null);
   const statsRef = useRef<GameStatsType>(INITIAL_STATS);
   statsRef.current = stats;
 
@@ -279,6 +317,9 @@ export default function App() {
   const hasSubmittedRunRef = useRef<boolean>(false);
   const currentRunLocalScoreIdRef = useRef<string | null>(null);
   const migrationPromptShownRef = useRef<boolean>(false);
+  const handleGameOverRef = useRef<
+    (isVictory: boolean, blockedPieceType?: TetrominoType | null, reason?: 'top_out' | 'sprint_complete' | 'ultra_timeout') => void
+  >(() => {});
 
   const shouldOfferGuestMigration = useCallback((needsPrompt: boolean): boolean => {
     if (!needsPrompt || migrationPromptShownRef.current) return false;
@@ -313,6 +354,14 @@ export default function App() {
         setIsAuthMandatory(false);
         if (user.emailVerified) {
           void syncQueue.flush();
+          void fetchCoinWallet()
+            .then((wallet) => {
+              if (wallet) {
+                setWalletBalance(wallet.balance);
+                setWalletReviveCost(wallet.reviveCostCoins);
+              }
+            })
+            .catch(() => {});
           void loadCricketPreferencesFromCloud()
             .then((cloudPrefs) => {
               if (cloudPrefs) {
@@ -329,6 +378,7 @@ export default function App() {
       } else {
         migrationPromptShownRef.current = false;
         prefetchedSessionRef.current = null;
+        setWalletBalance(null);
       }
     });
 
@@ -393,7 +443,10 @@ export default function App() {
       }
       if (currentView === 'game') {
         if (gameStatusRef.current === 'playing') {
+          pauseStartedAtRef.current = Date.now();
+          setPauseReason('manual');
           setGameStatus('paused');
+          gameStatusRef.current = 'paused';
           soundEngine.pauseMusic();
           return true;
         }
@@ -563,13 +616,14 @@ export default function App() {
         lockTimerRef.current = null;
       }
 
-      // Check if spawn position is blocked -> GAME OVER
+      // Check if spawn position is blocked -> GAME OVER (preserve exact piece type for deterministic revive)
       if (!isValidPosition(boardRef.current, piece.type, piece.rotation, piece.position)) {
-        handleGameOver(false);
+        handleGameOverRef.current(false, piece.type, 'top_out');
         return;
       }
 
       setActivePiece(piece);
+      activePieceRef.current = piece;
       setCanHold(!fromHold);
     },
     [ensureNextQueue]
@@ -588,6 +642,24 @@ export default function App() {
         nextQueueRef.current = [];
         ensureNextQueue();
 
+        // Clear any pending timers from a previous run
+        if (dropTimerRef.current) {
+          window.clearInterval(dropTimerRef.current);
+          dropTimerRef.current = null;
+        }
+        if (gameClockRef.current) {
+          window.clearInterval(gameClockRef.current);
+          gameClockRef.current = null;
+        }
+        if (lockTimerRef.current) {
+          window.clearTimeout(lockTimerRef.current);
+          lockTimerRef.current = null;
+        }
+        if (lineClearTimerRef.current) {
+          window.clearTimeout(lineClearTimerRef.current);
+          lineClearTimerRef.current = null;
+        }
+
         const empty = createEmptyBoard();
         setBoard(empty);
         boardRef.current = empty;
@@ -596,6 +668,30 @@ export default function App() {
         setCanHold(true);
         setClearingRows([]);
         setFloatingText(null);
+        setPauseReason(null);
+        setSlowMotionRemainingMs(0);
+        slowMotionRemainingRef.current = 0;
+        slowMotionFactorRef.current = 1;
+        triggeredSlowMoMilestonesRef.current = [];
+        slowMotionEventsRef.current = [];
+
+        // Reset revive & summary metadata for clean session
+        reviveUsedRef.current = false;
+        reviveTransactionIdRef.current = null;
+        pendingRevivePieceTypeRef.current = null;
+        gameOverStartedAtRef.current = null;
+        pauseStartedAtRef.current = null;
+        pausedDurationMsRef.current = 0;
+        setReviveUsed(false);
+        setReviveTransactionId(null);
+        setReviveError(null);
+        setReviveLoading(false);
+        setLastCoinReward(null);
+        setLastGameOverReason(null);
+        setSessionUnlockedBadges([]);
+
+        const modeScores = getScoresByMode(effectiveMode);
+        setPreviousBestScore(modeScores.length > 0 ? modeScores[0].score : 0);
 
         // Reset anti-cheat telemetry, seeded placements & session nonce for this run
         clearEventsRef.current = [];
@@ -746,7 +842,10 @@ export default function App() {
     const linesCount = completedLines.length;
 
     // Record seeded piece-lock placement & clear events OUTSIDE setStats updater (safe under React 19 StrictMode)
-    const lockElapsedMs = Math.max(0, Date.now() - gameStartTimeRef.current);
+    const lockElapsedMs = Math.max(
+      0,
+      Date.now() - gameStartTimeRef.current - pausedDurationMsRef.current
+    );
     placementsRef.current.push({
       seq: placementsRef.current.length,
       pieceType: piece.type,
@@ -769,6 +868,42 @@ export default function App() {
         piecesSinceLastClear: piecesSinceLastClearRef.current,
       });
       piecesSinceLastClearRef.current = 0;
+
+      // Evaluate FE-001 score-milestone slow-motion power-up OUTSIDE StrictMode updater
+      const prevSnap = statsRef.current;
+      const projectedCombo = prevSnap.combo + 1;
+      const { points: projectedPoints } = calculateScore(
+        linesCount,
+        prevSnap.level,
+        isTSpin,
+        prevSnap.backToBack,
+        projectedCombo
+      );
+      const projectedScore = prevSnap.score + projectedPoints;
+      const slowMoEval = evaluateSlowMotionMilestone({
+        mode: gameModeRef.current,
+        score: projectedScore,
+        triggeredMilestones: triggeredSlowMoMilestonesRef.current,
+        activationsCount: slowMotionEventsRef.current.length,
+        isCurrentlyActive: slowMotionRemainingRef.current > 0,
+      });
+      triggeredSlowMoMilestonesRef.current = slowMoEval.nextTriggeredMilestones;
+      if (slowMoEval.shouldActivate && slowMoEval.milestoneScore !== null) {
+        slowMotionRemainingRef.current = slowMoEval.durationMs;
+        slowMotionFactorRef.current = slowMoEval.gravitySpeedFactor;
+        setSlowMotionRemainingMs(slowMoEval.durationMs);
+        slowMotionEventsRef.current.push({
+          milestoneScore: slowMoEval.milestoneScore,
+          triggeredAtElapsedMs: lockElapsedMs,
+          durationMs: slowMoEval.durationMs,
+          gravitySpeedFactor: slowMoEval.gravitySpeedFactor,
+        });
+        triggerBanner(
+          'SLOW MOTION!',
+          `${(slowMoEval.durationMs / 1000).toFixed(0)}s GRAVITY SLOWDOWN`,
+          '#22d3ee'
+        );
+      }
     }
 
     // Update stats
@@ -858,7 +993,7 @@ export default function App() {
 
       // Check sprint completion (40 lines)
       if (gameMode === 'sprint' && newLines >= 40) {
-        window.setTimeout(() => handleGameOver(true), 300);
+        window.setTimeout(() => handleGameOverRef.current(true, null, 'sprint_complete'), 300);
       }
 
       // Record Daily Challenge Progress & Award Digital Badges
@@ -881,6 +1016,9 @@ export default function App() {
           `BADGE: ${justUnlockedBadge.name.toUpperCase()}!`,
           '#f59e0b'
         );
+        setSessionUnlockedBadges((curr) =>
+          curr.some((b) => b.id === justUnlockedBadge.id) ? curr : [...curr, justUnlockedBadge]
+        );
         setUserProfile(getUserProfile());
       }
 
@@ -888,14 +1026,20 @@ export default function App() {
     });
 
     if (linesCount > 0) {
-      // Trigger flash animation
+      // Trigger flash animation (cancellable on pause/navigation)
       setClearingRows(completedLines);
-      window.setTimeout(() => {
+      if (lineClearTimerRef.current) {
+        window.clearTimeout(lineClearTimerRef.current);
+      }
+      lineClearTimerRef.current = window.setTimeout(() => {
+        lineClearTimerRef.current = null;
         const clearedBoard = clearLinesFromMatrix(newBoard, completedLines);
         setBoard(clearedBoard);
         boardRef.current = clearedBoard;
         setClearingRows([]);
-        spawnPiece();
+        if (gameStatusRef.current === 'playing') {
+          spawnPiece();
+        }
       }, 180);
     } else {
       setBoard(newBoard);
@@ -912,10 +1056,11 @@ export default function App() {
       hasSubmittedRunRef.current = true;
 
       const latestStats = statsRef.current;
-      const elapsedMs = Math.max(
-        latestStats.timeElapsed,
-        Date.now() - gameStartTimeRef.current
+      const activeWallMs = Math.max(
+        0,
+        Date.now() - gameStartTimeRef.current - pausedDurationMsRef.current
       );
+      const elapsedMs = Math.max(latestStats.timeElapsed, activeWallMs);
       const session = activeSessionRef.current;
       const mode = gameModeRef.current;
 
@@ -935,6 +1080,8 @@ export default function App() {
         date: new Date().toISOString().split('T')[0],
         events: [...clearEventsRef.current],
         placements: session?.seed ? [...placementsRef.current] : undefined,
+        slowMotionEvents: [...slowMotionEventsRef.current],
+        claimedRevived: reviveUsedRef.current,
         isVictory,
         offlineFallback: !session,
       });
@@ -942,15 +1089,94 @@ export default function App() {
     []
   );
 
+  // Finalize and persist local + server-verified score once (called immediately when revive is unavailable,
+  // or when player exits/restarts without reviving so single-use server sessions are never consumed early).
+  const finalizeCurrentRunScore = useCallback(
+    (overrideName?: string) => {
+      const user = currentUserRef.current;
+      if (!user) return;
+      if (statsRef.current.score <= 0 && statsRef.current.lines <= 0) return;
+
+      const finalName =
+        overrideName?.trim() || userProfileRef.current.name || user.displayName;
+      const isVictory = gameStatusRef.current === 'victory';
+
+      let scoreId = currentRunLocalScoreIdRef.current;
+      if (!scoreId) {
+        const saved = saveScoreEntry({
+          playerName: finalName,
+          score: statsRef.current.score,
+          lines: statsRef.current.lines,
+          level: statsRef.current.level,
+          mode: gameModeRef.current,
+          timeMs: statsRef.current.timeElapsed,
+          date: new Date().toISOString().split('T')[0],
+          avatar: userProfileRef.current.avatar,
+          validationStatus: 'local_unverified',
+          sessionId: activeSessionRef.current?.sessionId,
+          revived: reviveUsedRef.current,
+          reviveCount: reviveUsedRef.current ? 1 : 0,
+          reviveTransactionId: reviveTransactionIdRef.current || undefined,
+        });
+        scoreId = saved.id;
+        currentRunLocalScoreIdRef.current = scoreId;
+        setLastSavedScoreId(scoreId);
+      }
+
+      enqueueVerifiedScoreForRun(finalName, scoreId, isVictory);
+    },
+    [enqueueVerifiedScoreForRun]
+  );
+
   // Handle Game Over / Victory
   const handleGameOver = useCallback(
-    (isVictory: boolean) => {
+    (
+      isVictory: boolean,
+      blockedPieceType?: TetrominoType | null,
+      reason?: 'top_out' | 'sprint_complete' | 'ultra_timeout'
+    ) => {
       if (gameStatusRef.current === 'gameover' || gameStatusRef.current === 'victory') {
         return;
       }
+
+      const resolvedReason =
+        reason ?? (isVictory ? 'sprint_complete' : 'top_out');
+      setLastGameOverReason(resolvedReason);
+      pendingRevivePieceTypeRef.current = blockedPieceType ?? null;
+      gameOverStartedAtRef.current = Date.now();
+      setReviveError(null);
+
+      // Clear active gameplay timers & slow-motion
+      if (dropTimerRef.current) {
+        window.clearInterval(dropTimerRef.current);
+        dropTimerRef.current = null;
+      }
+      if (gameClockRef.current) {
+        window.clearInterval(gameClockRef.current);
+        gameClockRef.current = null;
+      }
+      if (lockTimerRef.current) {
+        window.clearTimeout(lockTimerRef.current);
+        lockTimerRef.current = null;
+      }
+      if (lineClearTimerRef.current) {
+        window.clearTimeout(lineClearTimerRef.current);
+        lineClearTimerRef.current = null;
+      }
+      slowMotionRemainingRef.current = 0;
+      setSlowMotionRemainingMs(0);
+
       setGameStatus(isVictory ? 'victory' : 'gameover');
       gameStatusRef.current = isVictory ? 'victory' : 'gameover';
       soundEngine.stopMusic();
+
+      const canOfferRevive =
+        !isVictory &&
+        resolvedReason === 'top_out' &&
+        !reviveUsedRef.current &&
+        gameModeRef.current !== 'zen' &&
+        Boolean(currentUserRef.current?.emailVerified) &&
+        Boolean(activeSessionRef.current?.sessionId);
 
       // Increment guest game count if player is not authenticated
       if (!currentUserRef.current) {
@@ -963,24 +1189,31 @@ export default function App() {
           }
           return next;
         });
-      } else if (statsRef.current.score > 0 && !currentRunLocalScoreIdRef.current) {
-        // Auto-save & enqueue server verification for authenticated players
-        const finalName = userProfileRef.current.name || currentUserRef.current.displayName;
-        const saved = saveScoreEntry({
-          playerName: finalName,
+      } else {
+        // Credit Gold Coin reward idempotently via trusted backend (FE-002 & Section 16).
+        // Earned coins can immediately fund a revive once credited successfully.
+        const rewardSessionId =
+          activeSessionRef.current?.sessionId || runIdempotencyKeyRef.current;
+        const rewardIdemKey = `${runIdempotencyKeyRef.current}_rew_${reviveUsedRef.current ? 'final' : 'first'}`;
+        void claimGameCoinReward({
+          sessionId: rewardSessionId,
+          idempotencyKey: rewardIdemKey,
+          mode: gameModeRef.current,
           score: statsRef.current.score,
           lines: statsRef.current.lines,
-          level: statsRef.current.level,
-          mode: gameModeRef.current,
-          timeMs: statsRef.current.timeElapsed,
-          date: new Date().toISOString().split('T')[0],
-          avatar: userProfileRef.current.avatar,
-          validationStatus: 'local_unverified',
-          sessionId: activeSessionRef.current?.sessionId,
+          isVictory,
+        }).then((rewardRes) => {
+          if (rewardRes) {
+            setLastCoinReward(rewardRes);
+            setWalletBalance(rewardRes.balance);
+          }
         });
-        currentRunLocalScoreIdRef.current = saved.id;
-        setLastSavedScoreId(saved.id);
-        enqueueVerifiedScoreForRun(finalName, saved.id, isVictory);
+
+        // If revive is NOT available, finalize & submit competitive score immediately.
+        // If revive IS available, defer finalization until player exits/restarts without reviving.
+        if (!canOfferRevive) {
+          finalizeCurrentRunScore();
+        }
       }
 
       if (isVictory) {
@@ -990,18 +1223,10 @@ export default function App() {
         soundEngine.playGameOver();
         soundEngine.playAIVoice('game_over');
       }
-
-      if (dropTimerRef.current) {
-        window.clearInterval(dropTimerRef.current);
-        dropTimerRef.current = null;
-      }
-      if (lockTimerRef.current) {
-        window.clearTimeout(lockTimerRef.current);
-        lockTimerRef.current = null;
-      }
     },
-    [enqueueVerifiedScoreForRun]
+    [finalizeCurrentRunScore]
   );
+  handleGameOverRef.current = handleGameOver;
 
   // Soft Drop step (1 row down) - No points awarded on drop; points calculated after line wipes only
   const softDrop = useCallback(() => {
@@ -1107,61 +1332,246 @@ export default function App() {
     }
   }, [lockActivePiece]);
 
-  // Hold Piece
+  // Hold Piece (FE-004 hardened: one per piece, queue integrity, and spawn collision check on swap)
   const holdCurrentPiece = useCallback(() => {
     const piece = activePieceRef.current;
     if (!piece || !canHold || gameStatusRef.current !== 'playing') return;
 
-    soundEngine.playHold();
-    setCanHold(false);
+    const result = executeHoldTransition({
+      board: boardRef.current,
+      activePiece: piece,
+      holdPiece,
+      canHold,
+      nextQueue: nextQueueRef.current,
+      pullNextPiece: () => bagRef.current.next(),
+    });
+
+    if (result.outcome === 'ignored') return;
 
     if (lockTimerRef.current) {
       window.clearTimeout(lockTimerRef.current);
       lockTimerRef.current = null;
     }
 
-    if (holdPiece === null) {
-      setHoldPiece(piece.type);
-      spawnPiece(true);
-    } else {
-      const swappedType = holdPiece;
-      setHoldPiece(piece.type);
-      const pos = getSpawnPosition(swappedType);
-      setActivePiece({
-        type: swappedType,
-        rotation: 0,
-        position: pos,
-      });
-      usedHoldThisPieceRef.current = true;
-      lastMoveWasRotateRef.current = false;
-      lockResetsCountRef.current = 0;
+    nextQueueRef.current = result.nextQueue;
+    setNextQueueDisplay([...result.nextQueue]);
+    setHoldPiece(result.newHoldPiece);
+
+    if (result.outcome === 'top_out') {
+      handleGameOverRef.current(false, result.blockedPieceType, 'top_out');
+      return;
     }
-  }, [canHold, holdPiece, spawnPiece]);
+
+    soundEngine.playHold();
+    setCanHold(false);
+    setActivePiece(result.newActivePiece);
+    activePieceRef.current = result.newActivePiece;
+    usedHoldThisPieceRef.current = true;
+    lastMoveWasRotateRef.current = false;
+    lockResetsCountRef.current = 0;
+  }, [canHold, holdPiece]);
+
+  // Explicit Pause / Resume Helpers with Frozen Active-Play Elapsed Timer (FE-007)
+  const pauseGame = useCallback((reason: 'manual' | 'background' = 'manual') => {
+    if (gameStatusRef.current !== 'playing') return;
+    pauseStartedAtRef.current = Date.now();
+    setPauseReason(reason);
+    setGameStatus('paused');
+    gameStatusRef.current = 'paused';
+    soundEngine.pauseMusic();
+    if (dropTimerRef.current) {
+      window.clearInterval(dropTimerRef.current);
+      dropTimerRef.current = null;
+    }
+    if (gameClockRef.current) {
+      window.clearInterval(gameClockRef.current);
+      gameClockRef.current = null;
+    }
+    if (lockTimerRef.current) {
+      window.clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+  }, []);
+
+  const resumeGame = useCallback(() => {
+    if (gameStatusRef.current !== 'paused') return;
+    if (pauseStartedAtRef.current !== null) {
+      pausedDurationMsRef.current += Math.max(0, Date.now() - pauseStartedAtRef.current);
+      pauseStartedAtRef.current = null;
+    }
+    setPauseReason(null);
+    setGameStatus('playing');
+    gameStatusRef.current = 'playing';
+  }, []);
 
   // Pause / Resume Toggle
   const handleTogglePause = useCallback(() => {
-    if (gameStatus === 'playing') {
-      setGameStatus('paused');
-      gameStatusRef.current = 'paused';
-      soundEngine.pauseMusic();
-      if (dropTimerRef.current) {
-        window.clearInterval(dropTimerRef.current);
-        dropTimerRef.current = null;
+    if (gameStatusRef.current === 'playing') {
+      pauseGame('manual');
+    } else if (gameStatusRef.current === 'paused') {
+      resumeGame();
+    }
+  }, [pauseGame, resumeGame]);
+
+  // Automatic Pause on Web Visibility Change, Pagehide, and Native Capacitor App Backgrounding (FE-007)
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden && gameStatusRef.current === 'playing') {
+        pauseGame('background');
       }
-    } else if (gameStatus === 'paused') {
+    };
+    const handlePageHide = () => {
+      if (gameStatusRef.current === 'playing') {
+        pauseGame('background');
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    const unregisterNativeLifecycle = registerNativeAppLifecycleHandler(() => {
+      if (gameStatusRef.current === 'playing') {
+        pauseGame('background');
+      }
+    });
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      unregisterNativeLifecycle();
+    };
+  }, [pauseGame]);
+
+  // Clean Main Menu Navigation without Browser Refresh (FE-003)
+  const handleReturnToMainMenu = useCallback(() => {
+    soundEngine.playButtonClick();
+    if (gameStatusRef.current === 'gameover' || gameStatusRef.current === 'victory') {
+      finalizeCurrentRunScore();
+    }
+    if (dropTimerRef.current) {
+      window.clearInterval(dropTimerRef.current);
+      dropTimerRef.current = null;
+    }
+    if (gameClockRef.current) {
+      window.clearInterval(gameClockRef.current);
+      gameClockRef.current = null;
+    }
+    if (lockTimerRef.current) {
+      window.clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+    if (lineClearTimerRef.current) {
+      window.clearTimeout(lineClearTimerRef.current);
+      lineClearTimerRef.current = null;
+    }
+    soundEngine.stopMusic();
+    setPauseReason(null);
+    setSlowMotionRemainingMs(0);
+    slowMotionRemainingRef.current = 0;
+    setActivePiece(null);
+    activePieceRef.current = null;
+    setGameStatus('idle');
+    gameStatusRef.current = 'idle';
+    setCurrentView('home');
+  }, [finalizeCurrentRunScore]);
+
+  // One-Revive-Per-Session Ranked Continue via Atomic Backend Coin Spend (Section 16 & FE-002)
+  const handleContinueWithRevive = useCallback(async () => {
+    if (reviveLoading || reviveUsedRef.current || gameStatusRef.current !== 'gameover') {
+      return;
+    }
+    const session = activeSessionRef.current;
+    if (!session || !currentUserRef.current?.emailVerified || gameModeRef.current === 'zen') {
+      setReviveError('Revive requires a signed-in ranked competitive session.');
+      return;
+    }
+
+    setReviveLoading(true);
+    setReviveError(null);
+    try {
+      const response = await requestSessionRevive({
+        sessionId: session.sessionId,
+        nonce: session.nonce,
+        idempotencyKey: `${runIdempotencyKeyRef.current}_revive_1`,
+        placementSeq: placementsRef.current.length,
+      });
+
+      if (!response.ok) {
+        if (typeof response.balance === 'number') {
+          setWalletBalance(response.balance);
+        }
+        setReviveError(response.error || 'Unable to complete revive. Coin balance unchanged.');
+        return;
+      }
+
+      if (typeof response.balance === 'number') {
+        setWalletBalance(response.balance);
+      }
+
+      reviveUsedRef.current = true;
+      reviveTransactionIdRef.current = response.reviveTransactionId || null;
+      setReviveUsed(true);
+      setReviveTransactionId(response.reviveTransactionId || null);
+
+      // Account for time spent on the Game Over dialog so active-play elapsed time does not jump
+      if (gameOverStartedAtRef.current !== null) {
+        pausedDurationMsRef.current += Math.max(0, Date.now() - gameOverStartedAtRef.current);
+        gameOverStartedAtRef.current = null;
+      }
+
+      // Deterministic board recovery (Section 16): clears top N occupied visible rows, 0 score/line credit
+      const targetPieceType =
+        pendingRevivePieceTypeRef.current ||
+        (() => {
+          ensureNextQueue();
+          const next = nextQueueRef.current.shift()!;
+          setNextQueueDisplay([...nextQueueRef.current]);
+          return next;
+        })();
+      pendingRevivePieceTypeRef.current = null;
+
+      const recovery = applyDeterministicReviveRecovery(
+        boardRef.current,
+        targetPieceType,
+        response.clearTopOccupiedRows ?? COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows
+      );
+
+      setBoard(recovery.board);
+      boardRef.current = recovery.board;
+
+      const spawnPos = getSpawnPosition(targetPieceType);
+      const revivedPiece: ActivePiece = {
+        type: targetPieceType,
+        rotation: 0,
+        position: spawnPos,
+      };
+      setActivePiece(revivedPiece);
+      activePieceRef.current = revivedPiece;
+      setCanHold(true);
+      usedHoldThisPieceRef.current = false;
+      lastMoveWasRotateRef.current = false;
+      lockResetsCountRef.current = 0;
+
       setGameStatus('playing');
       gameStatusRef.current = 'playing';
-      if (settings.musicEnabled) {
-        soundEngine.startMusic();
-      }
+      soundEngine.playLevelUp();
+      triggerBanner(
+        'REVIVED!',
+        `TOP ${COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows} ROWS CLEARED · RANKED RUN CONTINUES`,
+        '#f59e0b'
+      );
+    } finally {
+      setReviveLoading(false);
     }
-  }, [gameStatus, settings.musicEnabled]);
+  }, [ensureNextQueue, reviveLoading]);
 
   // Mode Change
   const handleSelectMode = (mode: GameMode) => {
     setGameMode(mode);
     setGameStatus('idle');
     gameStatusRef.current = 'idle';
+    setPauseReason(null);
+    setSlowMotionRemainingMs(0);
+    slowMotionRemainingRef.current = 0;
     soundEngine.stopMusic();
     setStats(INITIAL_STATS);
     setHoldPiece(null);
@@ -1169,12 +1579,12 @@ export default function App() {
     setActivePiece(null);
   };
 
-  // Save Score & Open Leaderboard
-  const handleSaveScoreAndOpenLeaderboard = (playerName: string) => {
-    const finalName = playerName.trim() || userProfile.name;
+  // Save Score & Open Leaderboard (View Results)
+  const handleSaveScoreAndOpenLeaderboard = (playerName?: string) => {
+    const finalName = (playerName || userProfile.name).trim() || userProfile.name;
     let scoreId = currentRunLocalScoreIdRef.current;
 
-    if (!scoreId) {
+    if (!scoreId && (stats.score > 0 || stats.lines > 0)) {
       const saved = saveScoreEntry({
         playerName: finalName,
         score: stats.score,
@@ -1186,13 +1596,18 @@ export default function App() {
         avatar: userProfile.avatar,
         validationStatus: 'local_unverified',
         sessionId: activeSessionRef.current?.sessionId,
+        revived: reviveUsedRef.current,
+        reviveCount: reviveUsedRef.current ? 1 : 0,
+        reviveTransactionId: reviveTransactionIdRef.current || undefined,
       });
       scoreId = saved.id;
       currentRunLocalScoreIdRef.current = scoreId;
+      setLastSavedScoreId(scoreId);
     }
 
-    setLastSavedScoreId(scoreId);
-    enqueueVerifiedScoreForRun(finalName, scoreId, gameStatus === 'victory');
+    if (scoreId) {
+      enqueueVerifiedScoreForRun(finalName, scoreId, gameStatus === 'victory');
+    }
     setIsLeaderboardOpen(true);
   };
 
@@ -1227,9 +1642,10 @@ export default function App() {
     setCurrentUser(null);
     currentUserRef.current = null;
     activeSessionRef.current = null;
+    setWalletBalance(null);
   }, []);
 
-  // Keyboard Handler with Key Repeat Guard
+  // Keyboard Handler with Key Repeat Guard (FE-004: prevents accidental repeated Hold/HardDrop)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore typing inside inputs/textareas
@@ -1239,6 +1655,7 @@ export default function App() {
 
       if (e.code === 'Space') {
         e.preventDefault();
+        if (e.repeat) return;
         if (gameStatusRef.current === 'idle') {
           requestStartGame();
           return;
@@ -1251,12 +1668,17 @@ export default function App() {
 
       if (e.code === 'KeyP' || e.code === 'Escape') {
         e.preventDefault();
+        if (e.repeat) return;
         handleTogglePause();
         return;
       }
 
       if (e.code === 'KeyR') {
         e.preventDefault();
+        if (e.repeat) return;
+        if (gameStatusRef.current === 'gameover' || gameStatusRef.current === 'victory') {
+          finalizeCurrentRunScore();
+        }
         requestStartGame();
         return;
       }
@@ -1274,12 +1696,15 @@ export default function App() {
         softDrop();
       } else if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'KeyX') {
         e.preventDefault();
+        if (e.repeat) return;
         rotatePiece(1);
       } else if (e.code === 'KeyZ' || e.code === 'ControlLeft' || e.code === 'ControlRight') {
         e.preventDefault();
+        if (e.repeat) return;
         rotatePiece(-1);
       } else if (e.code === 'KeyC' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         e.preventDefault();
+        if (e.repeat) return;
         holdCurrentPiece();
       }
     };
@@ -1289,6 +1714,7 @@ export default function App() {
   }, [
     hardDrop,
     handleTogglePause,
+    finalizeCurrentRunScore,
     requestStartGame,
     moveHorizontal,
     softDrop,
@@ -1296,46 +1722,70 @@ export default function App() {
     holdCurrentPiece,
   ]);
 
-  // Main Drop & Game Timer Loop
+  // Gravity Drop Loop (FE-001: slow-motion slows piece gravity ONLY; real-time clocks are decoupled below)
+  const isSlowMotionActive = slowMotionRemainingMs > 0;
   useEffect(() => {
     if (gameStatus !== 'playing') return;
 
-    const interval = getDropInterval(stats.level, gameMode);
+    const baseInterval = getDropInterval(stats.level, gameMode);
+    const effectiveInterval = applySlowMotionToDropInterval(
+      baseInterval,
+      isSlowMotionActive,
+      slowMotionFactorRef.current
+    );
 
     dropTimerRef.current = window.setInterval(() => {
       softDrop();
-    }, interval);
-
-    // High resolution clock tracker for ms elapsed
-    gameClockRef.current = window.setInterval(() => {
-      const now = Date.now();
-      const dt = 100;
-      setStats((prev) => {
-        const nextTime = prev.timeElapsed + dt;
-
-        // Ultra Mode 2-Minute (120s) timer expiration check
-        if (gameMode === 'ultra' && nextTime >= 120000) {
-          handleGameOver(false);
-        }
-
-        return {
-          ...prev,
-          timeElapsed: nextTime,
-        };
-      });
-    }, 100);
+    }, effectiveInterval);
 
     return () => {
       if (dropTimerRef.current) {
         window.clearInterval(dropTimerRef.current);
         dropTimerRef.current = null;
       }
+    };
+  }, [gameStatus, stats.level, gameMode, isSlowMotionActive, softDrop]);
+
+  // Real-Time Active-Play Clock & Slow-Motion Countdown Loop (FE-001 & FE-007: frozen during pause, NEVER slowed by slow-mo)
+  useEffect(() => {
+    if (gameStatus !== 'playing') return;
+
+    gameClockRef.current = window.setInterval(() => {
+      const dt = 100;
+
+      // Advance slow-motion countdown in real time; auto-expire cleanly without stacking
+      if (slowMotionRemainingRef.current > 0) {
+        const nextSlow = Math.max(0, slowMotionRemainingRef.current - dt);
+        slowMotionRemainingRef.current = nextSlow;
+        setSlowMotionRemainingMs(nextSlow);
+        if (nextSlow === 0) {
+          slowMotionFactorRef.current = 1;
+          triggerBanner('SPEED NORMAL', 'SLOW MOTION ENDED', '#94a3b8');
+        }
+      }
+
+      setStats((prev) => {
+        const nextTime = prev.timeElapsed + dt;
+
+        // Ultra Mode exact 2-Minute (120,000ms) real-time timer expiration check (FE-006)
+        if (gameMode === 'ultra' && nextTime >= 120000) {
+          window.setTimeout(() => handleGameOverRef.current(true, null, 'ultra_timeout'), 0);
+        }
+
+        return {
+          ...prev,
+          timeElapsed: gameMode === 'ultra' ? Math.min(120000, nextTime) : nextTime,
+        };
+      });
+    }, 100);
+
+    return () => {
       if (gameClockRef.current) {
         window.clearInterval(gameClockRef.current);
         gameClockRef.current = null;
       }
     };
-  }, [gameStatus, stats.level, gameMode, softDrop, handleGameOver]);
+  }, [gameStatus, gameMode]);
 
   // Compute Ghost Piece Position
   const ghostPos = React.useMemo(() => {
@@ -1412,6 +1862,7 @@ export default function App() {
             dailyChallenge={dailyChallenge}
             themeConfig={currentThemeConfig}
             topScore={topScore}
+            walletBalance={walletBalance}
             cricketFeed={cricketFeed}
             onSelectCricketMatch={(match) => setSelectedCricketMatch(match)}
           />
@@ -1438,10 +1889,7 @@ export default function App() {
           <header className="w-full shrink-0 px-2 sm:px-4 py-1.5 border-b border-slate-800/60 bg-slate-900/80 backdrop-blur-md flex items-center justify-between gap-2 shadow-md">
             {/* Left: Home / Exit back to Screen 1 */}
             <button
-              onClick={() => {
-                soundEngine.playButtonClick();
-                setCurrentView('home');
-              }}
+              onClick={handleReturnToMainMenu}
               className="flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700 text-xs font-mono font-bold text-slate-200 transition-all active:scale-95 shadow-sm"
               title="Return to Game Overview / Home Screen"
             >
@@ -1467,6 +1915,34 @@ export default function App() {
                 <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300">
                   {gameMode === 'sprint' ? `${stats.lines}/40` : `${stats.lines}L`}
                 </span>
+                {gameMode === 'sprint' && (
+                  <span
+                    className="px-2 py-0.5 rounded-md bg-slate-800 border border-amber-500/40 text-amber-300 tabular-nums"
+                    title="Sprint 40L Real-Time Clock"
+                  >
+                    {`${Math.floor(stats.timeElapsed / 60000)}:${Math.floor((stats.timeElapsed % 60000) / 1000)
+                      .toString()
+                      .padStart(2, '0')}.${Math.floor((stats.timeElapsed % 1000) / 100)}`}
+                  </span>
+                )}
+                {gameMode === 'ultra' && (() => {
+                  const remMs = Math.max(0, 120_000 - stats.timeElapsed);
+                  const remSecs = Math.ceil(remMs / 1000);
+                  const m = Math.floor(remSecs / 60);
+                  const s = remSecs % 60;
+                  return (
+                    <span
+                      className={`px-2 py-0.5 rounded-md bg-slate-800 border tabular-nums ${
+                        remMs <= 15_000
+                          ? 'border-rose-500/60 text-rose-400 animate-pulse'
+                          : 'border-pink-500/40 text-pink-300'
+                      }`}
+                      title="Ultra 2-Minute Real-Time Countdown"
+                    >
+                      {`${m}:${s.toString().padStart(2, '0')}`}
+                    </span>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1533,7 +2009,11 @@ export default function App() {
                   themeConfig={currentThemeConfig}
                   floatingText={floatingText}
                   onStartGame={() => requestStartGame(gameMode)}
-                  onResumeGame={handleTogglePause}
+                  onResumeGame={resumeGame}
+                  onRestartGame={() => requestStartGame(gameMode)}
+                  onReturnMainMenu={handleReturnToMainMenu}
+                  pauseReason={pauseReason}
+                  slowMotionRemainingMs={slowMotionRemainingMs}
                   onSwipeMove={(dx) => moveHorizontal(dx)}
                   onHardDrop={hardDrop}
                   onSoftDrop={softDrop}
@@ -1565,6 +2045,7 @@ export default function App() {
               onRotateCW={() => rotatePiece(1)}
               onRotateCCW={() => rotatePiece(-1)}
               onHold={holdCurrentPiece}
+              canHold={canHold}
               themeConfig={currentThemeConfig}
               hapticEnabled={settings.hapticFeedback}
               layout={settings.touchLayout}
@@ -1806,11 +2287,37 @@ export default function App() {
       <GameOverModal
         isOpen={gameStatus === 'gameover' || gameStatus === 'victory'}
         isVictory={gameStatus === 'victory'}
+        gameOverReason={lastGameOverReason}
         stats={stats}
         mode={gameMode}
+        previousBestScore={previousBestScore}
+        unlockedBadges={sessionUnlockedBadges}
         themeConfig={currentThemeConfig}
-        onPlayAgain={() => requestStartGame(gameMode)}
+        onPlayAgain={() => {
+          finalizeCurrentRunScore();
+          requestStartGame(gameMode);
+        }}
+        onMainMenu={handleReturnToMainMenu}
         onSaveScoreAndOpenLeaderboard={handleSaveScoreAndOpenLeaderboard}
+        isAuthenticated={Boolean(currentUser?.emailVerified)}
+        walletBalance={walletBalance}
+        reviveCostCoins={walletReviveCost}
+        coinReward={lastCoinReward}
+        canRevive={
+          gameStatus === 'gameover' &&
+          lastGameOverReason === 'top_out' &&
+          !reviveUsed &&
+          gameMode !== 'zen' &&
+          Boolean(currentUser?.emailVerified) &&
+          Boolean(activeSessionRef.current?.sessionId) &&
+          walletBalance !== null &&
+          walletBalance >= walletReviveCost
+        }
+        reviveUsed={reviveUsed}
+        reviveTransactionId={reviveTransactionId}
+        reviveLoading={reviveLoading}
+        reviveError={reviveError}
+        onContinueRevive={() => void handleContinueWithRevive()}
         userProfile={userProfile}
         onOpenProfile={() => setIsProfileOpen(true)}
         isGuestLimitReached={!currentUser && guestGamesCount >= 2}

@@ -260,6 +260,19 @@
         "createdAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "revived": {
+          "type": "boolean",
+          "description": "True when the session used its single coin-powered ranked revive."
+        },
+        "reviveCount": {
+          "type": "integer",
+          "description": "Number of revives used in this session (0 or 1)."
+        },
+        "reviveTransactionId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Backend coin wallet transaction reference for the revive."
         }
       },
       "required": [

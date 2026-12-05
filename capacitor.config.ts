@@ -1,8 +1,12 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
+const isStaging = process.env.VITE_APP_ENV === 'staging';
+
 const config: CapacitorConfig = {
-  appId: 'com.blocato.arcade',
-  appName: 'Blocato Arcade',
+  appId:
+    process.env.CAPACITOR_APP_ID ||
+    (isStaging ? 'com.blocato.arcade.staging' : 'com.blocato.arcade'),
+  appName: isStaging ? 'Blocato Arcade (Staging)' : 'Blocato Arcade',
   webDir: 'dist',
   backgroundColor: '#020617',
   server: {

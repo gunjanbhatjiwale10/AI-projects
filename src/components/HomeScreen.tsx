@@ -25,11 +25,13 @@ import {
   Lock,
   FileText,
   CheckCircle2,
+  Coins,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { AuthUser } from '../types/auth';
 import type { CricketFeaturedResponse, CricketMatch } from '../types/cricket';
 import { CricketTicker } from './CricketTicker';
+import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
 
 interface HomeScreenProps {
   onPlayMode: (mode: GameMode) => void;
@@ -45,6 +47,7 @@ interface HomeScreenProps {
   dailyChallenge: DailyChallenge;
   themeConfig: ThemeConfig;
   topScore: number;
+  walletBalance?: number | null;
   cricketFeed?: CricketFeaturedResponse | null;
   onSelectCricketMatch?: (match: CricketMatch) => void;
 }
@@ -63,6 +66,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   dailyChallenge,
   themeConfig,
   topScore,
+  walletBalance = null,
   cricketFeed,
   onSelectCricketMatch,
 }) => {
@@ -71,44 +75,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const modes: {
     id: GameMode;
-    title: string;
-    tagline: string;
-    desc: string;
-    badge: string;
     accent: string;
   }[] = [
-    {
-      id: 'marathon',
-      title: 'Marathon',
-      tagline: 'Classic 15 Levels',
-      desc: 'Climb 15 levels of increasing gravity, master wall kicks, and survive the ultimate test of endurance.',
-      badge: 'STANDARD GUIDELINE',
-      accent: '#38bdf8',
-    },
-    {
-      id: 'sprint',
-      title: 'Sprint 40L',
-      tagline: '40-Line Speedrun',
-      desc: 'Race against the millisecond clock to clear 40 lines as fast as humanly possible.',
-      badge: 'SPEEDRUN LEAGUE',
-      accent: '#f59e0b',
-    },
-    {
-      id: 'ultra',
-      title: 'Ultra 2M',
-      tagline: '2-Minute Score Attack',
-      desc: 'You have exactly 120 seconds to maximize T-spins, back-to-back quads, and high-multiplier combos.',
-      badge: 'BLITZ TIME-ATTACK',
-      accent: '#ec4899',
-    },
-    {
-      id: 'zen',
-      title: 'Zen Mode',
-      tagline: 'Endless Free Play',
-      desc: 'Relaxed practice mode with zero gravity rush, infinite floor resets, and stress-free block placing.',
-      badge: 'PRACTICE & FLOW',
-      accent: '#10b981',
-    },
+    { id: 'marathon', accent: '#38bdf8' },
+    { id: 'sprint', accent: '#f59e0b' },
+    { id: 'ultra', accent: '#ec4899' },
+    { id: 'zen', accent: '#10b981' },
   ];
 
   const progressPercent = Math.min(
@@ -147,13 +119,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           High-performance guideline puzzle engine with Super Rotation System (SRS), dual procedural audio, line wipe multipliers (1x, 2x, 3x, 4x), 24-hour daily challenges, and social tournaments.
         </p>
 
-        {/* Account & Guest Pass Status Pill */}
-        <div className="mb-5">
+        {/* Account, Wallet & Guest Pass Status */}
+        <div className="mb-5 flex flex-col items-center gap-1.5">
           {currentUser ? (
-            <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Signed In: {currentUser.displayName} ({currentUser.provider.toUpperCase()}) · Unlimited Arcade Play</span>
-            </span>
+            <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{currentUser.displayName} ({currentUser.provider.toUpperCase()})</span>
+              </span>
+              {walletBalance !== null && (
+                <span className="inline-flex items-center gap-1 text-amber-300 border-l border-emerald-500/30 pl-2">
+                  <Coins className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{walletBalance.toLocaleString()} Gold Coins</span>
+                </span>
+              )}
+            </div>
           ) : isGuestLimitReached ? (
             <button
               onClick={() => {
@@ -166,9 +146,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <span>2/2 Guest Games Completed · Registration Mandatory to Play</span>
             </button>
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-              <span>🎟️ Free Guest Pass: {2 - guestGamesPlayed}/2 Games Left</span>
-            </span>
+            <>
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                <span>🎟️ Free Guest Pass: {2 - guestGamesPlayed}/2 Games Left</span>
+              </span>
+              <span className="text-[11px] font-mono text-slate-400">
+                {COIN_ECONOMY_CONFIG.guestPolicy.disclosureText}
+              </span>
+            </>
           )}
         </div>
 
@@ -344,52 +329,73 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {modes.map((m) => (
-            <div
-              key={m.id}
-              onClick={() => {
-                soundEngine.playLevelUp();
-                onPlayMode(m.id);
-              }}
-              className={`p-4 rounded-2xl border cursor-pointer transition-all hover:scale-[1.02] flex flex-col justify-between group ${
-                isGameboy
-                  ? 'bg-[#8b956d] border-2 border-[#2b3820] hover:bg-[#7b855d]'
-                  : 'bg-slate-900/70 border-slate-800/90 hover:border-cyan-500/60 hover:bg-slate-800/80 shadow-md'
-              }`}
-            >
-              <div>
-                <span
-                  className="text-[9px] px-2 py-0.5 rounded font-mono font-bold uppercase tracking-wider block mb-2 w-max"
-                  style={{
-                    backgroundColor: `${m.accent}20`,
-                    color: m.accent,
-                    borderColor: `${m.accent}40`,
-                    borderWidth: '1px',
-                  }}
-                >
-                  {m.badge}
-                </span>
+          {modes.map((m) => {
+            const rule = GAME_MODE_RULES[m.id];
+            return (
+              <div
+                key={m.id}
+                onClick={() => {
+                  soundEngine.playLevelUp();
+                  onPlayMode(m.id);
+                }}
+                className={`p-4 rounded-2xl border cursor-pointer transition-all hover:scale-[1.02] flex flex-col justify-between group ${
+                  isGameboy
+                    ? 'bg-[#8b956d] border-2 border-[#2b3820] hover:bg-[#7b855d]'
+                    : 'bg-slate-900/70 border-slate-800/90 hover:border-cyan-500/60 hover:bg-slate-800/80 shadow-md'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span
+                      className="text-[10px] font-mono font-bold uppercase tracking-wider"
+                      style={{ color: m.accent }}
+                    >
+                      {rule.shortTag}
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono font-semibold ${
+                        rule.rankedEligible ? 'text-emerald-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {rule.rankedEligible ? 'Ranked' : 'Unranked'}
+                    </span>
+                  </div>
 
-                <h3 className="text-base font-bold text-slate-100 group-hover:text-cyan-300 transition-colors">
-                  {m.title}
-                </h3>
-                <span className="text-xs font-mono text-slate-400 block mb-2">
-                  {m.tagline}
-                </span>
+                  <h3 className="text-base font-bold text-slate-100 group-hover:text-cyan-300 transition-colors">
+                    {rule.label}
+                  </h3>
+                  <span className="text-[11px] font-mono text-cyan-300/90 block mb-2">
+                    Metric: {rule.primaryMetricLabel}
+                  </span>
 
-                <p className="text-xs text-slate-400 line-clamp-3 leading-relaxed">
-                  {m.desc}
-                </p>
+                  <p className="text-xs text-slate-300 leading-relaxed mb-2">
+                    {rule.objective}
+                  </p>
+
+                  <div className="space-y-1 text-[11px] text-slate-400 border-t border-slate-800/70 pt-2">
+                    <p className="leading-snug">
+                      <span className="text-slate-300 font-semibold">Ends:</span> {rule.endCondition}
+                    </p>
+                    <p className="leading-snug">
+                      <span className="text-slate-300 font-semibold">Pace:</span> {rule.difficultyRule}
+                    </p>
+                    <p className="font-mono text-[10px] text-slate-400 pt-0.5">
+                      {rule.slowMotionEligible
+                        ? `Slow-Mo Milestones · 1 Revive (${COIN_ECONOMY_CONFIG.reviveCostCoins} Coins)`
+                        : 'Practice Only · No Ranked Coins/Revive'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 pt-2 border-t border-slate-800/60 flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-200 group-hover:text-cyan-400 flex items-center gap-1">
+                    Play {rule.label}
+                  </span>
+                  <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-cyan-400 group-hover:translate-x-1 transition-all" />
+                </div>
               </div>
-
-              <div className="mt-4 pt-2 border-t border-slate-800/60 flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-200 group-hover:text-cyan-400 flex items-center gap-1">
-                  Play Now
-                </span>
-                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-cyan-400 group-hover:translate-x-1 transition-all" />
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

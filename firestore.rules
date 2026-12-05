@@ -129,7 +129,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'userId', 'playerName', 'avatar', 'mode', 'verifiedScore', 'lines', 'level',
           'elapsedMs', 'validationStatus', 'reasonCodes', 'sessionId',
-          'verificationSignature', 'rulesetVersion', 'date', 'createdAt'
+          'verificationSignature', 'rulesetVersion', 'date', 'createdAt',
+          'revived', 'reviveCount', 'reviveTransactionId'
         ])
         && isValidId(data.userId)
         && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 30
@@ -147,6 +148,9 @@ service cloud.firestore {
         && data.rulesetVersion is string && data.rulesetVersion.size() >= 1 && data.rulesetVersion.size() <= 32
         && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.createdAt is timestamp
+        && (!('revived' in data) || data.revived is bool)
+        && (!('reviveCount' in data) || (data.reviveCount is int && data.reviveCount >= 0 && data.reviveCount <= 1))
+        && (!('reviveTransactionId' in data) || (data.reviveTransactionId is string && data.reviveTransactionId.size() <= 64))
         // Zen mode can never be marked verified for official competitive leaderboards
         && (data.mode != 'zen' || data.validationStatus != 'verified')
         // Verified competitive runs must provide a full 64-char hex verification signature

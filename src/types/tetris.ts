@@ -61,6 +61,9 @@ export interface ScoreEntry {
   validationStatus?: ScoreValidationStatus;
   reasonCodes?: string[];
   rulesetVersion?: string;
+  revived?: boolean;
+  reviveCount?: number;
+  reviveTransactionId?: string;
 }
 
 export interface UserProfile {

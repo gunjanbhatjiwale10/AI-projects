@@ -29,12 +29,57 @@ import type { GameMode, GameSettings, ScoreEntry, UserProfile } from '../types/t
 import { CHALLENGE_POOL } from '../utils/dailyChallenge';
 import { resolveProfileConflict, type CloudProfileSnapshot } from '../sync/conflictResolution';
 import type { ClearEvent, PiecePlacement, VerificationResult } from '../server/antiCheat';
+import type { CoinRewardBreakdown, SlowMotionEvent } from '../utils/gameplayEnhancements';
 import {
   DEFAULT_CRICKET_PREFERENCES,
   findCountryByCode,
   type CricketPreferences,
 } from '../types/cricket';
 import { resolveApiUrl } from '../utils/runtime';
+
+export interface ClientWalletTransaction {
+  transactionId: string;
+  sessionId: string;
+  type: 'game_reward' | 'revive_spend' | 'revive_refund';
+  amount: number;
+  balanceAfter: number;
+  mode?: GameMode;
+  createdAtMs: number;
+}
+
+export interface ClientCoinWallet {
+  userId: string;
+  balance: number;
+  transactions: ClientWalletTransaction[];
+  reviveCostCoins: number;
+  maxRevivesPerSession: number;
+  configVersion: string;
+}
+
+export interface ClientCoinRewardResponse {
+  ok: boolean;
+  balance: number;
+  creditedCoins: number;
+  totalSessionCreditedCoins: number;
+  breakdown: CoinRewardBreakdown;
+  transaction: ClientWalletTransaction | null;
+  duplicate: boolean;
+}
+
+export interface ClientReviveResponse {
+  ok: boolean;
+  sessionId?: string;
+  revived?: boolean;
+  reviveCount?: number;
+  reviveTransactionId?: string;
+  revivePlacementSeq?: number;
+  clearTopOccupiedRows?: number;
+  costCoins?: number;
+  balance?: number;
+  duplicate?: boolean;
+  reason?: string;
+  error?: string;
+}
 
 export interface ActiveCompetitiveSession {
   sessionId: string;
@@ -890,6 +935,86 @@ export async function startCompetitiveSession(
   }
 }
 
+export async function fetchCoinWallet(): Promise<ClientCoinWallet | null> {
+  const endpoint = resolveApiUrl('/api/wallet');
+  if (!endpoint) return null;
+  const token = await getActiveIdToken();
+  if (!token) return null;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as ClientCoinWallet;
+  } catch {
+    return null;
+  }
+}
+
+export async function claimGameCoinReward(params: {
+  sessionId: string;
+  idempotencyKey: string;
+  mode: GameMode;
+  score: number;
+  lines: number;
+  isVictory: boolean;
+}): Promise<ClientCoinRewardResponse | null> {
+  const endpoint = resolveApiUrl('/api/wallet/reward');
+  if (!endpoint) return null;
+  const token = await getActiveIdToken();
+  if (!token) return null;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as ClientCoinRewardResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function requestSessionRevive(params: {
+  sessionId: string;
+  nonce: string;
+  idempotencyKey: string;
+  placementSeq: number;
+}): Promise<ClientReviveResponse> {
+  const endpoint = resolveApiUrl('/api/sessions/revive');
+  if (!endpoint) {
+    return { ok: false, error: 'Revive requires an active backend connection.' };
+  }
+  const token = await getActiveIdToken();
+  if (!token) {
+    return { ok: false, error: 'Sign in required to spend Gold Coins for a revive.' };
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(params),
+    });
+    const data = (await res.json()) as ClientReviveResponse;
+    return data;
+  } catch {
+    return { ok: false, error: 'Network error while confirming revive. Your coin balance was not changed.' };
+  }
+}
+
 export async function verifyAndPersistCompetitiveScore(params: {
   sessionId?: string;
   nonce?: string;
@@ -905,6 +1030,8 @@ export async function verifyAndPersistCompetitiveScore(params: {
   date: string;
   events: ClearEvent[];
   placements?: PiecePlacement[];
+  slowMotionEvents?: SlowMotionEvent[];
+  claimedRevived?: boolean;
   isVictory: boolean;
   offlineFallback?: boolean;
 }): Promise<VerificationResult> {
@@ -937,6 +1064,8 @@ export async function verifyAndPersistCompetitiveScore(params: {
       piecesDropped: params.piecesDropped,
       events: params.events,
       placements: params.placements,
+      slowMotionEvents: params.slowMotionEvents,
+      claimedRevived: Boolean(params.claimedRevived),
       isVictory: params.isVictory,
       offlineFallback: params.offlineFallback,
     }),
@@ -954,7 +1083,7 @@ export async function verifyAndPersistCompetitiveScore(params: {
     try {
       const existing = await getDoc(scoreRef);
       if (!existing.exists()) {
-        await setDoc(scoreRef, {
+        const docPayload: Record<string, unknown> = {
           userId: fbUser.uid,
           playerName: clampString(params.playerName, 30, 'Arcade Player'),
           avatar: clampAvatar(params.avatar),
@@ -970,7 +1099,15 @@ export async function verifyAndPersistCompetitiveScore(params: {
           rulesetVersion: verification.rulesetVersion,
           date: toIsoDate(params.date),
           createdAt: serverTimestamp(),
-        });
+        };
+        if (verification.revived) {
+          docPayload.revived = true;
+          docPayload.reviveCount = verification.reviveCount ?? 1;
+          if (verification.reviveTransactionId) {
+            docPayload.reviveTransactionId = verification.reviveTransactionId.slice(0, 64);
+          }
+        }
+        await setDoc(scoreRef, docPayload);
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `scores/${scoreDocId}`);
@@ -1025,6 +1162,9 @@ export async function fetchOfficialLeaderboard(
         validationStatus: 'verified',
         sessionId: d.sessionId,
         rulesetVersion: d.rulesetVersion,
+        revived: Boolean(d.revived),
+        reviveCount: typeof d.reviveCount === 'number' ? d.reviveCount : d.revived ? 1 : 0,
+        reviveTransactionId: typeof d.reviveTransactionId === 'string' ? d.reviveTransactionId : undefined,
         _createdAtMs: timestampToMs(d.createdAt),
       });
     });
@@ -1089,6 +1229,9 @@ export async function fetchMyCloudScores(): Promise<ScoreEntry[]> {
         reasonCodes: d.reasonCodes,
         sessionId: d.sessionId,
         rulesetVersion: d.rulesetVersion,
+        revived: Boolean(d.revived),
+        reviveCount: typeof d.reviveCount === 'number' ? d.reviveCount : d.revived ? 1 : 0,
+        reviveTransactionId: typeof d.reviveTransactionId === 'string' ? d.reviveTransactionId : undefined,
       });
     });
     return items.sort((a, b) => b.score - a.score);

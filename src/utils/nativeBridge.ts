@@ -109,6 +109,64 @@ export function registerNativeBackButtonHandler(onBack: () => boolean): () => vo
 }
 
 /**
+ * Register native app background/inactive lifecycle listeners (FE-007).
+ * Uses Capacitor App `appStateChange` and `pause` events to reliably auto-pause
+ * gameplay when switching apps, receiving incoming calls, or locking the device screen.
+ */
+export function registerNativeAppLifecycleHandler(
+  onBackground: () => void,
+  onForeground?: () => void
+): () => void {
+  if (!isNativeApp()) {
+    return () => {};
+  }
+
+  let disposed = false;
+  const removers: Array<() => Promise<void>> = [];
+
+  const registerListener = async () => {
+    try {
+      const stateHandle = await CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (!isActive) {
+          onBackground();
+        } else {
+          onForeground?.();
+        }
+      });
+      if (disposed) {
+        void stateHandle.remove();
+      } else {
+        removers.push(() => stateHandle.remove());
+      }
+    } catch {
+      // Non-fatal if plugin listener unavailable
+    }
+
+    try {
+      const pauseHandle = await CapacitorApp.addListener('pause', () => {
+        onBackground();
+      });
+      if (disposed) {
+        void pauseHandle.remove();
+      } else {
+        removers.push(() => pauseHandle.remove());
+      }
+    } catch {
+      // Non-fatal if pause event is unsupported on current platform
+    }
+  };
+
+  void registerListener();
+
+  return () => {
+    disposed = true;
+    for (const remove of removers) {
+      void remove().catch(() => {});
+    }
+  };
+}
+
+/**
  * Invoke native Google Sign-In SDK (Android Credential Manager / iOS GoogleSignIn)
  * and return the Google ID token to bridge into Firebase JS Auth.
  */

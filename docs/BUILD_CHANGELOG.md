@@ -64,3 +64,30 @@
 2. **Revert CI workflow changes**: Restore `.github/workflows/android-build.yml` and `.github/workflows/ios-build.yml`, and delete `.github/workflows/ci.yml` and `firebase.json`.
 3. **Revert client deletion/auth UI changes**: Restore `src/services/cloudService.ts`, `src/components/ProfileModal.tsx`, `src/components/AuthModal.tsx`, and `src/sync/syncQueue.ts`.
 4. **Clear local permanent-failure cache if needed**: Remove `localStorage` key `blocato_sync_permanent_failures_v1`.
+
+---
+
+## 4. v1.4 Gameplay Enhancement Addendum Disposition (FE-001 – FE-008 & Section 16)
+
+All v1.3 requirements remain in force. v1.4 P0/P1 requirements were implemented incrementally while preserving `src/utils/tetrisLogic.ts`, SRS physics, 7-bag generation, and approved line-wipe scoring (`1L 1x, 2L 2x, 3L 3x, 4L 4x`, zero drop points). Out-of-scope P2/P3 items (`FE-009`–`FE-014`) were intentionally excluded.
+
+| ID | Priority | Requirement | Status in This Build | Evidence / Remaining Gate |
+| --- | --- | --- | --- | --- |
+| **FE-001** | P1 | Score-milestone slow-motion power-up | **Implemented & Automated-Tested** | Centralized in `src/config/gameplayConfig.ts` (`SLOW_MOTION_CONFIG`, clamped 5–10s), evaluated non-stacking in `src/utils/gameplayEnhancements.ts`, slows gravity `dropTimerRef` ONLY while `gameClockRef` stays strictly real-time, HUD countdown in `TetrisBoard`, transcript verified server-side by `validateSlowMotionTranscript`. |
+| **FE-002** | P1 | Gold coin wallet & game-over reward | **Implemented & Automated-Tested (Starter Tier Note)** | Durable atomic ledger (`src/server/coinWalletStore.ts`), `GET /api/wallet` & idempotent `POST /api/wallet/reward` in `server.ts`, explicit guest policy (`COIN_ECONOMY_CONFIG.guestPolicy`: no client-only guest wallet). Note: cross-device Firestore wallet sync upgrades to Firestore Admin SDK once `steam-tine-083d0` moves off Starter Tier. |
+| **Sec. 16** | P1 | One-revive-per-session ranked Continue | **Implemented & Automated-Tested** | Atomic `POST /api/sessions/revive` (fixed `reviveCostCoins`, 1 max per session, idempotent, compensating refund on session failure), deterministic board recovery clearing top 4 occupied visible rows with 0 score/line credit (`applyDeterministicReviveRecovery`), preserves session ID & ranked eligibility, server replay verifies `reviveAtSeq` and rejects forged `claimedRevived`, visibly marked `· Revived` in `LeaderboardModal` and `GameOverModal`. |
+| **FE-003** | P1 | Game-over navigation | **Implemented & Verified** | `GameOverModal` provides **Play Again**, **Continue** (only when revive is available & affordable), **View Results**, and **Main Menu** (no browser refresh; cleanly stops loops/timers/audio without duplicate submission). |
+| **FE-004** | P1 | Hold mechanic correctness & usability | **Implemented & Automated-Tested** | `executeHoldTransition` enforces one Hold per active piece, validates spawn collision/top-out on both empty hold and occupied swap, `e.repeat` keyboard guard in `App.tsx`, accessible `RDY`/`LOCK` disabled states in `HoldQueue` & `TouchControls`. |
+| **FE-005** | P0 | Dedicated staging Android APK for physical-device testing | **CI Configured; Physical Device Test Pending** | `capacitor.config.ts` & `.github/workflows/android-build.yml` default to `VITE_APP_ENV=staging` (`com.blocato.arcade.staging`), outputting named APK + `.sha256` checksum + `build-metadata.json`. Physical-device checklist added to `MOBILE_BUILD.md`; public-store release remains blocked until manual device evidence is recorded. |
+| **FE-006** | P0 | Distinct & explicit game-mode rules | **Implemented & Automated-Tested** | `GAME_MODE_RULES` displayed directly on `HomeScreen` mode cards before play (Marathon endurance, Sprint 40L completion clock, Ultra 2M exact 2:00 countdown, Zen unranked practice) plus live Sprint/Ultra mode clocks in gameplay HUD. |
+| **FE-007** | P0 | Automatic pause on app/tab switching | **Implemented & Verified** | Hooks `document.visibilitychange`, `pagehide`, and Capacitor native `appStateChange`/`pause` (`src/utils/nativeBridge.ts`) to freeze board & real-time timers and show blocking Pause overlay with **Continue** (exact state restore) and **Restart** (clean session). |
+| **FE-008** | P1 | Expanded game-over results summary | **Implemented & Verified** | Displays final score, lines, duration, level, mode objective outcome, primary Sprint time / Marathon-Ultra score, personal-best delta, Gold Coin reward breakdown + wallet balance, revive usage status, and unlocked session badges. |
+
+### Section 20 Tunable Economy & Power-Up Defaults (`src/config/gameplayConfig.ts`)
+Pending final product sign-off prior to public release:
+- **Fixed Revive Cost**: `50` Gold Coins (`reviveCostCoins`, 1 max per session)
+- **Deterministic Revive Recovery**: Clears top `4` occupied visible rows + hidden buffer, `0` bonus score/lines
+- **Slow-Motion Duration & Factor**: `7,000 ms` (Marathon) / `6,000 ms` (Sprint, Ultra) within 5–10s window; `0.45` gravity speed factor
+- **Slow-Motion Score Milestones**: Marathon `[1500, 4000, 8000, 15000, 25000, 40000]`, Sprint `[1200, 3000, 6000]`, Ultra `[1500, 3500, 7000, 12000]`, Zen disabled
+- **Coin Reward Formula**: Base `10` coins + score bonus + line bonus + Sprint (`+25`) / Ultra (`+15`) victory bonus, capped per mode (`150` Marathon / `120` Sprint / `140` Ultra / `0` Zen)
+

@@ -15,7 +15,7 @@ import {
 } from '../types/tetris';
 import { BOARD_COLS, BOARD_TOTAL_ROWS, BUFFER_ROWS, TETROMINO_SHAPES } from '../utils/tetrisLogic';
 import { THEMES, ThemeConfig } from '../utils/themes';
-import { Play, Share2 } from 'lucide-react';
+import { Home, Play, RotateCcw, Share2, Timer } from 'lucide-react';
 
 interface TetrisBoardProps {
   board: BoardMatrix;
@@ -29,6 +29,10 @@ interface TetrisBoardProps {
   floatingText: { id: string; text: string; subtext?: string; color: string } | null;
   onStartGame: () => void;
   onResumeGame: () => void;
+  onRestartGame?: () => void;
+  onReturnMainMenu?: () => void;
+  pauseReason?: 'manual' | 'background' | null;
+  slowMotionRemainingMs?: number;
   // Touch gestures handlers
   onSwipeMove?: (dx: number) => void;
   onHardDrop?: () => void;
@@ -51,6 +55,10 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   floatingText,
   onStartGame,
   onResumeGame,
+  onRestartGame,
+  onReturnMainMenu,
+  pauseReason,
+  slowMotionRemainingMs = 0,
   onSwipeMove,
   onHardDrop,
   onSoftDrop,
@@ -322,6 +330,23 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
           })
         )}
 
+        {/* Active Slow-Motion Gravity Indicator (FE-001: Gravity Only, Clocks Unaffected) */}
+        {slowMotionRemainingMs > 0 && gameStatus === 'playing' && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute top-2 inset-x-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-slate-950/90 border border-cyan-400/70 text-cyan-200 text-[11px] font-mono font-bold z-20 pointer-events-none shadow-lg shadow-cyan-500/20"
+          >
+            <span className="inline-flex items-center gap-1 text-cyan-300">
+              <Timer className="w-3.5 h-3.5" aria-hidden="true" />
+              SLOW GRAVITY
+            </span>
+            <span className="tabular-nums text-white">
+              {(slowMotionRemainingMs / 1000).toFixed(1)}s
+            </span>
+          </div>
+        )}
+
         {/* Floating Combo / Clear Banner */}
         {floatingText && (
           <div className="absolute inset-x-0 top-1/3 flex flex-col items-center justify-center pointer-events-none z-30 animate-drop-impact">
@@ -376,30 +401,63 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
           </div>
         )}
 
-        {/* Paused Overlay */}
+        {/* Blocking Paused Overlay (FE-007: Continue exact state or Restart clean session) */}
         {gameStatus === 'paused' && (
-          <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-xs flex flex-col items-center justify-center p-4 text-center z-20">
-            <span className="font-arcade text-base sm:text-lg text-amber-400 mb-4 tracking-wider">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Game Paused"
+            className="absolute inset-0 bg-slate-950/90 backdrop-blur-xs flex flex-col items-center justify-center p-4 text-center z-20"
+          >
+            <span className="font-arcade text-base sm:text-lg text-amber-400 tracking-wider">
               PAUSED
             </span>
-            <div className="flex flex-col gap-2 w-full max-w-[180px]">
+            <p className="text-[11px] font-mono text-slate-300 mt-1 mb-4 max-w-[200px]">
+              {pauseReason === 'background'
+                ? 'Paused automatically while app/tab was inactive. Timers frozen.'
+                : 'Simulation & timers frozen.'}
+            </p>
+            <div className="flex flex-col gap-2 w-full max-w-[190px]">
               <button
+                type="button"
                 onClick={onResumeGame}
-                className={`w-full py-2 px-4 rounded-xl font-semibold flex items-center justify-center gap-2 text-sm shadow-md transition-transform active:scale-95 ${
+                className={`w-full min-h-[44px] py-2 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-transform active:scale-95 ${
                   isGameboy
                     ? 'bg-[#2b3820] text-[#9ba87b]'
                     : 'bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-amber-500/20'
                 }`}
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>Resume (P)</span>
+                <span>Continue</span>
               </button>
+
+              {onRestartGame && (
+                <button
+                  type="button"
+                  onClick={onRestartGame}
+                  className="w-full min-h-[40px] py-2 px-3 rounded-xl font-semibold flex items-center justify-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition-transform active:scale-95"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Restart</span>
+                </button>
+              )}
+
+              {onReturnMainMenu && (
+                <button
+                  type="button"
+                  onClick={onReturnMainMenu}
+                  className="w-full min-h-[40px] py-2 px-3 rounded-xl font-medium flex items-center justify-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700/80 transition-transform active:scale-95"
+                >
+                  <Home className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Main Menu</span>
+                </button>
+              )}
 
               {onOpenShare && (
                 <button
                   type="button"
                   onClick={onOpenShare}
-                  className="w-full py-2 px-3 rounded-xl font-medium flex items-center justify-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-pink-300 border border-pink-500/30 transition-transform active:scale-95"
+                  className="w-full py-1.5 px-3 rounded-xl font-medium flex items-center justify-center gap-1.5 text-xs bg-slate-800/80 hover:bg-slate-700 text-pink-300 border border-pink-500/30 transition-transform active:scale-95"
                 >
                   <Share2 className="w-3.5 h-3.5 text-pink-400" />
                   <span>Share Run</span>

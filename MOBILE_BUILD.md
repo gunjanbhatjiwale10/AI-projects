@@ -88,3 +88,31 @@ Google blocks standard browser popups inside mobile WebViews. Blocato® automati
 3. Download `GoogleService-Info.plist` and add it to `ios/App/App/` in Xcode.
 4. In Xcode → **App Target → Info → URL Types**, add a URL Scheme matching the `REVERSED_CLIENT_ID` value inside `GoogleService-Info.plist`.
 5. *(App Store Requirement)* In Xcode → **Signing & Capabilities → + Capability**, add **Sign in with Apple** and enable Apple Sign-In in Firebase Console → Authentication → Sign-in method.
+
+---
+
+## 6. v1.4 Dedicated Staging Android APK & Physical-Device Validation Checklist (FE-005)
+
+Test APKs **must never target production data by default**:
+- **Default CI Target (`staging`)**: `VITE_APP_ENV=staging`, isolated Android App ID `com.blocato.arcade.staging`, App Name `Blocato Arcade (Staging)`, optional `STAGING_API_BASE_URL` and `STAGING_GOOGLE_SERVICES_JSON_BASE64`.
+- **Artifact Outputs**: Each workflow run produces a named APK (`blocato-arcade-staging-<sha>.apk`), its `.sha256` checksum, and `build-metadata.json` (`commitSha`, `appEnv`, `appId`, `buildTimestamp`, `publicStoreReleaseAuthorized: false`).
+- **Verify Integrity Before Sideloading**:
+  ```bash
+  sha256sum -c blocato-arcade-staging-<sha>.apk.sha256
+  ```
+- **Local Staging Build (Bun)**:
+  ```bash
+  VITE_APP_ENV=staging VITE_CAPACITOR_BUILD=true bun run build:mobile
+  VITE_APP_ENV=staging bunx cap sync android
+  ```
+
+### Physical-Device Test Evidence Checklist (Required Before Any Store Release)
+Record **Device Model**, **Android OS Version**, **APK Commit SHA**, and **Pass/Fail** for every gate:
+- [ ] **Staging Isolation**: App installs side-by-side as `com.blocato.arcade.staging` (`Blocato Arcade (Staging)`) without touching production data.
+- [ ] **Clean Install & Upgrade/Reinstall**: Clean sideload launches cleanly; reinstalling a newer build preserves local settings/scores.
+- [ ] **Core Controls & Hold (`FE-004`)**: Keyboard/touch parity, Hold locks once per piece, re-enables after lock, no repeat-hold firing.
+- [ ] **Lifecycle Auto-Pause (`FE-007`)**: Switching apps, pulling notification shade, incoming call, or locking screen freezes board & Sprint/Ultra timers; returning shows blocking Pause overlay with **Continue** (exact state restore) and **Restart** (clean session).
+- [ ] **Mode Rules & Clocks (`FE-006`)**: Marathon endurance, Sprint 40L completion clock, Ultra 2:00 exact real-time countdown, Zen unranked practice.
+- [ ] **Slow-Motion & Gold Coin Revive (`FE-001`, `FE-002`, Section 16)**: Gravity slows for configured 5–10s window while Sprint/Ultra real-time clocks stay real-time; 1-per-session ranked Revive deducts exact fixed coin price and visibly marks leaderboard row `Revived`.
+- [ ] **Audio, Orientation & Network Recovery**: Audio resumes cleanly after backgrounding; portrait/landscape safe areas stay intact; airplane mode -> reconnect syncs queued results without duplicates.
+

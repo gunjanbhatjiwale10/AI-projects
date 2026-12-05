@@ -364,6 +364,9 @@ class SyncQueueManager {
           validationStatus: nextStatus === 'verified' ? 'verified' : 'flagged',
           reasonCodes: result.reasonCodes,
           sessionId: result.sessionId,
+          revived: Boolean(result.revived),
+          reviveCount: result.reviveCount ?? 0,
+          reviveTransactionId: result.reviveTransactionId,
         });
         break;
       }

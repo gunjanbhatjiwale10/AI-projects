@@ -3,12 +3,20 @@ name: Build Android APK (Blocato Arcade)
 on:
   workflow_dispatch:
     inputs:
+      app_env:
+        description: 'Target environment (staging isolates app ID & backend for physical-device testing; never targets production by default)'
+        required: true
+        type: choice
+        default: 'staging'
+        options:
+          - staging
+          - production
       api_base_url:
-        description: 'Optional remote backend API URL (leave empty for Offline-First Local Testing APK)'
+        description: 'Optional staging/remote backend API URL (leave empty for Offline-First Local Testing APK)'
         required: false
         default: ''
       build_release:
-        description: 'Build signed Release APK & AAB (requires Android keystore secrets)'
+        description: 'Build signed Release APK & AAB (requires production app_env + Android keystore secrets; does not auto-publish)'
         required: false
         type: boolean
         default: false
@@ -24,9 +32,28 @@ on:
 jobs:
   android-apk:
     runs-on: ubuntu-latest
+    env:
+      APP_ENV: ${{ github.event.inputs.app_env || 'staging' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve environment & isolated App ID (FE-005)
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [ "$APP_ENV" = "production" ]; then
+            APP_ID="com.blocato.arcade"
+            API_URL="${{ github.event.inputs.api_base_url || '' }}"
+          else
+            APP_ID="com.blocato.arcade.staging"
+            API_URL="${{ github.event.inputs.api_base_url || secrets.STAGING_API_BASE_URL || '' }}"
+          fi
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
+          echo "api_url=$API_URL" >> "$GITHUB_OUTPUT"
+          echo "apk_name=blocato-arcade-${APP_ENV}-${SHORT_SHA}.apk" >> "$GITHUB_OUTPUT"
+          echo "build_timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -50,13 +77,17 @@ jobs:
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile
 
-      - name: Build offline-first mobile web bundle
+      - name: Build mobile web bundle (staging-isolated by default)
         env:
           VITE_CAPACITOR_BUILD: 'true'
-          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || '' }}
+          VITE_APP_ENV: ${{ env.APP_ENV }}
+          VITE_API_BASE_URL: ${{ steps.meta.outputs.api_url }}
         run: bun run build:mobile
 
       - name: Initialize Capacitor Android project (if not committed)
+        env:
+          VITE_APP_ENV: ${{ env.APP_ENV }}
+          CAPACITOR_APP_ID: ${{ steps.meta.outputs.app_id }}
         run: |
           if [ ! -d "android" ]; then
             bunx cap add android
@@ -70,31 +101,59 @@ jobs:
           cp public/pwa-512x512.png resources/splash.png
           bunx capacitor-assets generate --android --iconBackgroundColor '#020617' --splashBackgroundColor '#020617' || true
 
-      - name: Inject optional Firebase google-services.json
-        if: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 != '' }}
+      - name: Inject optional staging/production Firebase google-services.json
         env:
+          STAGING_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.STAGING_GOOGLE_SERVICES_JSON_BASE64 }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+          if [ "$APP_ENV" = "staging" ] && [ -n "$STAGING_GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$STAGING_GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+          elif [ "$APP_ENV" = "production" ] && [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+          fi
 
       - name: Sync Capacitor Android project
+        env:
+          VITE_APP_ENV: ${{ env.APP_ENV }}
+          CAPACITOR_APP_ID: ${{ steps.meta.outputs.app_id }}
         run: bunx cap sync android
 
-      - name: Build Debug APK (ready to sideload & test)
+      - name: Build Debug/Test APK (ready to sideload & validate on physical device)
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Upload Debug APK artifact
+      - name: Package named APK, SHA-256 checksum & build metadata (FE-005)
+        run: |
+          mkdir -p dist-android-artifact
+          APK_FILE="dist-android-artifact/${{ steps.meta.outputs.apk_name }}"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
+          (cd dist-android-artifact && sha256sum "${{ steps.meta.outputs.apk_name }}" > "${{ steps.meta.outputs.apk_name }}.sha256")
+          SHA256_VAL=$(awk '{print $1}' "dist-android-artifact/${{ steps.meta.outputs.apk_name }}.sha256")
+          cat <<EOF > dist-android-artifact/build-metadata.json
+          {
+            "artifactName": "${{ steps.meta.outputs.apk_name }}",
+            "sha256": "$SHA256_VAL",
+            "appEnv": "${{ env.APP_ENV }}",
+            "appId": "${{ steps.meta.outputs.app_id }}",
+            "commitSha": "${{ github.sha }}",
+            "refName": "${{ github.ref_name }}",
+            "apiBaseUrlConfigured": $([ -n "${{ steps.meta.outputs.api_url }}" ] && echo "true" || echo "false"),
+            "buildTimestamp": "${{ steps.meta.outputs.build_timestamp }}",
+            "publicStoreReleaseAuthorized": false
+          }
+          EOF
+
+      - name: Upload Test APK, Checksum & Metadata artifact
         uses: actions/upload-artifact@v4
         with:
-          name: blocato-arcade-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: blocato-arcade-${{ env.APP_ENV }}-apk-${{ steps.meta.outputs.short_sha }}
+          path: dist-android-artifact/*
           retention-days: 30
 
-      - name: Build Signed Release APK & Play Store AAB
-        if: ${{ github.event.inputs.build_release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      - name: Build Signed Release APK & Play Store AAB (Explicit Production Only)
+        if: ${{ env.APP_ENV == 'production' && github.event.inputs.build_release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -111,10 +170,10 @@ jobs:
           rm -f app/release.keystore
 
       - name: Upload Release APK & AAB artifacts
-        if: ${{ github.event.inputs.build_release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        if: ${{ env.APP_ENV == 'production' && github.event.inputs.build_release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: blocato-arcade-release-android
+          name: blocato-arcade-release-android-${{ steps.meta.outputs.short_sha }}
           path: |
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/bundle/release/*.aab

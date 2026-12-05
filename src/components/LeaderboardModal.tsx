@@ -224,7 +224,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               </h2>
               <p className="text-[11px] text-slate-400 font-mono">
                 {sourceTab === 'official'
-                  ? 'Official Global · Server-verified Marathon, Sprint 40L & Ultra 2M'
+                  ? 'Official Global · Server-verified Marathon, Sprint 40L & Ultra 2M · Revived runs marked'
                   : 'Local & Legacy History · Device runs & Sample Hall of Fame'}
               </p>
             </div>
@@ -445,8 +445,13 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-500">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-500">
                             {renderStatusText(entry)}
+                            {(entry.revived || (entry.reviveCount ?? 0) > 0) && (
+                              <span className="text-[10px] font-mono font-semibold text-amber-400">
+                                · Revived
+                              </span>
+                            )}
                             {entry.date && <span>· {entry.date}</span>}
                           </div>
                         </div>
@@ -621,7 +626,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             </button>
           ) : (
             <span className="text-[11px] font-mono text-slate-500">
-              Line-wipe ruleset · Zen excluded
+              Line-wipe ruleset · Revived runs marked · Zen excluded
             </span>
           )}
         </div>

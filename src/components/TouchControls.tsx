@@ -27,6 +27,7 @@ interface TouchControlsProps {
   onHold: () => void;
   themeConfig: ThemeConfig;
   hapticEnabled: boolean;
+  canHold?: boolean;
   layout?: 'compact' | 'split' | 'classic';
   dasMs?: number;
   arrMs?: number;
@@ -42,6 +43,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onHold,
   themeConfig,
   hapticEnabled,
+  canHold = true,
   layout = 'split',
   dasMs = 150,
   arrMs = 40,
@@ -126,6 +128,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
   const handleHold = (e: React.TouchEvent | React.MouseEvent) => {
     e.preventDefault();
+    if (!canHold) return;
     triggerHaptic(20);
     onHold();
   };
@@ -176,15 +179,22 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       {/* Center Utility: Hold Swap */}
       <div className="flex flex-col items-center justify-end pb-1">
         <button
+          type="button"
           onTouchStart={handleHold}
           onMouseDown={handleHold}
-          aria-label="Hold Piece"
+          disabled={!canHold}
+          aria-disabled={!canHold}
+          aria-label={canHold ? 'Hold Piece' : 'Hold Piece Locked Until Current Piece Locks'}
           className={`${btnBaseClass} w-11 h-11 sm:w-12 sm:h-12 text-[10px] flex flex-col gap-0.5 ${
-            isGameboy ? '' : 'bg-slate-800/80 text-amber-400 border-amber-500/30'
+            !canHold
+              ? 'opacity-40 cursor-not-allowed border-slate-700 text-slate-400'
+              : isGameboy
+              ? ''
+              : 'bg-slate-800/80 text-amber-400 border-amber-500/40'
           }`}
         >
-          <Repeat className="w-4 h-4 text-amber-400" />
-          <span className="text-[9px] font-mono leading-none">HOLD</span>
+          <Repeat className={`w-4 h-4 ${canHold ? 'text-amber-400' : 'text-slate-500'}`} />
+          <span className="text-[9px] font-mono leading-none">{canHold ? 'HOLD' : 'LOCK'}</span>
         </button>
       </div>
 

@@ -16,6 +16,9 @@ import {
   sessionManager,
 } from './src/server/antiCheat.ts';
 import { cricketFeedService } from './src/server/cricketService.ts';
+import { coinWalletStore } from './src/server/coinWalletStore.ts';
+import { COIN_ECONOMY_CONFIG } from './src/config/gameplayConfig.ts';
+import type { SlowMotionEvent } from './src/utils/gameplayEnhancements.ts';
 import type { GameMode } from './src/types/tetris.ts';
 
 dotenv.config();
@@ -149,6 +152,18 @@ const cricketFeedLimiter = createRateLimiter({
   label: 'cricket_feed',
 });
 
+const walletLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 60,
+  label: 'wallet_endpoints',
+});
+
+const sessionReviveLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 20,
+  label: 'sessions_revive',
+});
+
 // Minimal health endpoint
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -216,6 +231,9 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     const placements: PiecePlacement[] | undefined = Array.isArray(body.placements)
       ? body.placements
       : undefined;
+    const slowMotionEvents: SlowMotionEvent[] | undefined = Array.isArray(body.slowMotionEvents)
+      ? body.slowMotionEvents
+      : undefined;
     const result = sessionManager.verifySubmission({
       userId: uid,
       sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
@@ -229,6 +247,8 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
       piecesDropped: typeof body.piecesDropped === 'number' ? Math.round(body.piecesDropped) : 0,
       events,
       placements,
+      slowMotionEvents,
+      claimedRevived: Boolean(body.claimedRevived),
       isVictory: Boolean(body.isVictory),
       offlineFallback: Boolean(body.offlineFallback),
     });
@@ -256,6 +276,214 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
   } catch (error) {
     console.error('Error verifying session submission:', error);
     return res.status(500).json({ error: 'Unable to verify score submission.' });
+  }
+});
+
+// ============================================================================
+// Gold Coin Wallet & One-Revive-Per-Session Ranked Continue API (v1.4: FE-002, Section 16)
+// ============================================================================
+app.get('/api/wallet', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const snapshot = coinWalletStore.getWallet(uid);
+    return res.json(snapshot);
+  } catch (error) {
+    console.error('Error reading coin wallet:', error);
+    return res.status(500).json({ error: 'Unable to load coin wallet.' });
+  }
+});
+
+app.post('/api/wallet/reward', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    const body = req.body || {};
+    const mode = body.mode as GameMode;
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+
+    if (!VALID_MODES.has(mode)) {
+      return res.status(400).json({ error: 'Invalid game mode.' });
+    }
+    if (!sessionId || sessionId.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(sessionId)) {
+      return res.status(400).json({ error: 'Valid sessionId is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ error: 'Valid idempotencyKey is required.' });
+    }
+    if (typeof body.score !== 'number' || typeof body.lines !== 'number') {
+      return res.status(400).json({ error: 'Numeric score and lines are required.' });
+    }
+
+    // Verify ownership if sessionId references a server-issued session
+    const session = sessionManager.getSession(sessionId);
+    if (session && session.userId !== uid) {
+      return res.status(403).json({ error: 'Session does not belong to authenticated user.' });
+    }
+
+    const outcome = coinWalletStore.creditGameRewardAtomically({
+      userId: uid,
+      sessionId,
+      idempotencyKey,
+      mode,
+      score: Math.max(0, Math.min(50_000_000, Math.round(body.score))),
+      lines: Math.max(0, Math.min(100_000, Math.round(body.lines))),
+      isVictory: Boolean(body.isVictory),
+    });
+
+    if (!outcome.duplicate && outcome.creditedCoins > 0) {
+      auditSecurityEvent('coin_reward_credited', {
+        uid,
+        sessionId,
+        mode,
+        creditedCoins: outcome.creditedCoins,
+        balance: outcome.balance,
+      });
+    }
+
+    return res.json(outcome);
+  } catch (error) {
+    console.error('Error crediting coin reward:', error);
+    return res.status(500).json({ error: 'Unable to credit game coin reward.' });
+  }
+});
+
+app.post('/api/sessions/revive', requireAuth, sessionReviveLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    const body = req.body || {};
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+    const nonce = typeof body.nonce === 'string' ? body.nonce.trim() : '';
+    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+    const placementSeq = typeof body.placementSeq === 'number' ? Math.floor(body.placementSeq) : -1;
+
+    if (!sessionId || sessionId.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(sessionId)) {
+      return res.status(400).json({ ok: false, error: 'Valid sessionId is required.' });
+    }
+    if (!nonce || nonce.length > 128) {
+      return res.status(400).json({ ok: false, error: 'Valid session nonce is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+    if (!Number.isInteger(placementSeq) || placementSeq < 0 || placementSeq > 6000) {
+      return res.status(400).json({ ok: false, error: 'Valid placementSeq is required.' });
+    }
+
+    // 1. Pre-check session existence, ownership, eligibility, and non-consumed state
+    const existingSession = sessionManager.getSession(sessionId);
+    if (!existingSession) {
+      return res.status(404).json({ ok: false, reason: 'SESSION_NOT_FOUND', error: 'Active session not found.' });
+    }
+    if (existingSession.userId !== uid) {
+      return res.status(403).json({ ok: false, reason: 'SESSION_OWNER_MISMATCH', error: 'Session ownership mismatch.' });
+    }
+    if (existingSession.nonce !== nonce) {
+      return res.status(403).json({ ok: false, reason: 'INVALID_SESSION_NONCE', error: 'Invalid session nonce.' });
+    }
+    if (existingSession.consumed) {
+      return res.status(409).json({ ok: false, reason: 'SESSION_ALREADY_CONSUMED', error: 'Session is already finalized.' });
+    }
+    if (Date.now() > existingSession.expiresAtMs) {
+      return res.status(409).json({ ok: false, reason: 'SESSION_EXPIRED', error: 'Session has expired.' });
+    }
+    if (existingSession.mode === 'zen') {
+      return res.status(400).json({ ok: false, reason: 'REVIVE_NOT_ELIGIBLE_MODE', error: 'Revive is not available in Zen mode.' });
+    }
+
+    // 2. Atomically spend the fixed configured revive coin price (idempotent per idempotencyKey & 1 per session)
+    const spend = coinWalletStore.spendReviveAtomically({
+      userId: uid,
+      sessionId,
+      idempotencyKey,
+      mode: existingSession.mode,
+      costCoins: COIN_ECONOMY_CONFIG.reviveCostCoins,
+    });
+
+    if (!spend.ok) {
+      const status = spend.reason === 'INSUFFICIENT_COINS' ? 402 : 409;
+      return res.status(status).json({
+        ok: false,
+        reason: spend.reason,
+        balance: spend.balance,
+        costCoins: spend.costCoins,
+        error:
+          spend.reason === 'INSUFFICIENT_COINS'
+            ? `Need ${spend.costCoins} Gold Coins to continue (current balance: ${spend.balance}).`
+            : 'This session has already used its single allowed revive.',
+      });
+    }
+
+    // 3. Atomically record revive on the durable competitive session
+    const sessionOutcome = sessionManager.recordSessionRevive({
+      sessionId,
+      userId: uid,
+      nonce,
+      transactionId: spend.transaction.transactionId,
+      placementSeq,
+    });
+
+    if (!sessionOutcome.ok) {
+      // Compensating refund if session changed concurrently (never leave coins deducted on failed revive!)
+      if (!spend.duplicate) {
+        const refund = coinWalletStore.refundReviveAtomically({
+          userId: uid,
+          sessionId,
+          originalTransactionId: spend.transaction.transactionId,
+          costCoins: spend.costCoins,
+        });
+        return res.status(409).json({
+          ok: false,
+          reason: sessionOutcome.reason,
+          balance: refund.balance,
+          costCoins: spend.costCoins,
+          error: 'Session could not be revived; coins were not deducted.',
+        });
+      }
+      return res.status(409).json({
+        ok: false,
+        reason: sessionOutcome.reason,
+        balance: spend.balance,
+        costCoins: spend.costCoins,
+        error: 'Session could not be revived.',
+      });
+    }
+
+    auditSecurityEvent('session_revived', {
+      uid,
+      sessionId,
+      mode: existingSession.mode,
+      transactionId: spend.transaction.transactionId,
+      costCoins: spend.costCoins,
+      placementSeq,
+      duplicate: spend.duplicate,
+    });
+
+    return res.json({
+      ok: true,
+      sessionId,
+      revived: true,
+      reviveCount: sessionOutcome.session.reviveCount ?? 1,
+      reviveTransactionId: spend.transaction.transactionId,
+      revivePlacementSeq: sessionOutcome.session.revivePlacementSeq ?? placementSeq,
+      clearTopOccupiedRows: COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows,
+      costCoins: spend.costCoins,
+      balance: spend.balance,
+      duplicate: spend.duplicate || sessionOutcome.duplicate,
+    });
+  } catch (error) {
+    console.error('Error processing session revive:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to process revive request.' });
   }
 });
 

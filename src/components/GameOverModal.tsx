@@ -1,24 +1,56 @@
 /**
- * Tetris Arcade - Game Over & Results Modal
- * Score celebration, statistics breakdown, name registration, and confetti fanfare.
+ * Blocato® Arcade - Expanded Game Over & Results Modal (v1.4)
+ * Covers FE-002 (Gold Coin Wallet & Reward), FE-003 (Game-Over Navigation),
+ * FE-008 (Expanded Results Summary), and Section 16 (One-Revive-Per-Session Ranked Continue).
  */
 
 import React, { useState, useEffect } from 'react';
 import confetti from 'canvas-confetti';
 import { GameMode, GameStats, UserProfile } from '../types/tetris';
+import type { Badge } from '../types/challenge';
 import { getSavedPlayerName, setSavedPlayerName, checkIsHighScore } from '../utils/leaderboard';
-import { Trophy, RotateCcw, Award, Check, Palette, Share2, Lock } from 'lucide-react';
+import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
+import type { ClientCoinRewardResponse } from '../services/cloudService';
+import {
+  Trophy,
+  RotateCcw,
+  Award,
+  Check,
+  Palette,
+  Share2,
+  Lock,
+  Home,
+  Coins,
+  HeartPulse,
+  Sparkles,
+  AlertCircle,
+  Loader2,
+} from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { PixelAvatar } from './PixelAvatar';
 
 interface GameOverModalProps {
   isOpen: boolean;
   isVictory: boolean;
+  gameOverReason?: 'top_out' | 'sprint_complete' | 'ultra_timeout' | null;
   stats: GameStats;
   mode: GameMode;
+  previousBestScore?: number;
+  unlockedBadges?: Badge[];
   themeConfig: ThemeConfig;
   onPlayAgain: () => void;
+  onMainMenu?: () => void;
   onSaveScoreAndOpenLeaderboard: (playerName: string) => void;
+  isAuthenticated?: boolean;
+  walletBalance?: number | null;
+  reviveCostCoins?: number;
+  coinReward?: ClientCoinRewardResponse | null;
+  canRevive?: boolean;
+  reviveUsed?: boolean;
+  reviveTransactionId?: string | null;
+  reviveLoading?: boolean;
+  reviveError?: string | null;
+  onContinueRevive?: () => void;
   userProfile?: UserProfile;
   onOpenProfile?: () => void;
   onOpenShare?: () => void;
@@ -29,11 +61,25 @@ interface GameOverModalProps {
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   isOpen,
   isVictory,
+  gameOverReason = null,
   stats,
   mode,
+  previousBestScore = 0,
+  unlockedBadges = [],
   themeConfig,
   onPlayAgain,
+  onMainMenu,
   onSaveScoreAndOpenLeaderboard,
+  isAuthenticated = false,
+  walletBalance = null,
+  reviveCostCoins = COIN_ECONOMY_CONFIG.reviveCostCoins,
+  coinReward = null,
+  canRevive = false,
+  reviveUsed = false,
+  reviveTransactionId = null,
+  reviveLoading = false,
+  reviveError = null,
+  onContinueRevive,
   userProfile,
   onOpenProfile,
   onOpenShare,
@@ -48,13 +94,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     if (isOpen) {
       setPlayerName(userProfile?.name || getSavedPlayerName());
       setHasSaved(false);
-      const isHigh = checkIsHighScore(stats.score, mode);
+      const isHigh =
+        stats.score > 0 && (stats.score > previousBestScore || checkIsHighScore(stats.score, mode));
       setIsNewHigh(isHigh);
 
       if (isVictory || isHigh) {
         try {
           confetti({
-            particleCount: 100,
+            particleCount: 90,
             spread: 70,
             origin: { y: 0.6 },
           });
@@ -63,18 +110,13 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         }
       }
     }
-  }, [isOpen, isVictory, stats.score, mode]);
+  }, [isOpen, isVictory, stats.score, mode, previousBestScore, userProfile?.name]);
 
   if (!isOpen) return null;
 
-  const handleSaveAndLeaderboard = () => {
-    const finalName = playerName.trim() || 'Player 1';
-    setSavedPlayerName(finalName);
-    setHasSaved(true);
-    onSaveScoreAndOpenLeaderboard(finalName);
-  };
-
+  const modeRule = GAME_MODE_RULES[mode];
   const isGameboy = themeConfig.id === 'gameboy';
+  const isSprintVictory = mode === 'sprint' && isVictory;
 
   const formatDuration = (ms: number) => {
     const totalSecs = Math.max(0, Math.floor(ms / 1000));
@@ -84,17 +126,44 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     return `${mins}m ${secs.toString().padStart(2, '0')}.${hundredths.toString().padStart(2, '0')}s`;
   };
 
+  const outcomeLabel =
+    gameOverReason === 'sprint_complete'
+      ? '40-Line Objective Cleared!'
+      : gameOverReason === 'ultra_timeout'
+      ? '2:00 Real-Time Round Complete'
+      : mode === 'zen'
+      ? 'Zen Practice Complete'
+      : 'Board Topped Out';
+
+  const handleSaveAndLeaderboard = () => {
+    const finalName = playerName.trim() || 'Player 1';
+    setSavedPlayerName(finalName);
+    setHasSaved(true);
+    onSaveScoreAndOpenLeaderboard(finalName);
+  };
+
+  const scoreDelta = previousBestScore > 0 ? stats.score - previousBestScore : 0;
+  const rewardedCoins =
+    coinReward?.ok && coinReward.breakdown
+      ? coinReward.breakdown.totalCoins
+      : coinReward?.creditedCoins ?? 0;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-fade-in">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-sm animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Game Results Summary"
+    >
       <div
-        className={`w-full max-w-md rounded-2xl p-6 shadow-2xl flex flex-col items-center text-center border ${
+        className={`w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col items-center text-center border ${
           isGameboy
             ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816]'
             : 'bg-slate-900 border-slate-800 text-slate-100'
         }`}
       >
-        {/* Banner */}
-        <div className="mb-2">
+        {/* Banner & Mode Outcome */}
+        <div className="mb-1.5">
           {isVictory ? (
             <div className="flex items-center justify-center gap-2 text-emerald-400 font-arcade text-lg">
               <Award className="w-6 h-6" />
@@ -105,41 +174,75 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               GAME OVER
             </div>
           )}
-          <span className="text-xs text-slate-400 mt-1 block">
-            Mode: <strong className="text-slate-200 capitalize">{mode}</strong>
-          </span>
+          <div className="text-xs font-mono text-slate-300 mt-1">
+            <strong className="text-slate-100">{modeRule.label}</strong>
+            <span className="text-slate-500"> · </span>
+            <span>{outcomeLabel}</span>
+            <span className="text-slate-500"> · </span>
+            <span className={modeRule.rankedEligible ? 'text-emerald-400' : 'text-slate-400'}>
+              {modeRule.rankedEligible ? 'Ranked' : 'Unranked Practice'}
+            </span>
+          </div>
+          {reviveUsed && (
+            <div className="mt-1 text-[11px] font-mono font-semibold text-amber-400">
+              Revived Run · 1/1 Revive Used · Ranked Eligible
+              {reviveTransactionId ? ` · Ref ${reviveTransactionId.slice(-6)}` : ''}
+            </div>
+          )}
         </div>
 
-        {/* High Score Celebration Badge */}
-        {isNewHigh && (
-          <div className="my-2 px-3 py-1 bg-amber-500/20 text-amber-400 border border-amber-500/40 rounded-full text-xs font-bold flex items-center gap-1.5 animate-pulse">
+        {/* Personal Best Comparison */}
+        {isNewHigh && stats.score > 0 ? (
+          <div className="my-1.5 text-xs font-mono font-bold text-amber-400 flex items-center gap-1.5">
             <Trophy className="w-3.5 h-3.5" />
-            <span>NEW TOP RECORD!</span>
+            <span>
+              NEW PERSONAL BEST
+              {previousBestScore > 0 && scoreDelta > 0
+                ? ` (+${scoreDelta.toLocaleString()} vs ${previousBestScore.toLocaleString()})`
+                : '!'}
+            </span>
           </div>
-        )}
+        ) : previousBestScore > 0 ? (
+          <div className="my-1 text-[11px] font-mono text-slate-400">
+            Personal Best ({modeRule.label}): {previousBestScore.toLocaleString()} pts
+          </div>
+        ) : null}
 
-        {/* Big Final Score */}
-        <div className="my-3">
+        {/* Primary Metric Hero */}
+        <div className="my-2">
           <span className="text-[11px] uppercase font-mono tracking-wider text-slate-400 block">
-            Final Score
+            {isSprintVictory ? '40-Line Completion Time' : 'Final Score'}
           </span>
-          <div className="text-3xl sm:text-4xl font-extrabold font-mono tabular-nums text-amber-400">
-            {stats.score.toLocaleString()}
-          </div>
+          {isSprintVictory ? (
+            <>
+              <div className="text-3xl sm:text-4xl font-extrabold font-mono tabular-nums text-cyan-400">
+                {formatDuration(stats.timeElapsed)}
+              </div>
+              <div className="text-xs font-mono text-amber-400 font-bold mt-0.5">
+                {stats.score.toLocaleString()} pts
+              </div>
+            </>
+          ) : (
+            <div className="text-3xl sm:text-4xl font-extrabold font-mono tabular-nums text-amber-400">
+              {stats.score.toLocaleString()}
+            </div>
+          )}
         </div>
 
         {/* Detailed Stats Grid */}
-        <div className="w-full grid grid-cols-3 gap-2 p-3 bg-slate-950/60 rounded-xl my-3 text-xs border border-slate-800/80">
+        <div className="w-full grid grid-cols-3 gap-2 p-3 bg-slate-950/60 rounded-xl my-2 text-xs border border-slate-800/80">
           <div>
             <span className="text-[10px] text-slate-400 uppercase font-mono block">Lines</span>
-            <span className="font-bold font-mono text-sm text-cyan-400">{stats.lines}</span>
+            <span className="font-bold font-mono text-sm text-cyan-400">
+              {mode === 'sprint' ? `${stats.lines}/40` : stats.lines}
+            </span>
           </div>
           <div>
             <span className="text-[10px] text-slate-400 uppercase font-mono block">Level</span>
             <span className="font-bold font-mono text-sm">{stats.level}</span>
           </div>
           <div>
-            <span className="text-[10px] text-slate-400 uppercase font-mono block">Time</span>
+            <span className="text-[10px] text-slate-400 uppercase font-mono block">Duration</span>
             <span className="font-bold font-mono text-sm">{formatDuration(stats.timeElapsed)}</span>
           </div>
           <div className="pt-2 border-t border-slate-800">
@@ -156,8 +259,110 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         </div>
 
+        {/* Gold Coin Wallet & Reward Breakdown (FE-002) */}
+        <div className="w-full p-3 rounded-xl bg-slate-950/70 border border-amber-500/25 my-2 text-left">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+              <Coins className="w-3.5 h-3.5" />
+              <span>Gold Coin Wallet</span>
+            </span>
+            {isAuthenticated && walletBalance !== null ? (
+              <span className="text-xs font-mono font-bold text-amber-300 tabular-nums">
+                Balance: {walletBalance.toLocaleString()} Coins
+              </span>
+            ) : (
+              <span className="text-[10px] font-mono text-slate-400">Account Required</span>
+            )}
+          </div>
+
+          {isAuthenticated ? (
+            mode === 'zen' ? (
+              <p className="text-[11px] text-slate-400 mt-1 font-mono">
+                Zen practice sessions do not award Gold Coins.
+              </p>
+            ) : coinReward?.ok ? (
+              <div className="mt-1.5 space-y-0.5 text-[11px] font-mono">
+                <div className="flex items-center justify-between text-emerald-400 font-bold">
+                  <span>Session Reward {coinReward.duplicate ? '(Credited)' : 'Credited'}</span>
+                  <span>+{rewardedCoins} Coins</span>
+                </div>
+                {coinReward.breakdown && (
+                  <p className="text-[10px] text-slate-400">
+                    Base {coinReward.breakdown.baseCoins} · Score +{coinReward.breakdown.scoreCoins} · Lines +
+                    {coinReward.breakdown.lineCoins}
+                    {coinReward.breakdown.victoryBonus > 0
+                      ? ` · Victory +${coinReward.breakdown.victoryBonus}`
+                      : ''}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-400 mt-1 font-mono">
+                Complete a ranked run with at least 1 line or 100 pts to earn Gold Coins.
+              </p>
+            )
+          ) : (
+            <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+              {COIN_ECONOMY_CONFIG.guestPolicy.disclosureText}
+            </p>
+          )}
+        </div>
+
+        {/* Unlocked Achievements / Badges (FE-008) */}
+        {unlockedBadges.length > 0 && (
+          <div className="w-full p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 my-1.5 text-left">
+            <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5 mb-1">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Unlocked This Run</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {unlockedBadges.map((b) => (
+                <span key={b.id} className="text-xs font-semibold text-slate-100 flex items-center gap-1">
+                  <span>{b.icon}</span>
+                  <span>{b.name}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Revive Error Notice */}
+        {reviveError && (
+          <div className="w-full p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs flex items-center gap-2 my-1.5 text-left">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{reviveError}</span>
+          </div>
+        )}
+
+        {/* One-Revive-Per-Session Ranked Continue (Section 16 & FE-003) — Shown ONLY when available & affordable */}
+        {canRevive && onContinueRevive && (
+          <div className="w-full my-2 p-3 rounded-xl bg-amber-500/10 border border-amber-400/40 text-left">
+            <button
+              type="button"
+              disabled={reviveLoading}
+              onClick={onContinueRevive}
+              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 disabled:opacity-60 text-slate-950 shadow-lg shadow-amber-500/25 transition-all active:scale-95 cursor-pointer"
+            >
+              {reviveLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Verifying Coin Revive...</span>
+                </>
+              ) : (
+                <>
+                  <HeartPulse className="w-4 h-4" />
+                  <span>Continue (Revive · {reviveCostCoins} Gold Coins)</span>
+                </>
+              )}
+            </button>
+            <p className="text-[10px] font-mono text-amber-200/85 mt-1.5 text-center">
+              Clears top {COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows} occupied rows · 0 bonus points · Preserves score, session &amp; ranked status (1/1 max)
+            </p>
+          </div>
+        )}
+
         {/* Player Name & Avatar Input */}
-        <div className="w-full my-3 text-left">
+        <div className="w-full my-2 text-left">
           <div className="flex items-center justify-between mb-1">
             <label className="text-xs font-medium text-slate-300">
               Player Name (for Leaderboard):
@@ -188,7 +393,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
         {/* Guest limit reached notice */}
         {isGuestLimitReached && (
-          <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
+          <div className="w-full p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2 my-1.5 text-left">
             <Lock className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
               <strong>Guest Limit Reached (2/2):</strong> Sign in or sign up is mandatory to play again.
@@ -196,10 +401,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         )}
 
-        {/* Action Buttons */}
+        {/* Navigation Actions (FE-003: Play Again, View Results, Main Menu, Share) */}
         <div className="w-full flex flex-col gap-2 mt-2">
-          <div className="flex flex-col sm:flex-row items-center gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <button
+              type="button"
               onClick={() => {
                 if (isGuestLimitReached && onOpenAuth) {
                   onOpenAuth();
@@ -207,7 +413,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                   onPlayAgain();
                 }
               }}
-              className={`w-full sm:flex-1 py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
+              className={`min-h-[44px] py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
                 isGuestLimitReached
                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/25'
                   : isGameboy
@@ -229,8 +435,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={handleSaveAndLeaderboard}
-              className={`w-full sm:flex-1 py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
+              className={`min-h-[44px] py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
                 isGameboy
                   ? 'bg-[#1e2816] text-[#9ba87b]'
                   : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/25'
@@ -239,28 +446,42 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               {hasSaved ? (
                 <>
                   <Check className="w-4 h-4" />
-                  <span>Saved!</span>
+                  <span>View Results</span>
                 </>
               ) : (
                 <>
                   <Trophy className="w-4 h-4" />
-                  <span>Save to Board</span>
+                  <span>View Results</span>
                 </>
               )}
             </button>
           </div>
 
-          {/* Interactive Share Score Card Action */}
-          {onOpenShare && (
-            <button
-              type="button"
-              onClick={onOpenShare}
-              className="w-full py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm transition-all shadow-md active:scale-95 bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-400 hover:to-purple-500 text-white shadow-pink-500/20"
-            >
-              <Share2 className="w-4 h-4" />
-              <span>Share Score & Brag on Social Media</span>
-            </button>
-          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {onMainMenu && (
+              <button
+                type="button"
+                onClick={onMainMenu}
+                className="min-h-[44px] py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 transition-all active:scale-95"
+              >
+                <Home className="w-4 h-4" />
+                <span>Main Menu</span>
+              </button>
+            )}
+
+            {onOpenShare && (
+              <button
+                type="button"
+                onClick={onOpenShare}
+                className={`min-h-[44px] py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm transition-all shadow-md active:scale-95 bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-400 hover:to-purple-500 text-white shadow-pink-500/20 ${
+                  !onMainMenu ? 'sm:col-span-2' : ''
+                }`}
+              >
+                <Share2 className="w-4 h-4" />
+                <span>Share Result</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

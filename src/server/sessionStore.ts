@@ -42,9 +42,31 @@ export type AtomicConsumeOutcome =
         | 'SESSION_MODE_MISMATCH';
     };
 
+export type AtomicReviveOutcome =
+  | { ok: true; session: CompetitiveSession; duplicate: boolean }
+  | {
+      ok: false;
+      reason:
+        | 'SESSION_NOT_FOUND'
+        | 'SESSION_OWNER_MISMATCH'
+        | 'INVALID_SESSION_NONCE'
+        | 'SESSION_ALREADY_CONSUMED'
+        | 'SESSION_EXPIRED'
+        | 'REVIVE_NOT_ELIGIBLE_MODE'
+        | 'REVIVE_ALREADY_USED';
+    };
+
 export interface DurableSessionStore {
   saveSession(session: CompetitiveSession, nowMs: number): void;
   getSession(sessionId: string): CompetitiveSession | undefined;
+  recordSessionReviveAtomically(params: {
+    sessionId: string;
+    userId: string;
+    nonce?: string;
+    transactionId: string;
+    placementSeq: number;
+    nowMs: number;
+  }): AtomicReviveOutcome;
   consumeSessionAtomically(params: {
     sessionId: string;
     userId: string;
@@ -154,6 +176,50 @@ function validateAndConsumeInState(
   return { ok: true, session: { ...session } };
 }
 
+function validateAndRecordReviveInState(
+  state: PersistedState,
+  params: {
+    sessionId: string;
+    userId: string;
+    nonce?: string;
+    transactionId: string;
+    placementSeq: number;
+    nowMs: number;
+  }
+): AtomicReviveOutcome {
+  const session = state.sessions[params.sessionId];
+  if (!session) {
+    return { ok: false, reason: 'SESSION_NOT_FOUND' };
+  }
+  if (session.userId !== params.userId) {
+    return { ok: false, reason: 'SESSION_OWNER_MISMATCH' };
+  }
+  if (!params.nonce || session.nonce !== params.nonce) {
+    return { ok: false, reason: 'INVALID_SESSION_NONCE' };
+  }
+  if (session.consumed) {
+    return { ok: false, reason: 'SESSION_ALREADY_CONSUMED' };
+  }
+  if (params.nowMs > session.expiresAtMs) {
+    return { ok: false, reason: 'SESSION_EXPIRED' };
+  }
+  if (session.mode === 'zen') {
+    return { ok: false, reason: 'REVIVE_NOT_ELIGIBLE_MODE' };
+  }
+  if (session.reviveUsed) {
+    if (session.reviveTransactionId === params.transactionId) {
+      return { ok: true, session: { ...session }, duplicate: true };
+    }
+    return { ok: false, reason: 'REVIVE_ALREADY_USED' };
+  }
+
+  session.reviveUsed = true;
+  session.reviveCount = 1;
+  session.reviveTransactionId = params.transactionId;
+  session.revivePlacementSeq = Math.max(0, Math.floor(params.placementSeq));
+  return { ok: true, session: { ...session }, duplicate: false };
+}
+
 /**
  * In-memory implementation (useful for unit tests that want isolated ephemeral state)
  */
@@ -173,6 +239,17 @@ export class MemorySessionStore implements DurableSessionStore {
   getSession(sessionId: string): CompetitiveSession | undefined {
     const found = this.state.sessions[sessionId];
     return found ? { ...found } : undefined;
+  }
+
+  recordSessionReviveAtomically(params: {
+    sessionId: string;
+    userId: string;
+    nonce?: string;
+    transactionId: string;
+    placementSeq: number;
+    nowMs: number;
+  }): AtomicReviveOutcome {
+    return validateAndRecordReviveInState(this.state, params);
   }
 
   consumeSessionAtomically(params: {
@@ -344,6 +421,20 @@ export class FileBackedDurableSessionStore implements DurableSessionStore {
     return this.withExclusiveTransaction((state) => {
       const found = state.sessions[sessionId];
       return { result: found ? { ...found } : undefined, dirty: false };
+    });
+  }
+
+  recordSessionReviveAtomically(params: {
+    sessionId: string;
+    userId: string;
+    nonce?: string;
+    transactionId: string;
+    placementSeq: number;
+    nowMs: number;
+  }): AtomicReviveOutcome {
+    return this.withExclusiveTransaction((state) => {
+      const outcome = validateAndRecordReviveInState(state, params);
+      return { result: outcome, dirty: outcome.ok && !outcome.duplicate };
     });
   }
 
