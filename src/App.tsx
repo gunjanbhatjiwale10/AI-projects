@@ -62,14 +62,20 @@ import { syncQueue, type SyncStatusSnapshot } from './sync/syncQueue';
 import {
   claimGameCoinReward,
   fetchCoinWallet,
+  fetchProgression,
   loadCricketPreferencesFromCloud,
   requestSessionRevive,
+  sendTelemetryEvent,
   startCompetitiveSession,
   type ActiveCompetitiveSession,
   type ClientCoinRewardResponse,
   type ClientMilestoneStatus,
 } from './services/cloudService';
 import type { ClearEvent, PiecePlacement } from './server/antiCheat';
+import type {
+  AchievementProgressView,
+  ProgressionSnapshot,
+} from './server/progressionStore';
 import { COIN_ECONOMY_CONFIG } from './config/gameplayConfig';
 import {
   applyDeterministicReviveRecovery,
@@ -78,6 +84,15 @@ import {
   executeHoldTransition,
   type SlowMotionEvent,
 } from './utils/gameplayEnhancements';
+import {
+  buildGhostCheckpointsFromRun,
+  evaluateGhostPaceDelta,
+  type PersonalBestGhostRecord,
+} from './utils/leaderboardCycles';
+import {
+  getLocalPersonalBestGhost,
+  saveLocalPersonalBestGhostIfBetter,
+} from './utils/localProgression';
 import type {
   CricketFeaturedResponse,
   CricketMatch,
@@ -111,6 +126,10 @@ import { DailyChallengeModal } from './components/DailyChallengeModal';
 import { TermsModal } from './components/TermsModal';
 import { GameDetailsModal } from './components/GameDetailsModal';
 import { CricketMatchSummaryModal } from './components/CricketMatchSummaryModal';
+import {
+  ProgressionHubModal,
+  type ProgressionTab,
+} from './components/ProgressionHubModal';
 import { Home, SlidersHorizontal, Pause, Play, RotateCcw } from 'lucide-react';
 import { getDailyChallenge, recordChallengeProgress } from './utils/dailyChallenge';
 import { DailyChallenge, Badge } from './types/challenge';
@@ -123,6 +142,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   musicMode: 'menu_only',
   aiVoiceEnabled: true,
   ghostPiece: true,
+  enablePersonalBestGhost: true,
   gridLines: true,
   screenShake: true,
   hapticFeedback: true,
@@ -265,6 +285,15 @@ export default function App() {
   const [previousBestScore, setPreviousBestScore] = useState<number>(0);
   const [sessionUnlockedBadges, setSessionUnlockedBadges] = useState<Badge[]>([]);
 
+  // v2.0 Engagement, Progression, Cosmetic Shop & Personal-Best Ghost State (FE-009..FE-014)
+  const [progressionSnapshot, setProgressionSnapshot] = useState<ProgressionSnapshot | null>(null);
+  const [isProgressionOpen, setIsProgressionOpen] = useState(false);
+  const [progressionInitialTab, setProgressionInitialTab] = useState<ProgressionTab>('achievements');
+  const [newlyUnlockedAchievements, setNewlyUnlockedAchievements] = useState<AchievementProgressView[]>([]);
+  const [localGhostVersion, setLocalGhostVersion] = useState(0);
+  const progressionRef = useRef<ProgressionSnapshot | null>(null);
+  progressionRef.current = progressionSnapshot;
+
   // Refs for loop, physics & competitive session anti-cheat
   const bagRef = useRef<BagRandomizer>(new BagRandomizer());
   const nextQueueRef = useRef<TetrominoType[]>([]);
@@ -365,6 +394,13 @@ export default function App() {
               }
             })
             .catch(() => {});
+          void fetchProgression()
+            .then((prog) => {
+              if (prog) {
+                setProgressionSnapshot(prog);
+              }
+            })
+            .catch(() => {});
           void loadCricketPreferencesFromCloud()
             .then((cloudPrefs) => {
               if (cloudPrefs) {
@@ -383,6 +419,8 @@ export default function App() {
         prefetchedSessionRef.current = null;
         setWalletBalance(null);
         setWalletMilestones([]);
+        setProgressionSnapshot(null);
+        setNewlyUnlockedAchievements([]);
       }
     });
 
@@ -693,6 +731,8 @@ export default function App() {
         setLastCoinReward(null);
         setLastGameOverReason(null);
         setSessionUnlockedBadges([]);
+        setNewlyUnlockedAchievements([]);
+        sendTelemetryEvent('game_started', { mode: effectiveMode });
 
         const modeScores = getScoresByMode(effectiveMode);
         setPreviousBestScore(modeScores.length > 0 ? modeScores[0].score : 0);
@@ -1068,27 +1108,47 @@ export default function App() {
       const session = activeSessionRef.current;
       const mode = gameModeRef.current;
 
-      void syncQueue.enqueueScoreSubmission({
-        localScoreId,
-        idempotencyKey: runIdempotencyKeyRef.current,
-        sessionId: session?.sessionId,
-        nonce: session?.nonce,
-        mode,
-        claimedScore: latestStats.score,
-        claimedLines: latestStats.lines,
-        claimedLevel: latestStats.level,
-        elapsedMs,
-        piecesDropped: latestStats.piecesDropped,
-        playerName: finalName,
-        avatar: userProfileRef.current.avatar,
-        date: new Date().toISOString().split('T')[0],
-        events: [...clearEventsRef.current],
-        placements: session?.seed ? [...placementsRef.current] : undefined,
-        slowMotionEvents: [...slowMotionEventsRef.current],
-        claimedRevived: reviveUsedRef.current,
-        isVictory,
-        offlineFallback: !session,
-      });
+      const prevUnlockedIds = new Set(
+        (progressionRef.current?.achievements ?? [])
+          .filter((a) => a.unlocked)
+          .map((a) => a.id)
+      );
+
+      void syncQueue
+        .enqueueScoreSubmission({
+          localScoreId,
+          idempotencyKey: runIdempotencyKeyRef.current,
+          sessionId: session?.sessionId,
+          nonce: session?.nonce,
+          mode,
+          claimedScore: latestStats.score,
+          claimedLines: latestStats.lines,
+          claimedLevel: latestStats.level,
+          elapsedMs,
+          piecesDropped: latestStats.piecesDropped,
+          playerName: finalName,
+          avatar: userProfileRef.current.avatar,
+          date: new Date().toISOString().split('T')[0],
+          events: [...clearEventsRef.current],
+          placements: session?.seed ? [...placementsRef.current] : undefined,
+          slowMotionEvents: [...slowMotionEventsRef.current],
+          claimedRevived: reviveUsedRef.current,
+          isVictory,
+          offlineFallback: !session,
+        })
+        .then(() => fetchProgression())
+        .then((updatedProg) => {
+          if (updatedProg) {
+            setProgressionSnapshot(updatedProg);
+            const freshUnlocked = updatedProg.achievements.filter(
+              (a) => a.unlocked && !prevUnlockedIds.has(a.id)
+            );
+            if (freshUnlocked.length > 0) {
+              setNewlyUnlockedAchievements(freshUnlocked);
+            }
+          }
+        })
+        .catch(() => {});
     },
     []
   );
@@ -1227,6 +1287,29 @@ export default function App() {
           finalizeCurrentRunScore();
         }
       }
+
+      // Persist local Personal-Best Ghost checkpoint timeline for eligible runs (FE-014, read-only)
+      if (gameModeRef.current !== 'zen' && statsRef.current.timeElapsed > 0) {
+        const ghostUpdated = saveLocalPersonalBestGhostIfBetter(gameModeRef.current, {
+          mode: gameModeRef.current,
+          sessionId: activeSessionRef.current?.sessionId || `local_${Date.now()}`,
+          verified: false,
+          finalScore: statsRef.current.score,
+          finalLines: statsRef.current.lines,
+          finalElapsedMs: statsRef.current.timeElapsed,
+          recordedAtMs: Date.now(),
+          checkpoints: buildGhostCheckpointsFromRun({
+            placements: placementsRef.current,
+            finalScore: statsRef.current.score,
+            finalLines: statsRef.current.lines,
+            finalElapsedMs: statsRef.current.timeElapsed,
+          }),
+        });
+        if (ghostUpdated) {
+          setLocalGhostVersion((v) => v + 1);
+        }
+      }
+      sendTelemetryEvent('game_completed', { mode: gameModeRef.current });
 
       if (isVictory) {
         soundEngine.playLevelUp();
@@ -1655,7 +1738,36 @@ export default function App() {
     currentUserRef.current = null;
     activeSessionRef.current = null;
     setWalletBalance(null);
+    setProgressionSnapshot(null);
+    setNewlyUnlockedAchievements([]);
   }, []);
+
+  const openProgressionHub = useCallback((tab: ProgressionTab = 'achievements') => {
+    setProgressionInitialTab(tab);
+    setIsProgressionOpen(true);
+  }, []);
+
+  const claimableProgressionCount = progressionSnapshot
+    ? progressionSnapshot.achievements.filter((a) => a.unlocked && !a.claimed).length +
+      progressionSnapshot.dailyMissions.filter((m) => m.completed && !m.claimed).length
+    : 0;
+
+  const activePbGhost: PersonalBestGhostRecord | null = (() => {
+    void localGhostVersion;
+    if (gameMode === 'zen' || settings.enablePersonalBestGhost === false) return null;
+    const serverGhost = progressionSnapshot?.personalBestGhosts?.[gameMode] ?? null;
+    return serverGhost ?? getLocalPersonalBestGhost(gameMode);
+  })();
+
+  const liveGhostComparison =
+    gameStatus === 'playing' && activePbGhost
+      ? evaluateGhostPaceDelta({
+          ghost: activePbGhost,
+          currentElapsedMs: stats.timeElapsed,
+          currentLines: stats.lines,
+          currentScore: stats.score,
+        })
+      : null;
 
   // Keyboard Handler with Key Repeat Guard (FE-004: prevents accidental repeated Hold/HardDrop)
   useEffect(() => {
@@ -1878,6 +1990,8 @@ export default function App() {
             walletMilestones={walletMilestones}
             cricketFeed={cricketFeed}
             onSelectCricketMatch={(match) => setSelectedCricketMatch(match)}
+            onOpenProgression={openProgressionHub}
+            claimableProgressionCount={claimableProgressionCount}
           />
 
           <footer className="w-full text-center px-4 py-3 text-[10px] font-mono text-slate-500 border-t border-slate-800/40 bg-slate-950/90">
@@ -2027,6 +2141,11 @@ export default function App() {
                   onReturnMainMenu={handleReturnToMainMenu}
                   pauseReason={pauseReason}
                   slowMotionRemainingMs={slowMotionRemainingMs}
+                  blockSkin={progressionSnapshot?.equippedCosmetics.blockSkin ?? 'standard'}
+                  boardEffect={progressionSnapshot?.equippedCosmetics.boardEffect ?? 'none'}
+                  ghostComparison={liveGhostComparison}
+                  comboCount={stats.combo}
+                  isBackToBack={stats.backToBack}
                   onSwipeMove={(dx) => moveHorizontal(dx)}
                   onHardDrop={hardDrop}
                   onSoftDrop={softDrop}
@@ -2305,6 +2424,8 @@ export default function App() {
         mode={gameMode}
         previousBestScore={previousBestScore}
         unlockedBadges={sessionUnlockedBadges}
+        newlyUnlockedAchievements={newlyUnlockedAchievements}
+        onOpenProgression={openProgressionHub}
         themeConfig={currentThemeConfig}
         onPlayAgain={() => {
           finalizeCurrentRunScore();
@@ -2356,11 +2477,44 @@ export default function App() {
         }
       />
 
+      <ProgressionHubModal
+        isOpen={isProgressionOpen}
+        initialTab={progressionInitialTab}
+        onClose={() => setIsProgressionOpen(false)}
+        isAuthenticated={Boolean(currentUser?.emailVerified)}
+        onOpenAuth={() => {
+          setIsProgressionOpen(false);
+          setAuthMode('signin');
+          setIsAuthMandatory(false);
+          setIsAuthOpen(true);
+        }}
+        coinBalance={walletBalance ?? 0}
+        progression={progressionSnapshot}
+        localScores={getScoresByMode()}
+        onProgressionUpdated={(snapshot, newBalance) => {
+          setProgressionSnapshot(snapshot);
+          if (typeof newBalance === 'number') {
+            setWalletBalance(newBalance);
+          }
+        }}
+        onThemeEquipped={(themeId) => handleUpdateSettings({ theme: themeId })}
+        onRefreshProgression={async () => {
+          const [prog, wallet] = await Promise.all([fetchProgression(), fetchCoinWallet()]);
+          if (prog) setProgressionSnapshot(prog);
+          if (wallet) {
+            setWalletBalance(wallet.balance);
+            setWalletMilestones(wallet.milestones || []);
+          }
+        }}
+      />
+
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
+        ownedCosmetics={progressionSnapshot?.ownedCosmetics ?? []}
+        onOpenCosmeticShop={() => openProgressionHub('shop')}
       />
 
       <HowToPlayModal

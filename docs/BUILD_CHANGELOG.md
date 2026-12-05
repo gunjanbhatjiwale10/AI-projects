@@ -113,4 +113,39 @@ Consolidates PRS v1.2, v1.3 stabilization, v1.4 gameplay addendum, and v1.5 free
 5. Final per-mode slow-motion score thresholds and durations (`5–10s`), plus Zen coin eligibility (`zenCoinEligible: false`).
 6. Production shared database target (e.g. Firestore Admin SDK / managed DB after Starter Tier → user-owned GCP upgrade) and physical-device staging APK validation (`FE-005`).
 
+---
+
+## 6. v2.0 Complete Product Requirements & Phased Build Disposition (FE-009 – FE-014, Phase 5 Cycles, TR-012 – TR-014)
+
+Builds incrementally on the verified v1.3/v1.4/v1.6 baseline while strictly preserving `src/utils/tetrisLogic.ts`, SRS physics, 7-bag generation, approved line-wipe scoring (`1L 1x, 2L 2x, 3L 3x, 4L 4x`, zero unapproved score multipliers), and the free-to-play policy (no paid coins, subscriptions, ad-based coin purchases, or pay-to-win advantages). Out-of-scope discovery items (real-time multiplayer, tournaments with prizes, betting/fantasy, social chat, public UGC) remain excluded.
+
+| ID | Priority | Requirement | Status in This Build | Evidence / Remaining Gate |
+| --- | --- | --- | --- | --- |
+| **FE-009** | P2 | Server-validated Achievements | **Implemented & Automated-Tested** | 10-achievement catalogue in `src/config/engagementConfig.ts` (mode, lines, score, skill events). Evaluated exclusively from server-replayed runs (`src/server/progressionStore.ts`), with idempotent coin/XP payout via `POST /api/progression/achievements/claim`, Achievement Centre UI (`ProgressionHubModal`), and newly-unlocked feedback in `GameOverModal`. |
+| **FE-010** | P2 | Rotating Daily Missions (UTC) | **Implemented & Automated-Tested** | Deterministic 3-mission daily UTC rotation (`DAILY_MISSIONS_TIMEZONE = 'UTC'`, 6-mission non-excessive pool), server-side progress tracking from verified runs, idempotent `POST /api/progression/missions/claim` preventing duplicate/cross-day claims and timezone exploits. |
+| **FE-011** | P2 | Enhanced Combo & Streak feedback | **Implemented & Verified** | Live unobtrusive `Combo xN · B2B` feedback pill rendered in `TetrisBoard` during active play while preserving approved line-wipe scoring (`0` unapproved score multipliers added). |
+| **FE-012** | P2 | Per-mode Personal Statistics | **Implemented & Automated-Tested** | Server-side per-mode games played, personal bests, average & median score, total lines, total duration, Sprint best time, Quads/T-Spins/max combo, and revived counts (`authoritative: true`). Explicitly separated from Local / Guest Device Stats (`src/utils/localProgression.ts`, `authoritative: false`) in `ProgressionHubModal`. |
+| **FE-013** | P3 | Cosmetic-Only Shop (Earned Coins) | **Implemented & Automated-Tested** | 8 cosmetic-only items (`ember`/`aurora`/`obsidian` themes, `crystal`/`wireframe`/`holo` block skins, `scanlines`/`ambient_glow` board effects — every item enforces `gameplayAdvantage: false`), atomic earned-coin purchase (`POST /api/shop/purchase` reconciled in append-only wallet ledger), ownership-checked equip (`POST /api/shop/equip`), and live rendering in `TetrisBoard` & `SettingsModal`. |
+| **FE-014** | P3 | Personal-Best Ghost comparison | **Implemented & Automated-Tested** | Deterministic checkpoint recording & pace delta evaluator (`src/utils/leaderboardCycles.ts`) for Sprint 40L, Marathon, and Ultra 2M, stored on verified runs and locally for guest/offline runs, rendered as unobtrusive live `PB Ghost` pace indicator in `TetrisBoard` with user toggle (`enablePersonalBestGhost`) in `SettingsModal`. Zero gameplay or scoring impact. |
+| **Phase 5** | P2 | Weekly & Monthly Official Leaderboard Cycles | **Implemented & Automated-Tested** | `src/utils/leaderboardCycles.ts` (`getLeaderboardCycleWindow` for ISO Monday 00:00 UTC Weekly & 1st 00:00 UTC Monthly windows), cycle filtering in `cloudService.fetchOfficialLeaderboard`, and `All-Time / Weekly / Monthly` segmented selector with UTC reset caption in `LeaderboardModal`. |
+| **TR-012** | P0 | Deployment topology documentation | **Documented (External Staging Provisioning Pending)** | `docs/OPERATIONS_AND_TOPOLOGY.md` documents frontend/API hosting topology, Netlify `/api/*` proxy requirements, environment matrix, and coordinated release order. |
+| **TR-013** | P1 | Structured observability & privacy-safe telemetry | **Implemented & Automated-Tested** | `src/server/observability.ts`, upgraded `GET /api/health` (version, uptime, store readiness, counters), allowlisted `POST /api/telemetry/event`, and `GET /api/analytics/summary` without logging secrets or PII. |
+| **TR-014** | P1 | Backup, retention & disaster recovery runbook | **Documented (External Restore Drill Pending)** | `docs/OPERATIONS_AND_TOPOLOGY.md` defines backup cadence, RPO/RTO targets, ledger/progression restore steps, and rollback checklist. |
+
+### Files Added / Modified in v2.0
+- **Created**: `src/config/engagementConfig.ts`, `src/utils/leaderboardCycles.ts`, `src/utils/localProgression.ts`, `src/server/progressionStore.ts`, `src/server/observability.ts`, `src/components/ProgressionHubModal.tsx`, `tests/engagementAndCompetitiveV20.test.ts`, `docs/OPERATIONS_AND_TOPOLOGY.md`.
+- **Modified**: `src/types/tetris.ts`, `src/utils/themes.ts`, `src/server/coinWalletStore.ts`, `src/server/antiCheat.ts`, `server.ts`, `src/services/cloudService.ts`, `src/components/TetrisBoard.tsx`, `src/components/LeaderboardModal.tsx`, `src/components/SettingsModal.tsx`, `src/components/HomeScreen.tsx`, `src/components/GameOverModal.tsx`, `src/App.tsx`, `docs/BUILD_CHANGELOG.md`.
+- **Unchanged (Protected Core Engine)**: `src/utils/tetrisLogic.ts` (untouched).
+
+### Remaining External & Section 14 Product Gates
+1. **Section 14 Product Sign-offs**: Final production economy/achievement/mission/cosmetic prices, reset timezone confirmation (`UTC`), revive cost/board-recovery approval, and leaderboard tie-break/friends privacy approval.
+2. **Infrastructure & Staging Gates**: Provisioning dedicated staging Netlify + staging Firebase/GCP project (Starter Tier → user-owned GCP upgrade to enable Firebase Admin SDK Firestore persistence for official scores, wallet ledger, and progression), plus executing live backup/restore drill.
+3. **Physical-Device Android Beta (`FE-005`)**: Running the staging APK checklist on representative physical Android devices; iOS remains deferred pending separate approval.
+
+### Rollback Instructions (v2.0)
+1. Remove v2.0 API routes (`/api/progression*`, `/api/shop/*`, `/api/telemetry/event`, `/api/analytics/summary`) in `server.ts` and revert `src/server/coinWalletStore.ts` to schema v2 if rolling back cosmetic/program rewards.
+2. Revert UI entry points (`ProgressionHubModal` trigger in `HomeScreen.tsx` / `App.tsx`, PB Ghost HUD & cosmetic rendering props in `TetrisBoard.tsx`, cycle tabs in `LeaderboardModal.tsx`).
+3. Clear local PB ghost cache key `blocato_pb_ghosts_v1` if needed; existing core gameplay, local leaderboard, and IndexedDB player records remain unaffected.
+
+
 

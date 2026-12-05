@@ -79,7 +79,15 @@ export interface UserProfile {
   version?: number;
 }
 
-export type ThemeId = 'neon' | 'arcade' | 'gameboy' | 'midnight' | 'minimal';
+export type ThemeId =
+  | 'neon'
+  | 'arcade'
+  | 'gameboy'
+  | 'midnight'
+  | 'minimal'
+  | 'ember'
+  | 'aurora'
+  | 'obsidian';
 
 export interface GameSettings {
   soundVolume: number; // 0 to 1
@@ -89,6 +97,7 @@ export interface GameSettings {
   musicMode: 'menu_only' | 'always' | 'off'; // 'menu_only' = BGM while game is running in menu, button sounds only while playing
   aiVoiceEnabled: boolean;
   ghostPiece: boolean;
+  enablePersonalBestGhost?: boolean;
   gridLines: boolean;
   screenShake: boolean;
   hapticFeedback: boolean;

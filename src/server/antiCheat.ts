@@ -121,6 +121,9 @@ export interface VerificationResult {
   reviveCount?: number;
   reviveTransactionId?: string;
   slowMotionEvents?: SlowMotionEvent[];
+  quads?: number;
+  tSpins?: number;
+  maxCombo?: number;
 }
 
 export interface ReplaySimulationResult {
@@ -129,6 +132,9 @@ export interface ReplaySimulationResult {
   lines: number;
   level: number;
   piecesProcessed: number;
+  quads?: number;
+  tSpins?: number;
+  maxCombo?: number;
   reviveApplied?: boolean;
   reasonCodes: string[];
 }
@@ -274,6 +280,9 @@ export function replaySeededPlacements(
   let totalLines = 0;
   let level = 1;
   let combo = -1;
+  let maxCombo = 0;
+  let quads = 0;
+  let tSpins = 0;
   let backToBack = false;
   let prevElapsed = -1;
   let reviveApplied = false;
@@ -421,6 +430,9 @@ export function replaySeededPlacements(
     totalLines += linesCount;
     level = mode === 'zen' ? 1 : Math.floor(totalLines / 10) + 1;
     combo = newCombo;
+    if (newCombo > maxCombo) maxCombo = newCombo;
+    if (linesCount === 4) quads += 1;
+    if (claimedTSpin && linesCount > 0) tSpins += 1;
     backToBack = linesCount > 0 ? isB2B : backToBack;
 
     if (linesCount > 0) {
@@ -445,6 +457,9 @@ export function replaySeededPlacements(
     lines: totalLines,
     level,
     piecesProcessed: placements.length,
+    quads,
+    tSpins,
+    maxCombo,
     reviveApplied,
     reasonCodes: [],
   };
@@ -723,6 +738,9 @@ export class CompetitiveSessionManager {
     let authoritativeScore = recomputed.score;
     let authoritativeLines = recomputed.lines;
     let authoritativeLevel = recomputed.level;
+    let authoritativeQuads = 0;
+    let authoritativeTSpins = 0;
+    let authoritativeMaxCombo = 0;
     let replayVerified = false;
 
     // 2b. Mandatory deterministic seeded board replay for ranked online sessions (BR-004, SEC-A04, SEC-A05)
@@ -765,6 +783,9 @@ export class CompetitiveSessionManager {
       authoritativeScore = replay.score;
       authoritativeLines = replay.lines;
       authoritativeLevel = replay.level;
+      authoritativeQuads = replay.quads ?? 0;
+      authoritativeTSpins = replay.tSpins ?? 0;
+      authoritativeMaxCombo = replay.maxCombo ?? 0;
 
       if (input.events.length > 0 && replay.score !== recomputed.score) {
         reasonCodes.push('REPLAY_SCORE_MISMATCH');
@@ -783,6 +804,9 @@ export class CompetitiveSessionManager {
         authoritativeScore = replay.score;
         authoritativeLines = replay.lines;
         authoritativeLevel = replay.level;
+        authoritativeQuads = replay.quads ?? 0;
+        authoritativeTSpins = replay.tSpins ?? 0;
+        authoritativeMaxCombo = replay.maxCombo ?? 0;
       } else {
         reasonCodes.push(...replay.reasonCodes);
       }
@@ -876,6 +900,9 @@ export class CompetitiveSessionManager {
       reviveCount: serverReviveCount,
       ...(serverReviveTxId ? { reviveTransactionId: serverReviveTxId } : {}),
       slowMotionEvents: slowMoCheck.sanitized,
+      quads: authoritativeQuads,
+      tSpins: authoritativeTSpins,
+      maxCombo: authoritativeMaxCombo,
     };
 
     this.store.saveIdempotencyReceipt(idemCompositeKey, result, nowMs);

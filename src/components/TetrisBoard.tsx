@@ -15,7 +15,19 @@ import {
 } from '../types/tetris';
 import { BOARD_COLS, BOARD_TOTAL_ROWS, BUFFER_ROWS, TETROMINO_SHAPES } from '../utils/tetrisLogic';
 import { THEMES, ThemeConfig } from '../utils/themes';
-import { Home, Play, RotateCcw, Share2, Timer } from 'lucide-react';
+import type { CosmeticBlockSkinId, CosmeticBoardEffectId } from '../config/engagementConfig';
+import type { GhostPaceComparison } from '../utils/leaderboardCycles';
+import {
+  Flame,
+  Home,
+  Minus,
+  Play,
+  RotateCcw,
+  Share2,
+  Timer,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
 
 interface TetrisBoardProps {
   board: BoardMatrix;
@@ -33,6 +45,12 @@ interface TetrisBoardProps {
   onReturnMainMenu?: () => void;
   pauseReason?: 'manual' | 'background' | null;
   slowMotionRemainingMs?: number;
+  // v2.0 Engagement & Personalization (FE-011, FE-013, FE-014 — visual only)
+  blockSkin?: CosmeticBlockSkinId;
+  boardEffect?: CosmeticBoardEffectId;
+  ghostComparison?: GhostPaceComparison | null;
+  comboCount?: number;
+  isBackToBack?: boolean;
   // Touch gestures handlers
   onSwipeMove?: (dx: number) => void;
   onHardDrop?: () => void;
@@ -59,6 +77,11 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   onReturnMainMenu,
   pauseReason,
   slowMotionRemainingMs = 0,
+  blockSkin = 'standard',
+  boardEffect = 'none',
+  ghostComparison = null,
+  comboCount = 0,
+  isBackToBack = false,
   onSwipeMove,
   onHardDrop,
   onSoftDrop,
@@ -233,6 +256,64 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   }, [gestureEnabled, onSwipeMove, onHardDrop, onSoftDrop, onRotateCW, onHold]);
 
   const isGameboy = themeConfig.id === 'gameboy';
+  const hasAmbientGlow = boardEffect === 'ambient_glow' && !isGameboy;
+  const hasScanlines = boardEffect === 'scanlines' && !isGameboy;
+
+  const renderBlockCell = (
+    key: string,
+    primary: string,
+    glow: string | undefined,
+    isActiveCell: boolean
+  ) => {
+    if (blockSkin === 'wireframe' && !isGameboy) {
+      return (
+        <div
+          key={key}
+          className={`w-full h-full relative rounded-xs ${isActiveCell ? 'transition-transform' : ''}`}
+          style={{
+            backgroundColor: 'rgba(2, 6, 23, 0.85)',
+            border: `2px solid ${primary}`,
+            boxShadow: isActiveCell && glow ? `inset 0 0 6px ${glow}, 0 0 8px ${glow}` : `inset 0 0 4px ${primary}66`,
+          }}
+        >
+          <div
+            className="absolute inset-[28%] rounded-[1px] pointer-events-none"
+            style={{ backgroundColor: primary, opacity: isActiveCell ? 0.9 : 0.65 }}
+          />
+        </div>
+      );
+    }
+
+    const skinOverlay =
+      blockSkin === 'crystal' && !isGameboy
+        ? 'linear-gradient(135deg, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0.08) 48%, rgba(0,0,0,0.35) 100%)'
+        : blockSkin === 'holo' && !isGameboy
+        ? 'linear-gradient(125deg, rgba(244,114,182,0.38) 0%, rgba(56,189,248,0.28) 50%, rgba(250,204,21,0.38) 100%)'
+        : undefined;
+
+    return (
+      <div
+        key={key}
+        className={`w-full h-full relative rounded-xs ${isActiveCell ? 'transition-transform' : ''}`}
+        style={{
+          backgroundColor: primary,
+          backgroundImage: skinOverlay,
+          boxShadow: isActiveCell && glow ? `0 0 8px ${glow}` : undefined,
+        }}
+      >
+        <div
+          className={`absolute inset-0 border-t border-l ${
+            isActiveCell ? 'border-white/40' : 'border-white/30'
+          } pointer-events-none rounded-xs`}
+        />
+        <div
+          className={`absolute inset-0 border-b border-r ${
+            isActiveCell ? 'border-black/40' : 'border-black/50'
+          } pointer-events-none rounded-xs`}
+        />
+      </div>
+    );
+  };
 
   return (
     <div
@@ -242,10 +323,61 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
       } ${
         isGameboy
           ? 'bg-[#8b956d] border-4 border-[#2b3820] shadow-inner'
+          : hasAmbientGlow
+          ? 'bg-slate-900/95 border border-cyan-400/50 shadow-[0_0_28px_rgba(56,189,248,0.28)]'
           : 'bg-slate-900/90 border border-slate-800 shadow-2xl shadow-cyan-950/20'
       }`}
       style={{ touchAction: 'none' }}
     >
+      {/* Unobtrusive Top Status Row (FE-011 Live Streak + FE-014 PB Ghost Pace — never overlaps falling pieces) */}
+      {gameStatus === 'playing' &&
+        (Boolean(ghostComparison?.hasGhost) || comboCount >= 2 || isBackToBack) && (
+          <div className="w-full mb-1.5 px-1 flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono">
+            {ghostComparison?.hasGhost ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`inline-flex items-center gap-1 font-semibold tabular-nums ${
+                  ghostComparison.status === 'ahead'
+                    ? 'text-emerald-300'
+                    : ghostComparison.status === 'behind'
+                    ? 'text-amber-300'
+                    : 'text-cyan-300'
+                }`}
+              >
+                {ghostComparison.status === 'ahead' ? (
+                  <TrendingUp className="w-3 h-3 shrink-0" aria-hidden="true" />
+                ) : ghostComparison.status === 'behind' ? (
+                  <TrendingDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Minus className="w-3 h-3 shrink-0" aria-hidden="true" />
+                )}
+                <span>{ghostComparison.summaryLabel}</span>
+              </div>
+            ) : (
+              <span />
+            )}
+
+            {(comboCount >= 2 || isBackToBack) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1 text-amber-300 font-bold tabular-nums"
+              >
+                <Flame className="w-3 h-3 text-orange-400 shrink-0" aria-hidden="true" />
+                <span>
+                  {[
+                    comboCount >= 2 ? `Combo x${comboCount}` : null,
+                    isBackToBack ? 'B2B' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
       {/* 10 x 20 Matrix Grid */}
       <div
         className="grid grid-cols-10 gap-[1px] relative rounded overflow-hidden"
@@ -256,6 +388,18 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
           border: `2px solid ${isGameboy ? '#2b3820' : 'rgba(56, 189, 248, 0.25)'}`,
         }}
       >
+        {/* Optional Cosmetic CRT Scanlines Overlay (FE-013, purely visual) */}
+        {hasScanlines && (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 pointer-events-none z-10 opacity-25"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(0deg, rgba(0,0,0,0.45) 0px, rgba(0,0,0,0.45) 1px, transparent 1px, transparent 4px)',
+            }}
+          />
+        )}
+
         {renderCells.map((row, rIdx) =>
           row.map((cell, cIdx) => {
             const pieceColor = cell.type ? themeConfig.colors[cell.type] : null;
@@ -271,20 +415,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
             }
 
             if (cell.isActive && pieceColor) {
-              return (
-                <div
-                  key={`${rIdx}-${cIdx}`}
-                  className="w-full h-full relative rounded-xs transition-transform"
-                  style={{
-                    backgroundColor: pieceColor.primary,
-                    boxShadow: pieceColor.glow ? `0 0 8px ${pieceColor.glow}` : undefined,
-                  }}
-                >
-                  {/* Subtle inner bevel highlight */}
-                  <div className="absolute inset-0 border-t border-l border-white/40 pointer-events-none rounded-xs" />
-                  <div className="absolute inset-0 border-b border-r border-black/40 pointer-events-none rounded-xs" />
-                </div>
-              );
+              return renderBlockCell(`${rIdx}-${cIdx}`, pieceColor.primary, pieceColor.glow, true);
             }
 
             if (cell.isGhost && pieceColor) {
@@ -301,19 +432,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
             }
 
             if (cell.type && pieceColor) {
-              // Locked static piece
-              return (
-                <div
-                  key={`${rIdx}-${cIdx}`}
-                  className="w-full h-full relative rounded-xs"
-                  style={{
-                    backgroundColor: pieceColor.primary,
-                  }}
-                >
-                  <div className="absolute inset-0 border-t border-l border-white/30 pointer-events-none rounded-xs" />
-                  <div className="absolute inset-0 border-b border-r border-black/50 pointer-events-none rounded-xs" />
-                </div>
-              );
+              return renderBlockCell(`${rIdx}-${cIdx}`, pieceColor.primary, pieceColor.glow, false);
             }
 
             // Empty background cell

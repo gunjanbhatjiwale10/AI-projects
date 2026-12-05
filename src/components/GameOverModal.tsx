@@ -11,6 +11,8 @@ import type { Badge } from '../types/challenge';
 import { getSavedPlayerName, setSavedPlayerName, checkIsHighScore } from '../utils/leaderboard';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
 import type { ClientCoinRewardResponse, ClientMilestoneStatus } from '../services/cloudService';
+import type { AchievementProgressView } from '../server/progressionStore';
+import type { ProgressionTab } from './ProgressionHubModal';
 import {
   Trophy,
   RotateCcw,
@@ -37,6 +39,8 @@ interface GameOverModalProps {
   mode: GameMode;
   previousBestScore?: number;
   unlockedBadges?: Badge[];
+  newlyUnlockedAchievements?: AchievementProgressView[];
+  onOpenProgression?: (tab?: ProgressionTab) => void;
   themeConfig: ThemeConfig;
   onPlayAgain: () => void;
   onMainMenu?: () => void;
@@ -67,6 +71,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   mode,
   previousBestScore = 0,
   unlockedBadges = [],
+  newlyUnlockedAchievements = [],
+  onOpenProgression,
   themeConfig,
   onPlayAgain,
   onMainMenu,
@@ -350,21 +356,49 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </p>
         </div>
 
-        {/* Unlocked Achievements / Badges (FE-008) */}
-        {unlockedBadges.length > 0 && (
-          <div className="w-full p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 my-1.5 text-left">
-            <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5 mb-1">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Unlocked This Run</span>
+        {/* Unlocked Achievements / Badges (FE-008 & FE-009) */}
+        {(unlockedBadges.length > 0 || newlyUnlockedAchievements.length > 0) && (
+          <div className="w-full p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 my-1.5 text-left space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Unlocked This Run</span>
+              </div>
+              {newlyUnlockedAchievements.length > 0 && onOpenProgression && (
+                <button
+                  type="button"
+                  onClick={() => onOpenProgression('achievements')}
+                  className="text-[10px] font-mono font-bold text-amber-300 hover:text-amber-200 underline"
+                >
+                  Claim Rewards →
+                </button>
+              )}
             </div>
-            <div className="flex flex-wrap gap-2">
-              {unlockedBadges.map((b) => (
-                <span key={b.id} className="text-xs font-semibold text-slate-100 flex items-center gap-1">
-                  <span>{b.icon}</span>
-                  <span>{b.name}</span>
-                </span>
-              ))}
-            </div>
+            {unlockedBadges.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {unlockedBadges.map((b) => (
+                  <span key={b.id} className="text-xs font-semibold text-slate-100 flex items-center gap-1">
+                    <span>{b.icon}</span>
+                    <span>{b.name}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {newlyUnlockedAchievements.length > 0 && (
+              <div className="space-y-1 pt-1 border-t border-emerald-500/20">
+                {newlyUnlockedAchievements.map((ach) => (
+                  <div
+                    key={ach.id}
+                    className="flex items-center justify-between gap-2 text-xs text-slate-100"
+                  >
+                    <span className="font-semibold">{ach.name}</span>
+                    <span className="text-[10px] font-mono text-amber-300 tabular-nums shrink-0">
+                      +{ach.rewardCoins} Coins · +{ach.rewardXp} XP
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

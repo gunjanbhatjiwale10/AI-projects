@@ -14,6 +14,10 @@ import {
 } from '../utils/leaderboard';
 import { fetchOfficialLeaderboard } from '../services/cloudService';
 import {
+  getLeaderboardCycleWindow,
+  type LeaderboardCycle,
+} from '../utils/leaderboardCycles';
+import {
   Trophy,
   X,
   Download,
@@ -64,6 +68,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
 
   const [sourceTab, setSourceTab] = useState<SourceTab>('official');
   const [officialMode, setOfficialMode] = useState<OfficialMode>(defaultOfficialMode);
+  const [officialCycle, setOfficialCycle] = useState<LeaderboardCycle>('all_time');
   const [localTab, setLocalTab] = useState<GameMode | 'all'>(initialMode);
   const [searchQuery, setSearchQuery] = useState('');
   const [copySuccess, setCopySuccess] = useState(false);
@@ -81,32 +86,39 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   const [officialError, setOfficialError] = useState<string | null>(null);
 
   const isGameboy = themeConfig.id === 'gameboy';
+  const activeCycleWindow = useMemo(
+    () => getLeaderboardCycleWindow(officialCycle),
+    [officialCycle]
+  );
 
-  const loadOfficialScores = useCallback(async (mode: OfficialMode, page: number) => {
-    setOfficialLoading(true);
-    setOfficialError(null);
-    try {
-      const result = await fetchOfficialLeaderboard(mode, page, PAGE_SIZE);
-      setOfficialEntries(result.entries);
-      setOfficialTotal(result.totalCount);
-      setOfficialHasMore(result.hasMore);
-    } catch {
-      setOfficialError(
-        typeof navigator !== 'undefined' && !navigator.onLine
-          ? 'You are currently offline. Switch to Local & Legacy History to view saved device scores.'
-          : 'Unable to load official rankings right now. Try refreshing in a moment.'
-      );
-      setOfficialEntries([]);
-    } finally {
-      setOfficialLoading(false);
-    }
-  }, []);
+  const loadOfficialScores = useCallback(
+    async (mode: OfficialMode, page: number, cycle: LeaderboardCycle) => {
+      setOfficialLoading(true);
+      setOfficialError(null);
+      try {
+        const result = await fetchOfficialLeaderboard(mode, page, PAGE_SIZE, cycle);
+        setOfficialEntries(result.entries);
+        setOfficialTotal(result.totalCount);
+        setOfficialHasMore(result.hasMore);
+      } catch {
+        setOfficialError(
+          typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'You are currently offline. Switch to Local & Legacy History to view saved device scores.'
+            : 'Unable to load official rankings right now. Try refreshing in a moment.'
+        );
+        setOfficialEntries([]);
+      } finally {
+        setOfficialLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (isOpen && sourceTab === 'official') {
-      void loadOfficialScores(officialMode, officialPage);
+      void loadOfficialScores(officialMode, officialPage, officialCycle);
     }
-  }, [isOpen, sourceTab, officialMode, officialPage, loadOfficialScores]);
+  }, [isOpen, sourceTab, officialMode, officialPage, officialCycle, loadOfficialScores]);
 
   const localScores = useMemo(() => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -277,7 +289,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
           {sourceTab === 'official' && (
             <button
               type="button"
-              onClick={() => void loadOfficialScores(officialMode, officialPage)}
+              onClick={() => void loadOfficialScores(officialMode, officialPage, officialCycle)}
               disabled={officialLoading}
               className="px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:text-cyan-300 hover:bg-slate-800 flex items-center gap-1.5 font-mono transition-colors"
             >
@@ -286,6 +298,43 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             </button>
           )}
         </div>
+
+        {/* Phase 5: Competitive Cycle Selector (All-Time / Weekly UTC / Monthly UTC) */}
+        {sourceTab === 'official' && (
+          <div className="px-4 py-2 border-b border-slate-800/60 bg-slate-950/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1" role="tablist" aria-label="Leaderboard Cycle">
+              {(
+                [
+                  { id: 'all_time', label: 'All-Time' },
+                  { id: 'weekly', label: 'Weekly (UTC)' },
+                  { id: 'monthly', label: 'Monthly (UTC)' },
+                ] as const
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={officialCycle === c.id}
+                  onClick={() => {
+                    soundEngine.playButtonClick();
+                    setOfficialCycle(c.id);
+                    setOfficialPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+                    officialCycle === c.id
+                      ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/40'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[11px] font-mono text-slate-400">
+              {activeCycleWindow.resetLabel}
+            </span>
+          </div>
+        )}
 
         {/* Mode Tabs & Search */}
         <div className="px-4 py-3 border-b border-slate-800/60 flex flex-wrap items-center justify-between gap-3">

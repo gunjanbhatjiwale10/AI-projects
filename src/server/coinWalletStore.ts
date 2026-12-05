@@ -30,7 +30,13 @@ import {
   formatDateKeyInTimezone,
 } from '../utils/gameplayEnhancements.ts';
 
-export type CoinTransactionType = 'milestone_reward' | 'revive_spend' | 'revive_refund';
+export type CoinTransactionType =
+  | 'milestone_reward'
+  | 'achievement_reward'
+  | 'mission_reward'
+  | 'revive_spend'
+  | 'revive_refund'
+  | 'cosmetic_purchase';
 
 export interface CoinWalletTransaction {
   transactionId: string;
@@ -137,11 +143,58 @@ export type SpendReviveOutcome =
       costCoins: number;
     };
 
+export interface CreditProgramRewardInput {
+  userId: string;
+  sessionId: string;
+  idempotencyKey: string;
+  type: 'achievement_reward' | 'mission_reward';
+  amount: number;
+  referenceId: string;
+  label: string;
+  nowMs?: number;
+}
+
+export interface CreditProgramRewardOutcome {
+  ok: boolean;
+  balance: number;
+  creditedCoins: number;
+  transaction: CoinWalletTransaction | null;
+  duplicate: boolean;
+}
+
+export interface SpendCosmeticInput {
+  userId: string;
+  itemId: string;
+  itemName: string;
+  idempotencyKey: string;
+  priceCoins: number;
+  nowMs?: number;
+}
+
+export type SpendCosmeticOutcome =
+  | {
+      ok: true;
+      balance: number;
+      priceCoins: number;
+      transaction: CoinWalletTransaction;
+      duplicate: boolean;
+    }
+  | {
+      ok: false;
+      reason: 'INSUFFICIENT_COINS' | 'ALREADY_OWNED' | 'INVALID_PRICE';
+      balance: number;
+      priceCoins: number;
+    };
+
 export interface DurableCoinWalletStore {
   getWallet(userId: string, nowMs?: number): CoinWalletSnapshot;
   creditVerifiedMilestonesAtomically(
     input: CreditVerifiedMilestonesInput
   ): CreditMilestoneRewardOutcome;
+  creditProgramRewardAtomically(
+    input: CreditProgramRewardInput
+  ): CreditProgramRewardOutcome;
+  spendCosmeticAtomically(input: SpendCosmeticInput): SpendCosmeticOutcome;
   spendReviveAtomically(input: SpendReviveInput): SpendReviveOutcome;
   refundReviveAtomically(params: {
     userId: string;
@@ -166,6 +219,8 @@ interface UserWalletRecord {
   dailyMilestoneClaims: Record<string, Record<string, number>>;
   /** Session IDs that have already completed a revive spend */
   sessionReviveTx: Record<string, string>;
+  /** Purchased cosmetic itemIds -> transactionId (prevents double-buy of same cosmetic) */
+  purchasedCosmetics: Record<string, string>;
 }
 
 interface PersistedWalletState {
@@ -199,6 +254,10 @@ function normalizeUserWallet(raw?: Partial<UserWalletRecord>): UserWalletRecord 
         : {},
     sessionReviveTx:
       raw?.sessionReviveTx && typeof raw.sessionReviveTx === 'object' ? raw.sessionReviveTx : {},
+    purchasedCosmetics:
+      raw?.purchasedCosmetics && typeof raw.purchasedCosmetics === 'object'
+        ? raw.purchasedCosmetics
+        : {},
   };
 }
 
@@ -598,6 +657,165 @@ function refundReviveInState(
   return { balance: wallet.balance, transaction: { ...tx } };
 }
 
+function creditProgramRewardInState(
+  state: PersistedWalletState,
+  input: CreditProgramRewardInput,
+  config: CoinEconomyConfigBundle
+): { outcome: CreditProgramRewardOutcome; dirty: boolean } {
+  const nowMs = input.nowMs ?? Date.now();
+  const wallet = getOrCreateUserWallet(state, input.userId);
+  const idemKey = `${input.userId}:${input.type}:${input.idempotencyKey}`;
+
+  const existingIds = state.idempotency[idemKey];
+  if (Array.isArray(existingIds) && existingIds[0]) {
+    const existingTx = findTxById(wallet, existingIds[0]);
+    if (existingTx) {
+      return {
+        outcome: {
+          ok: true,
+          balance: wallet.balance,
+          creditedCoins: existingTx.amount,
+          transaction: { ...existingTx },
+          duplicate: true,
+        },
+        dirty: false,
+      };
+    }
+  }
+
+  if (!Number.isInteger(input.amount) || input.amount <= 0) {
+    return {
+      outcome: {
+        ok: false,
+        balance: wallet.balance,
+        creditedCoins: 0,
+        transaction: null,
+        duplicate: false,
+      },
+      dirty: false,
+    };
+  }
+
+  const nextBalance = wallet.balance + input.amount;
+  const tx: CoinWalletTransaction = {
+    transactionId: makeTxId(input.type === 'achievement_reward' ? 'tx_ach' : 'tx_mis'),
+    userId: input.userId,
+    sessionId: input.sessionId,
+    idempotencyKey: input.idempotencyKey,
+    type: input.type,
+    amount: input.amount,
+    balanceAfter: nextBalance,
+    milestoneId: input.referenceId,
+    milestoneName: input.label,
+    configVersion: config.configVersion,
+    approvalStatus: config.approvalStatus,
+    createdAtMs: nowMs,
+  };
+
+  wallet.balance = nextBalance;
+  wallet.transactions.unshift(tx);
+  if (wallet.transactions.length > MAX_TRANSACTIONS_PER_USER) {
+    wallet.transactions.length = MAX_TRANSACTIONS_PER_USER;
+  }
+  state.idempotency[idemKey] = [tx.transactionId];
+
+  return {
+    outcome: {
+      ok: true,
+      balance: wallet.balance,
+      creditedCoins: input.amount,
+      transaction: { ...tx },
+      duplicate: false,
+    },
+    dirty: true,
+  };
+}
+
+function spendCosmeticInState(
+  state: PersistedWalletState,
+  input: SpendCosmeticInput,
+  config: CoinEconomyConfigBundle
+): { outcome: SpendCosmeticOutcome; dirty: boolean } {
+  const nowMs = input.nowMs ?? Date.now();
+  const wallet = getOrCreateUserWallet(state, input.userId);
+  const priceCoins = input.priceCoins;
+
+  if (!Number.isInteger(priceCoins) || priceCoins <= 0) {
+    return {
+      outcome: { ok: false, reason: 'INVALID_PRICE', balance: wallet.balance, priceCoins },
+      dirty: false,
+    };
+  }
+
+  const idemKey = `${input.userId}:cosmetic:${input.idempotencyKey}`;
+  const existingIds = state.idempotency[idemKey];
+  if (Array.isArray(existingIds) && existingIds[0]) {
+    const existingTx = findTxById(wallet, existingIds[0]);
+    if (existingTx) {
+      return {
+        outcome: {
+          ok: true,
+          balance: wallet.balance,
+          priceCoins,
+          transaction: { ...existingTx },
+          duplicate: true,
+        },
+        dirty: false,
+      };
+    }
+  }
+
+  if (wallet.purchasedCosmetics[input.itemId]) {
+    return {
+      outcome: { ok: false, reason: 'ALREADY_OWNED', balance: wallet.balance, priceCoins },
+      dirty: false,
+    };
+  }
+
+  if (wallet.balance < priceCoins) {
+    return {
+      outcome: { ok: false, reason: 'INSUFFICIENT_COINS', balance: wallet.balance, priceCoins },
+      dirty: false,
+    };
+  }
+
+  const nextBalance = wallet.balance - priceCoins;
+  const tx: CoinWalletTransaction = {
+    transactionId: makeTxId('tx_cos'),
+    userId: input.userId,
+    sessionId: `shop_${input.itemId}`,
+    idempotencyKey: input.idempotencyKey,
+    type: 'cosmetic_purchase',
+    amount: -priceCoins,
+    balanceAfter: nextBalance,
+    milestoneId: input.itemId,
+    milestoneName: input.itemName,
+    configVersion: config.configVersion,
+    approvalStatus: config.approvalStatus,
+    createdAtMs: nowMs,
+    metadata: { cosmeticOnly: true },
+  };
+
+  wallet.balance = nextBalance;
+  wallet.purchasedCosmetics[input.itemId] = tx.transactionId;
+  wallet.transactions.unshift(tx);
+  if (wallet.transactions.length > MAX_TRANSACTIONS_PER_USER) {
+    wallet.transactions.length = MAX_TRANSACTIONS_PER_USER;
+  }
+  state.idempotency[idemKey] = [tx.transactionId];
+
+  return {
+    outcome: {
+      ok: true,
+      balance: wallet.balance,
+      priceCoins,
+      transaction: { ...tx },
+      duplicate: false,
+    },
+    dirty: true,
+  };
+}
+
 function buildSnapshot(
   state: PersistedWalletState,
   userId: string,
@@ -637,6 +855,16 @@ export class MemoryCoinWalletStore implements DurableCoinWalletStore {
     input: CreditVerifiedMilestonesInput
   ): CreditMilestoneRewardOutcome {
     return creditVerifiedMilestonesInState(this.state, input, this.config).outcome;
+  }
+
+  creditProgramRewardAtomically(
+    input: CreditProgramRewardInput
+  ): CreditProgramRewardOutcome {
+    return creditProgramRewardInState(this.state, input, this.config).outcome;
+  }
+
+  spendCosmeticAtomically(input: SpendCosmeticInput): SpendCosmeticOutcome {
+    return spendCosmeticInState(this.state, input, this.config).outcome;
   }
 
   spendReviveAtomically(input: SpendReviveInput): SpendReviveOutcome {
@@ -792,6 +1020,22 @@ export class FileBackedCoinWalletStore implements DurableCoinWalletStore {
   ): CreditMilestoneRewardOutcome {
     return this.withExclusiveTransaction((state) => {
       const { outcome, dirty } = creditVerifiedMilestonesInState(state, input, this.config);
+      return { result: outcome, dirty };
+    });
+  }
+
+  creditProgramRewardAtomically(
+    input: CreditProgramRewardInput
+  ): CreditProgramRewardOutcome {
+    return this.withExclusiveTransaction((state) => {
+      const { outcome, dirty } = creditProgramRewardInState(state, input, this.config);
+      return { result: outcome, dirty };
+    });
+  }
+
+  spendCosmeticAtomically(input: SpendCosmeticInput): SpendCosmeticOutcome {
+    return this.withExclusiveTransaction((state) => {
+      const { outcome, dirty } = spendCosmeticInState(state, input, this.config);
       return { result: outcome, dirty };
     });
   }

@@ -18,6 +18,13 @@ import {
 import { cricketFeedService } from './src/server/cricketService.ts';
 import { coinWalletStore } from './src/server/coinWalletStore.ts';
 import { verifyAndCreditMilestoneReward } from './src/server/milestoneRewardService.ts';
+import { progressionStore } from './src/server/progressionStore.ts';
+import {
+  ALLOWED_TELEMETRY_EVENTS,
+  observability,
+  type AllowedTelemetryEvent,
+} from './src/server/observability.ts';
+import { buildGhostCheckpointsFromRun } from './src/utils/leaderboardCycles.ts';
 import { COIN_ECONOMY_CONFIG } from './src/config/gameplayConfig.ts';
 import type { SlowMotionEvent } from './src/utils/gameplayEnhancements.ts';
 import type { GameMode } from './src/types/tetris.ts';
@@ -165,9 +172,15 @@ const sessionReviveLimiter = createRateLimiter({
   label: 'sessions_revive',
 });
 
-// Minimal health endpoint
+const telemetryLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 120,
+  label: 'telemetry_events',
+});
+
+// Structured health endpoint with version & uptime (TR-013)
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
+  res.json(observability.getHealthSnapshot());
 });
 
 // ============================================================================
@@ -255,6 +268,7 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     });
 
     if (!result.accepted) {
+      observability.record('replay_rejected', { mode, code: result.reasonCodes[0] });
       auditSecurityEvent('score_submission_rejected', {
         uid,
         mode,
@@ -264,6 +278,7 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     }
 
     if (result.validationStatus === 'flagged') {
+      observability.record('replay_rejected', { mode, code: result.reasonCodes[0] || 'flagged' });
       auditSecurityEvent('score_submission_flagged', {
         uid,
         mode,
@@ -271,10 +286,62 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
         replayVerified: Boolean(result.replayVerified),
         reason: result.reasonCodes.join(','),
       });
+      return res.json(result);
+    }
+
+    observability.record('replay_verified', { mode });
+
+    // Record server-authoritative progression, achievements, daily missions & PB ghost (FE-009, FE-010, FE-012, FE-014, TR-003)
+    if (mode !== 'zen') {
+      const ghostCandidate =
+        Array.isArray(placements) && placements.length > 0
+          ? {
+              mode,
+              sessionId: result.sessionId,
+              verified: true,
+              finalScore: result.verifiedScore,
+              finalLines: result.lines,
+              finalElapsedMs: result.elapsedMs,
+              recordedAtMs: Date.now(),
+              checkpoints: buildGhostCheckpointsFromRun({
+                placements,
+                finalScore: result.verifiedScore,
+                finalLines: result.lines,
+                finalElapsedMs: result.elapsedMs,
+              }),
+            }
+          : null;
+
+      const progOutcome = progressionStore.recordVerifiedRun({
+        userId: uid,
+        sessionId: result.sessionId,
+        mode,
+        verifiedScore: result.verifiedScore,
+        verifiedLines: result.lines,
+        elapsedMs: result.elapsedMs,
+        quads: result.quads ?? 0,
+        tSpins: result.tSpins ?? 0,
+        maxCombo: result.maxCombo ?? 0,
+        revived: Boolean(result.revived),
+        isSprint40Complete: mode === 'sprint' && result.lines >= 40,
+        isUltra2MComplete: mode === 'ultra' && result.elapsedMs >= 118000,
+        ghostCandidate,
+      });
+
+      if (progOutcome.updatedPersonalBestGhost) {
+        observability.record('pb_ghost_updated', { mode });
+      }
+
+      return res.json({
+        ...result,
+        newlyUnlockedAchievements: progOutcome.newlyUnlockedAchievements,
+        updatedPersonalBestGhost: progOutcome.updatedPersonalBestGhost,
+      });
     }
 
     return res.json(result);
   } catch (error) {
+    observability.record('api_error', { code: 'sessions_verify' });
     console.error('Error verifying session submission:', error);
     return res.status(500).json({ error: 'Unable to verify score submission.' });
   }
@@ -335,6 +402,7 @@ app.post('/api/wallet/reward', requireAuth, walletLimiter, (req: AuthRequest, re
     }
 
     if (!result.duplicate && result.creditedCoins > 0) {
+      observability.record('milestone_credited', { mode });
       auditSecurityEvent('coin_milestone_reward_credited', {
         uid,
         sessionId: typeof body.sessionId === 'string' ? body.sessionId : '',
@@ -347,6 +415,7 @@ app.post('/api/wallet/reward', requireAuth, walletLimiter, (req: AuthRequest, re
 
     return res.json(result);
   } catch (error) {
+    observability.record('api_error', { code: 'wallet_reward' });
     console.error('Error crediting milestone coin reward:', error);
     return res.status(500).json({ ok: false, error: 'Unable to verify milestone coin reward.' });
   }
@@ -457,6 +526,7 @@ app.post('/api/sessions/revive', requireAuth, sessionReviveLimiter, (req: AuthRe
       });
     }
 
+    observability.record('revive_completed', { mode: existingSession.mode });
     auditSecurityEvent('session_revived', {
       uid,
       sessionId,
@@ -480,9 +550,227 @@ app.post('/api/sessions/revive', requireAuth, sessionReviveLimiter, (req: AuthRe
       duplicate: spend.duplicate || sessionOutcome.duplicate,
     });
   } catch (error) {
+    observability.record('revive_failed', { code: 'exception' });
     console.error('Error processing session revive:', error);
     return res.status(500).json({ ok: false, error: 'Unable to process revive request.' });
   }
+});
+
+// ============================================================================
+// Progression, Achievements, Daily Missions, Personal Stats & Cosmetic Shop API
+// (v2.0 Phases 4–6: FE-009, FE-010, FE-012, FE-013, FE-014, TR-003, TR-013)
+// ============================================================================
+app.get('/api/progression', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const snapshot = progressionStore.getProgression(uid);
+    return res.json(snapshot);
+  } catch (error) {
+    observability.record('api_error', { code: 'progression_get' });
+    console.error('Error loading progression:', error);
+    return res.status(500).json({ error: 'Unable to load player progression.' });
+  }
+});
+
+app.post('/api/progression/achievements/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const achievementId =
+      typeof req.body?.achievementId === 'string' ? req.body.achievementId.trim() : '';
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+
+    if (!achievementId || !/^[a-z0-9_\-]{3,64}$/.test(achievementId)) {
+      return res.status(400).json({ ok: false, error: 'Valid achievementId is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+
+    const result = progressionStore.claimAchievementReward({
+      userId: uid,
+      achievementId,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      const status = result.reason === 'ACHIEVEMENT_NOT_FOUND' ? 404 : 409;
+      return res.status(status).json(result);
+    }
+
+    if (!result.duplicate) {
+      observability.record('achievement_claimed', { code: achievementId });
+      auditSecurityEvent('achievement_reward_claimed', {
+        uid,
+        achievementId,
+        coins: result.creditedCoins,
+        xp: result.creditedXp,
+      });
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'achievement_claim' });
+    console.error('Error claiming achievement:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to claim achievement reward.' });
+  }
+});
+
+app.post('/api/progression/missions/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const missionId =
+      typeof req.body?.missionId === 'string' ? req.body.missionId.trim() : '';
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+
+    if (!missionId || !/^[a-z0-9_\-]{3,64}$/.test(missionId)) {
+      return res.status(400).json({ ok: false, error: 'Valid missionId is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+
+    const result = progressionStore.claimDailyMissionReward({
+      userId: uid,
+      missionId,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      const status = result.reason === 'MISSION_NOT_ACTIVE_TODAY' ? 404 : 409;
+      return res.status(status).json(result);
+    }
+
+    if (!result.duplicate) {
+      observability.record('mission_claimed', { code: missionId });
+      auditSecurityEvent('daily_mission_reward_claimed', {
+        uid,
+        missionId,
+        coins: result.creditedCoins,
+        xp: result.creditedXp,
+      });
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'mission_claim' });
+    console.error('Error claiming daily mission:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to claim daily mission reward.' });
+  }
+});
+
+app.post('/api/shop/purchase', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId.trim() : '';
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+
+    if (!itemId || !/^[a-z0-9_\-]{3,64}$/.test(itemId)) {
+      return res.status(400).json({ ok: false, error: 'Valid cosmetic itemId is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+
+    const result = progressionStore.purchaseCosmetic({
+      userId: uid,
+      itemId,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      const status =
+        result.reason === 'ITEM_NOT_FOUND'
+          ? 404
+          : result.reason === 'INSUFFICIENT_COINS'
+          ? 402
+          : 409;
+      return res.status(status).json(result);
+    }
+
+    if (!result.duplicate) {
+      observability.record('cosmetic_purchased', { code: itemId });
+      auditSecurityEvent('cosmetic_item_purchased', {
+        uid,
+        itemId,
+        balance: result.balance,
+      });
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'shop_purchase' });
+    console.error('Error purchasing cosmetic:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to complete cosmetic purchase.' });
+  }
+});
+
+app.post('/api/shop/equip', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const category = req.body?.category;
+    const applyKey = req.body?.applyKey === null ? null : typeof req.body?.applyKey === 'string' ? req.body.applyKey.trim() : undefined;
+
+    if (category !== 'theme' && category !== 'block_skin' && category !== 'board_effect') {
+      return res.status(400).json({ ok: false, error: 'Invalid cosmetic category.' });
+    }
+    if (applyKey === undefined || (applyKey !== null && !/^[a-z0-9_\-]{2,32}$/.test(applyKey))) {
+      return res.status(400).json({ ok: false, error: 'Invalid cosmetic applyKey.' });
+    }
+
+    const result = progressionStore.equipCosmetic({
+      userId: uid,
+      category,
+      applyKey,
+    });
+
+    if (!result.ok) {
+      return res.status(403).json(result);
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'shop_equip' });
+    console.error('Error equipping cosmetic:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to equip cosmetic item.' });
+  }
+});
+
+app.post('/api/telemetry/event', telemetryLimiter, (req, res) => {
+  const rawEvent = typeof req.body?.event === 'string' ? req.body.event.trim() : '';
+  if (!ALLOWED_TELEMETRY_EVENTS.has(rawEvent as AllowedTelemetryEvent)) {
+    return res.status(400).json({ ok: false, error: 'Unsupported telemetry event.' });
+  }
+  const mode = typeof req.body?.mode === 'string' && VALID_MODES.has(req.body.mode as GameMode)
+    ? req.body.mode
+    : undefined;
+  const code = typeof req.body?.code === 'string' && /^[a-zA-Z0-9_\-]{1,48}$/.test(req.body.code)
+    ? req.body.code
+    : undefined;
+
+  observability.record(rawEvent as AllowedTelemetryEvent, { mode, code });
+  return res.status(202).json({ ok: true });
+});
+
+app.get('/api/analytics/summary', requireAuth, walletLimiter, (_req: AuthRequest, res) => {
+  return res.json(observability.getAnalyticsSummary());
 });
 
 // ============================================================================

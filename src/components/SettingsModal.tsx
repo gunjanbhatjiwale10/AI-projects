@@ -5,21 +5,33 @@
 import React, { useState } from 'react';
 import { GameSettings, ThemeId } from '../types/tetris';
 import { THEMES } from '../utils/themes';
-import { X, Volume2, Music, Sliders, Smartphone, Palette, Eye, Mic, Sparkles } from 'lucide-react';
+import { X, Volume2, Music, Sliders, Smartphone, Palette, Eye, Mic, Sparkles, Lock } from 'lucide-react';
 import { soundEngine } from '../utils/soundEngine';
+import { COSMETIC_SHOP_CATALOGUE } from '../config/engagementConfig';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   settings: GameSettings;
   onUpdateSettings: (newSettings: Partial<GameSettings>) => void;
+  ownedCosmetics?: string[];
+  onOpenCosmeticShop?: () => void;
 }
+
+const SHOP_THEME_TO_ITEM_ID = new Map<string, string>(
+  COSMETIC_SHOP_CATALOGUE.filter((item) => item.category === 'theme').map((item) => [
+    item.applyKey,
+    item.id,
+  ])
+);
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
   settings,
   onUpdateSettings,
+  ownedCosmetics = [],
+  onOpenCosmeticShop,
 }) => {
   const [testingVoice, setTestingVoice] = useState(false);
 
@@ -71,19 +83,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {(Object.keys(THEMES) as ThemeId[]).map((themeKey) => {
                 const t = THEMES[themeKey];
                 const active = settings.theme === themeKey;
+                const shopItemId = SHOP_THEME_TO_ITEM_ID.get(themeKey);
+                const isLockedShopTheme = Boolean(
+                  shopItemId && !ownedCosmetics.includes(shopItemId)
+                );
                 return (
                   <button
                     key={themeKey}
-                    onClick={() => onUpdateSettings({ theme: themeKey })}
+                    type="button"
+                    onClick={() => {
+                      if (isLockedShopTheme) {
+                        onClose();
+                        onOpenCosmeticShop?.();
+                      } else {
+                        onUpdateSettings({ theme: themeKey });
+                      }
+                    }}
                     className={`p-2.5 rounded-xl border text-left flex flex-col justify-between transition-all ${
                       active
                         ? 'border-cyan-500 bg-cyan-500/10 shadow-sm'
+                        : isLockedShopTheme
+                        ? 'border-slate-800/80 bg-slate-950/40 opacity-80 hover:border-amber-500/40'
                         : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
                     }`}
                   >
-                    <span className="font-semibold text-xs text-slate-200">
-                      {t.name}
-                    </span>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-semibold text-xs text-slate-200 truncate">
+                        {t.name}
+                      </span>
+                      {isLockedShopTheme && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-amber-300 shrink-0">
+                          <Lock className="w-2.5 h-2.5" />
+                          Shop
+                        </span>
+                      )}
+                    </div>
                     <div className="flex gap-1 mt-2">
                       <span className="w-3 h-3 rounded-full" style={{ backgroundColor: t.colors.I.primary }} />
                       <span className="w-3 h-3 rounded-full" style={{ backgroundColor: t.colors.T.primary }} />
@@ -310,6 +344,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="checkbox"
                   checked={settings.hapticFeedback}
                   onChange={(e) => onUpdateSettings({ hapticFeedback: e.target.checked })}
+                  className="w-4 h-4 accent-cyan-500 rounded"
+                />
+              </label>
+
+              {/* Personal-Best Ghost Pace Comparison (FE-014) */}
+              <label className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 cursor-pointer sm:col-span-2">
+                <div>
+                  <span className="text-xs block font-medium">Personal-Best Ghost Pace HUD</span>
+                  <span className="text-[10px] text-slate-400">
+                    Compare live progress against your own best Sprint, Marathon, or Ultra run (visual only)
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.enablePersonalBestGhost !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ enablePersonalBestGhost: e.target.checked })
+                  }
                   className="w-4 h-4 accent-cyan-500 rounded"
                 />
               </label>

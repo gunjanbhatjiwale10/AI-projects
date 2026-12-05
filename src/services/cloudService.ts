@@ -41,6 +41,19 @@ import {
   type CricketPreferences,
 } from '../types/cricket';
 import { resolveApiUrl } from '../utils/runtime';
+import {
+  getLeaderboardCycleWindow,
+  isTimestampInCycle,
+  type LeaderboardCycle,
+  type LeaderboardCycleWindow,
+} from '../utils/leaderboardCycles';
+import type {
+  AchievementProgressView,
+  CosmeticLoadout,
+  ProgressionSnapshot,
+} from '../server/progressionStore';
+import type { CosmeticCategory } from '../config/engagementConfig';
+import type { AllowedTelemetryEvent } from '../server/observability';
 
 export interface ClientWalletTransaction {
   transactionId: string;
@@ -139,6 +152,41 @@ export interface OfficialLeaderboardPage {
   page: number;
   pageSize: number;
   hasMore: boolean;
+  cycle: LeaderboardCycle;
+  cycleWindow: LeaderboardCycleWindow;
+}
+
+export interface VerifiedScoreSubmissionResponse extends VerificationResult {
+  newlyUnlockedAchievements?: AchievementProgressView[];
+  updatedPersonalBestGhost?: boolean;
+}
+
+export interface ClaimRewardApiResponse {
+  ok: boolean;
+  duplicate?: boolean;
+  creditedCoins?: number;
+  creditedXp?: number;
+  balance?: number;
+  reason?: string;
+  error?: string;
+  snapshot?: ProgressionSnapshot;
+}
+
+export interface PurchaseCosmeticApiResponse {
+  ok: boolean;
+  duplicate?: boolean;
+  balance?: number;
+  reason?: string;
+  error?: string;
+  snapshot?: ProgressionSnapshot;
+}
+
+export interface EquipCosmeticApiResponse {
+  ok: boolean;
+  equippedCosmetics?: CosmeticLoadout;
+  reason?: string;
+  error?: string;
+  snapshot?: ProgressionSnapshot;
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
@@ -1092,7 +1140,7 @@ export async function verifyAndPersistCompetitiveScore(params: {
   claimedRevived?: boolean;
   isVictory: boolean;
   offlineFallback?: boolean;
-}): Promise<VerificationResult> {
+}): Promise<VerifiedScoreSubmissionResponse> {
   const endpoint = resolveApiUrl('/api/sessions/verify');
   if (!endpoint) {
     throw new Error('Remote verification server is not configured in offline-first build.');
@@ -1129,7 +1177,7 @@ export async function verifyAndPersistCompetitiveScore(params: {
     }),
   });
 
-  const verification = (await res.json()) as VerificationResult;
+  const verification = (await res.json()) as VerifiedScoreSubmissionResponse;
   if (!res.ok || !verification.accepted) {
     return verification;
   }
@@ -1176,17 +1224,20 @@ export async function verifyAndPersistCompetitiveScore(params: {
 }
 
 /**
- * Fetch Official Global Leaderboard (US-015)
+ * Fetch Official Global Leaderboard (US-015 + v2.0 Phase 5 Weekly/Monthly UTC Cycles)
  * - Strictly verified runs only (validationStatus == 'verified').
  * - Excludes Zen mode.
+ * - Filters timestamps against deterministic UTC cycle boundaries (All-Time, Weekly, Monthly).
  * - Marathon & Ultra ranked by highest verifiedScore (deterministic tie-breaker: earliest createdAt).
  * - Sprint (40L) ranked by fastest elapsedMs for 40+ line completions.
  */
 export async function fetchOfficialLeaderboard(
   mode: 'marathon' | 'sprint' | 'ultra',
   page = 1,
-  pageSize = 20
+  pageSize = 20,
+  cycle: LeaderboardCycle = 'all_time'
 ): Promise<OfficialLeaderboardPage> {
+  const cycleWindow = getLeaderboardCycleWindow(cycle);
   const scoresCol = collection(db, 'scores');
   const q = query(
     scoresCol,
@@ -1204,6 +1255,9 @@ export async function fetchOfficialLeaderboard(
       const d = docSnap.data();
       // For official Sprint rankings, require full 40-line completion
       if (mode === 'sprint' && (d.lines || 0) < 40) return;
+
+      const createdAtMs = timestampToMs(d.createdAt);
+      if (!isTimestampInCycle(createdAtMs, cycleWindow)) return;
 
       rawEntries.push({
         id: docSnap.id,
@@ -1223,7 +1277,7 @@ export async function fetchOfficialLeaderboard(
         revived: Boolean(d.revived),
         reviveCount: typeof d.reviveCount === 'number' ? d.reviveCount : d.revived ? 1 : 0,
         reviveTransactionId: typeof d.reviveTransactionId === 'string' ? d.reviveTransactionId : undefined,
-        _createdAtMs: timestampToMs(d.createdAt),
+        _createdAtMs: createdAtMs,
       });
     });
 
@@ -1247,9 +1301,148 @@ export async function fetchOfficialLeaderboard(
       page,
       pageSize,
       hasMore: startIdx + pageSize < totalCount,
+      cycle,
+      cycleWindow,
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `scores?mode=${mode}`);
+    handleFirestoreError(error, OperationType.LIST, `scores?mode=${mode}&cycle=${cycle}`);
+  }
+}
+
+// ============================================================================
+// v2.0 Phases 4–6: Server-Authoritative Progression, Achievements,
+// Daily Missions, Personal Stats, Cosmetic Shop & Privacy-Safe Telemetry
+// ============================================================================
+
+export async function fetchProgression(): Promise<ProgressionSnapshot | null> {
+  const endpoint = resolveApiUrl('/api/progression');
+  if (!endpoint) return null;
+  const token = await getActiveIdToken();
+  if (!token) return null;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as ProgressionSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function claimAchievement(
+  achievementId: string,
+  idempotencyKey: string
+): Promise<ClaimRewardApiResponse> {
+  const endpoint = resolveApiUrl('/api/progression/achievements/claim');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to claim achievements.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ achievementId, idempotencyKey }),
+    });
+    return (await res.json()) as ClaimRewardApiResponse;
+  } catch {
+    return { ok: false, error: 'Network error while claiming achievement.' };
+  }
+}
+
+export async function claimDailyMission(
+  missionId: string,
+  idempotencyKey: string
+): Promise<ClaimRewardApiResponse> {
+  const endpoint = resolveApiUrl('/api/progression/missions/claim');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to claim daily missions.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ missionId, idempotencyKey }),
+    });
+    return (await res.json()) as ClaimRewardApiResponse;
+  } catch {
+    return { ok: false, error: 'Network error while claiming daily mission.' };
+  }
+}
+
+export async function purchaseCosmeticItem(
+  itemId: string,
+  idempotencyKey: string
+): Promise<PurchaseCosmeticApiResponse> {
+  const endpoint = resolveApiUrl('/api/shop/purchase');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to unlock cosmetics.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ itemId, idempotencyKey }),
+    });
+    return (await res.json()) as PurchaseCosmeticApiResponse;
+  } catch {
+    return { ok: false, error: 'Network error while unlocking cosmetic item.' };
+  }
+}
+
+export async function equipCosmeticItem(
+  category: CosmeticCategory,
+  applyKey: string | null
+): Promise<EquipCosmeticApiResponse> {
+  const endpoint = resolveApiUrl('/api/shop/equip');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to equip cosmetics.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ category, applyKey }),
+    });
+    return (await res.json()) as EquipCosmeticApiResponse;
+  } catch {
+    return { ok: false, error: 'Network error while equipping cosmetic item.' };
+  }
+}
+
+export function sendTelemetryEvent(
+  event: AllowedTelemetryEvent,
+  meta?: { mode?: GameMode; code?: string }
+): void {
+  const endpoint = resolveApiUrl('/api/telemetry/event');
+  if (!endpoint) return;
+  try {
+    void fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event, mode: meta?.mode, code: meta?.code }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // Non-blocking telemetry
   }
 }
 

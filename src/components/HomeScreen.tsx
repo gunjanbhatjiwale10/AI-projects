@@ -28,6 +28,9 @@ import {
   Coins,
   ChevronDown,
   ChevronUp,
+  Target,
+  BarChart3,
+  Palette,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { AuthUser } from '../types/auth';
@@ -35,6 +38,7 @@ import type { CricketFeaturedResponse, CricketMatch } from '../types/cricket';
 import type { ClientMilestoneStatus } from '../services/cloudService';
 import { CricketTicker } from './CricketTicker';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
+import type { ProgressionTab } from './ProgressionHubModal';
 
 interface HomeScreenProps {
   onPlayMode: (mode: GameMode) => void;
@@ -54,6 +58,8 @@ interface HomeScreenProps {
   walletMilestones?: ClientMilestoneStatus[];
   cricketFeed?: CricketFeaturedResponse | null;
   onSelectCricketMatch?: (match: CricketMatch) => void;
+  onOpenProgression?: (tab?: ProgressionTab) => void;
+  claimableProgressionCount?: number;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -74,6 +80,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   walletMilestones = [],
   cricketFeed,
   onSelectCricketMatch,
+  onOpenProgression,
+  claimableProgressionCount = 0,
 }) => {
   const [showMilestones, setShowMilestones] = useState(false);
   const isGameboy = themeConfig.id === 'gameboy';
@@ -507,6 +515,63 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           })}
         </div>
       </div>
+
+      {/* 3b. Progression, Stats & Cosmetic Shop Quick Access (v2.0: FE-009, FE-010, FE-012, FE-013) */}
+      {onOpenProgression && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {(
+            [
+              {
+                tab: 'achievements' as const,
+                title: 'Achievements',
+                subtitle:
+                  claimableProgressionCount > 0
+                    ? `${claimableProgressionCount} reward${claimableProgressionCount > 1 ? 's' : ''} ready`
+                    : 'Verified milestones',
+                icon: Award,
+                accent: 'text-amber-400',
+              },
+              {
+                tab: 'missions' as const,
+                title: 'Daily Missions',
+                subtitle: 'UTC rotating goals',
+                icon: Target,
+                accent: 'text-cyan-400',
+              },
+              {
+                tab: 'stats' as const,
+                title: 'Personal Stats',
+                subtitle: 'Verified & local runs',
+                icon: BarChart3,
+                accent: 'text-emerald-400',
+              },
+              {
+                tab: 'shop' as const,
+                title: 'Cosmetic Shop',
+                subtitle: 'Earned coins only',
+                icon: Palette,
+                accent: 'text-purple-400',
+              },
+            ] as const
+          ).map(({ tab, title, subtitle, icon: Icon, accent }) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onOpenProgression(tab);
+              }}
+              className="p-3 rounded-xl bg-slate-900/80 hover:bg-slate-800/90 border border-slate-800 hover:border-cyan-500/40 text-left transition-colors flex items-center gap-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
+              <Icon className={`w-4 h-4 shrink-0 ${accent}`} />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-100 truncate">{title}</div>
+                <div className="text-[10px] font-mono text-slate-400 truncate">{subtitle}</div>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* 4. Bottom Quick Nav Bar */}
       <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
