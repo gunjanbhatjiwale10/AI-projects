@@ -3,6 +3,11 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "node": ">=22.0.0",
+    "bun": ">=1.4.0"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
@@ -11,13 +16,15 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "lint:rules": "eslint firestore.rules",
     "test": "vitest run",
-    "cap:add:android": "npx cap add android",
-    "cap:add:ios": "npx cap add ios",
-    "cap:assets:prepare": "mkdir -p resources && cp public/pwa-512x512.png resources/icon-only.png && cp public/pwa-maskable-512x512.png resources/icon-foreground.png && cp public/pwa-512x512.png resources/splash.png && npx capacitor-assets generate --iconBackgroundColor '#020617' --splashBackgroundColor '#020617'",
-    "cap:sync": "npm run build:mobile && npx cap sync",
-    "mobile:android": "npm run build:mobile && npx cap sync android && npx cap open android",
-    "mobile:ios": "npm run build:mobile && npx cap sync ios && npx cap open ios"
+    "test:rules:emulator": "vitest run tests/firestore.emulator.test.ts",
+    "cap:add:android": "bunx cap add android",
+    "cap:add:ios": "bunx cap add ios",
+    "cap:assets:prepare": "mkdir -p resources && cp public/pwa-512x512.png resources/icon-only.png && cp public/pwa-maskable-512x512.png resources/icon-foreground.png && cp public/pwa-512x512.png resources/splash.png && bunx capacitor-assets generate --iconBackgroundColor '#020617' --splashBackgroundColor '#020617'",
+    "cap:sync": "bun run build:mobile && bunx cap sync",
+    "mobile:android": "bun run build:mobile && bunx cap sync android && bunx cap open android",
+    "mobile:ios": "bun run build:mobile && bunx cap sync ios && bunx cap open ios"
   },
   "dependencies": {
     "@capacitor-firebase/authentication": "^8.6.0",
@@ -50,6 +57,7 @@
     "vitest": "^5.1.1"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",

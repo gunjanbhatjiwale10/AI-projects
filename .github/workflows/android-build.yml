@@ -28,11 +28,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: '22'
+
+      - name: Setup Bun 1.4
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
 
       - name: Setup Java 17 (Temurin)
         uses: actions/setup-java@v4
@@ -43,19 +47,19 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
 
       - name: Build offline-first mobile web bundle
         env:
           VITE_CAPACITOR_BUILD: 'true'
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || '' }}
-        run: npm run build:mobile
+        run: bun run build:mobile
 
       - name: Initialize Capacitor Android project (if not committed)
         run: |
           if [ ! -d "android" ]; then
-            npx cap add android
+            bunx cap add android
           fi
 
       - name: Prepare app icon & splash assets
@@ -64,7 +68,7 @@ jobs:
           cp public/pwa-512x512.png resources/icon-only.png
           cp public/pwa-maskable-512x512.png resources/icon-foreground.png
           cp public/pwa-512x512.png resources/splash.png
-          npx capacitor-assets generate --android --iconBackgroundColor '#020617' --splashBackgroundColor '#020617' || true
+          bunx capacitor-assets generate --android --iconBackgroundColor '#020617' --splashBackgroundColor '#020617' || true
 
       - name: Inject optional Firebase google-services.json
         if: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 != '' }}
@@ -74,7 +78,7 @@ jobs:
           echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
 
       - name: Sync Capacitor Android project
-        run: npx cap sync android
+        run: bunx cap sync android
 
       - name: Build Debug APK (ready to sideload & test)
         working-directory: android

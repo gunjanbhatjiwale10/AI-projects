@@ -1,7 +1,8 @@
 /**
- * Blocato® Arcade - Durable Offline Synchronization Outbox & Retry Worker (US-011)
- * Survives browser reloads via IndexedDB, retries with bounded exponential backoff,
- * enforces idempotency keys, and never blocks gameplay.
+ * Blocato® Arcade - Durable Offline Synchronization Outbox & Retry Worker (BR-014, BR-015)
+ * Survives browser reloads via IndexedDB, retries with bounded exponential backoff + jitter,
+ * enforces idempotency keys, distinguishes transient vs permanent failures, and surfaces
+ * permanent failures for explicit user action rather than silently dropping data.
  */
 
 import { auth } from '../lib/firebase';
@@ -25,12 +26,22 @@ import type { CricketPreferences } from '../types/cricket';
 import type { GameSettings, UserProfile } from '../types/tetris';
 import { updateLocalScoreVerificationStatus } from '../utils/leaderboard';
 
+export interface PermanentSyncFailure {
+  id: string;
+  type: SyncJobType;
+  payload: Record<string, unknown>;
+  reason: string;
+  failedAt: number;
+  attempts: number;
+}
+
 export interface SyncStatusSnapshot {
   online: boolean;
   pendingCount: number;
   syncing: boolean;
   lastSyncedAt: number | null;
   lastError: string | null;
+  permanentFailures: PermanentSyncFailure[];
 }
 
 type SyncListener = (status: SyncStatusSnapshot) => void;
@@ -38,10 +49,70 @@ type SyncListener = (status: SyncStatusSnapshot) => void;
 const MAX_ATTEMPTS = 8;
 const BASE_BACKOFF_MS = 2000;
 const MAX_BACKOFF_MS = 60000;
+const DEFAULT_JITTER_RATIO = 0.2;
+const PERMANENT_FAILURES_STORAGE_KEY = 'blocato_sync_permanent_failures_v1';
+const MAX_PERMANENT_FAILURES = 25;
 
-export function calculateBackoffDelayMs(attempts: number): number {
+/**
+ * Bounded exponential backoff with optional symmetric jitter (BR-015).
+ * Passing `jitterRatio: 0` yields deterministic pure powers of 2 capped at 60s.
+ * Default applies ±20% jitter clamped within [BASE_BACKOFF_MS, MAX_BACKOFF_MS].
+ */
+export function calculateBackoffDelayMs(
+  attempts: number,
+  options?: { jitterRatio?: number; randomFn?: () => number }
+): number {
   const safeAttempts = Math.max(1, attempts);
-  return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.pow(2, safeAttempts - 1));
+  const rawBase = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.pow(2, safeAttempts - 1));
+  const jitterRatio = options?.jitterRatio ?? DEFAULT_JITTER_RATIO;
+  if (jitterRatio <= 0) {
+    return rawBase;
+  }
+  const rand = (options?.randomFn ?? Math.random)();
+  const clampedRand = Math.max(0, Math.min(1, rand));
+  // Symmetric multiplier in [1 - jitterRatio, 1 + jitterRatio]
+  const multiplier = 1 + (clampedRand * 2 - 1) * jitterRatio;
+  return Math.max(BASE_BACKOFF_MS, Math.min(MAX_BACKOFF_MS, Math.round(rawBase * multiplier)));
+}
+
+/**
+ * Classifies errors that cannot succeed on blind retry (e.g., permission denied,
+ * invalid/rejected payload, or unconfigured offline-only build).
+ */
+export function isPermanentSyncError(err: unknown): boolean {
+  const message = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  if (!message) return false;
+  return (
+    message.includes('permission-denied') ||
+    message.includes('missing or insufficient permissions') ||
+    message.includes('not configured in offline-first build') ||
+    message.includes('invalid game mode') ||
+    message.includes('valid idempotencykey')
+  );
+}
+
+function loadPermanentFailures(): PermanentSyncFailure[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PERMANENT_FAILURES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_PERMANENT_FAILURES) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePermanentFailures(failures: PermanentSyncFailure[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(
+      PERMANENT_FAILURES_STORAGE_KEY,
+      JSON.stringify(failures.slice(0, MAX_PERMANENT_FAILURES))
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
 }
 
 class SyncQueueManager {
@@ -55,6 +126,7 @@ class SyncQueueManager {
     syncing: false,
     lastSyncedAt: null,
     lastError: null,
+    permanentFailures: loadPermanentFailures(),
   };
 
   init(): void {
@@ -96,6 +168,39 @@ class SyncQueueManager {
     }
   }
 
+  private recordPermanentFailure(item: SyncOutboxItem, reason: string, attempts: number): void {
+    const entry: PermanentSyncFailure = {
+      id: item.id,
+      type: item.type,
+      payload: item.payload,
+      reason,
+      failedAt: Date.now(),
+      attempts,
+    };
+    const next = [
+      entry,
+      ...this.status.permanentFailures.filter((f) => f.id !== item.id),
+    ].slice(0, MAX_PERMANENT_FAILURES);
+    savePermanentFailures(next);
+    this.updateStatus({ permanentFailures: next, lastError: reason });
+  }
+
+  dismissPermanentFailure(id: string): void {
+    const next = this.status.permanentFailures.filter((f) => f.id !== id);
+    savePermanentFailures(next);
+    this.updateStatus({
+      permanentFailures: next,
+      lastError: next.length === 0 ? null : this.status.lastError,
+    });
+  }
+
+  async retryPermanentFailure(id: string): Promise<void> {
+    const target = this.status.permanentFailures.find((f) => f.id === id);
+    if (!target) return;
+    this.dismissPermanentFailure(id);
+    await this.enqueue(target.type, target.payload, target.id);
+  }
+
   async refreshPendingCount(): Promise<number> {
     const items = await idbGetAllSyncItems();
     this.updateStatus({ pendingCount: items.length });
@@ -112,6 +217,7 @@ class SyncQueueManager {
       attempts: 0,
       nextRetryAt: Date.now(),
     };
+    // Persist to IndexedDB BEFORE reporting as queued (BR-015)
     await idbEnqueueSyncItem(item);
     await this.refreshPendingCount();
 
@@ -178,11 +284,12 @@ class SyncQueueManager {
         } catch (err) {
           const nextAttempts = item.attempts + 1;
           const message = err instanceof Error ? err.message : 'Sync failed';
+          const permanent = isPermanentSyncError(err) || nextAttempts >= MAX_ATTEMPTS;
 
-          if (nextAttempts >= MAX_ATTEMPTS) {
-            // Stop retrying permanently broken jobs without losing local IndexedDB data
+          if (permanent) {
+            // Move permanently failed job out of retry loop and surface it explicitly for user action (BR-015)
             await idbRemoveSyncItem(item.id);
-            this.updateStatus({ lastError: message });
+            this.recordPermanentFailure(item, message, nextAttempts);
           } else {
             const delay = calculateBackoffDelayMs(nextAttempts);
             const updated: SyncOutboxItem = {

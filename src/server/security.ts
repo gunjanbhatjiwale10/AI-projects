@@ -1,8 +1,11 @@
 /**
- * Blocato® Arcade - Backend Security Middleware, Bounded LRU/TTL Cache, & Rate Limiting (US-004, US-005, SEC-004, SEC-007)
+ * Blocato® Arcade - Backend Security Middleware, Cryptographic Secret Validation,
+ * Bounded LRU/TTL Cache, & Shared Rate Limiting (BR-006, BR-010, SEC-A09)
  */
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { verifyFirebaseIdToken } from '../lib/firebase-admin.ts';
@@ -11,37 +14,70 @@ export interface AuthRequest extends Request {
   user?: DecodedIdToken;
 }
 
-const MIN_SIGNING_SECRET_LENGTH = 32;
+export const MIN_SIGNING_SECRET_LENGTH = 32;
+export const MIN_SIGNING_SECRET_UNIQUE_CHARS = 10;
+
+export function hasSufficientSecretEntropy(secret: string): boolean {
+  if (secret.length < MIN_SIGNING_SECRET_LENGTH) return false;
+  const uniqueChars = new Set(secret.split('')).size;
+  return uniqueChars >= MIN_SIGNING_SECRET_UNIQUE_CHARS;
+}
 
 /**
- * Resolves the HMAC session signing secret with fail-closed enforcement in production (SEC-004).
- * - In production (`NODE_ENV === 'production'`), throws a fatal startup error if missing or < 32 chars.
- * - Outside production, generates a per-process ephemeral secret and emits a warning.
+ * Resolves the HMAC session signing secret with fail-closed enforcement in production (BR-006, SEC-A09).
+ * - In production (`NODE_ENV === 'production'`), throws a fatal startup error if missing,
+ *   shorter than 32 chars, or below minimum distinct-character entropy (10 unique chars).
+ * - Outside production, generates a per-process ephemeral secret when unset.
  */
 export function resolveSessionSigningSecret(
   env: Record<string, string | undefined> = process.env
 ): string {
-  const configured = typeof env.SESSION_SIGNING_SECRET === 'string'
-    ? env.SESSION_SIGNING_SECRET.trim()
-    : '';
+  const configured =
+    typeof env.SESSION_SIGNING_SECRET === 'string'
+      ? env.SESSION_SIGNING_SECRET.trim()
+      : '';
 
-  if (configured.length >= MIN_SIGNING_SECRET_LENGTH) {
+  if (configured.length > 0 && hasSufficientSecretEntropy(configured)) {
     return configured;
   }
 
   if (env.NODE_ENV === 'production') {
     throw new Error(
-      `FATAL SECURITY CONFIG: SESSION_SIGNING_SECRET must be set to at least ${MIN_SIGNING_SECRET_LENGTH} characters in production.`
+      `FATAL SECURITY CONFIG: SESSION_SIGNING_SECRET must be set to at least ${MIN_SIGNING_SECRET_LENGTH} high-entropy characters (>= ${MIN_SIGNING_SECRET_UNIQUE_CHARS} unique characters) in production.`
     );
   }
 
-  if (configured.length > 0 && configured.length < MIN_SIGNING_SECRET_LENGTH) {
+  if (configured.length > 0 && !hasSufficientSecretEntropy(configured)) {
     auditSecurityEvent('session_signing_secret_weak_dev', {
       minLength: MIN_SIGNING_SECRET_LENGTH,
+      minUniqueChars: MIN_SIGNING_SECRET_UNIQUE_CHARS,
     });
   }
 
   return crypto.randomBytes(32).toString('hex');
+}
+
+/**
+ * Resolves optional previous signing secret used solely for verifying receipts
+ * during zero-downtime key rotation windows (BR-006).
+ */
+export function resolvePreviousSessionSigningSecret(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const configured =
+    typeof env.SESSION_SIGNING_SECRET_PREVIOUS === 'string'
+      ? env.SESSION_SIGNING_SECRET_PREVIOUS.trim()
+      : '';
+  if (!configured) return null;
+  if (!hasSufficientSecretEntropy(configured)) {
+    if (env.NODE_ENV === 'production') {
+      throw new Error(
+        `FATAL SECURITY CONFIG: SESSION_SIGNING_SECRET_PREVIOUS does not meet minimum entropy requirements.`
+      );
+    }
+    return null;
+  }
+  return configured;
 }
 
 /**
@@ -93,46 +129,225 @@ export class BoundedTtlCache<V> {
   }
 }
 
+export interface RateLimitConsumeResult {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSec: number;
+}
+
+export interface RateLimitStore {
+  consume(
+    bucketKey: string,
+    windowMs: number,
+    maxRequests: number,
+    nowMs?: number
+  ): RateLimitConsumeResult;
+}
+
 /**
- * Sliding-window in-memory rate limiter keyed by user UID or proxy-aware req.ip (SEC-007)
+ * Process-local sliding-window rate-limit store (default for single-instance dev/unit tests)
+ */
+export class MemoryRateLimitStore implements RateLimitStore {
+  private buckets = new Map<string, number[]>();
+
+  consume(
+    bucketKey: string,
+    windowMs: number,
+    maxRequests: number,
+    nowMs: number = Date.now()
+  ): RateLimitConsumeResult {
+    const windowStart = nowMs - windowMs;
+    const history = (this.buckets.get(bucketKey) || []).filter((ts) => ts > windowStart);
+
+    if (history.length >= maxRequests) {
+      const oldestInWindow = history[0] ?? nowMs;
+      const retryAfterSec = Math.max(1, Math.ceil((oldestInWindow + windowMs - nowMs) / 1000));
+      this.buckets.set(bucketKey, history);
+      return { allowed: false, remaining: 0, retryAfterSec };
+    }
+
+    history.push(nowMs);
+    this.buckets.set(bucketKey, history);
+
+    if (this.buckets.size > 5000) {
+      for (const [k, timestamps] of this.buckets.entries()) {
+        if (timestamps.length === 0 || timestamps[timestamps.length - 1] <= windowStart) {
+          this.buckets.delete(k);
+        }
+      }
+    }
+
+    return {
+      allowed: true,
+      remaining: Math.max(0, maxRequests - history.length),
+      retryAfterSec: 0,
+    };
+  }
+}
+
+/**
+ * File-backed shared rate-limit store with exclusive lockfile + atomic temp-rename (BR-010).
+ * Allows multiple Express backend instances sharing a volume/path to enforce unified limits.
+ */
+export class FileBackedRateLimitStore implements RateLimitStore {
+  private readonly filePath: string;
+  private readonly lockPath: string;
+
+  constructor(filePath: string) {
+    this.filePath = filePath;
+    this.lockPath = `${filePath}.lock`;
+  }
+
+  private ensureDir(): void {
+    const dir = path.dirname(this.filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  private acquireLock(timeoutMs = 1500): void {
+    this.ensureDir();
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      try {
+        const fd = fs.openSync(this.lockPath, 'wx');
+        fs.writeSync(fd, `${process.pid}:${Date.now()}`);
+        fs.closeSync(fd);
+        return;
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'EEXIST') throw err;
+        try {
+          const stat = fs.statSync(this.lockPath);
+          if (Date.now() - stat.mtimeMs > 4000) {
+            fs.unlinkSync(this.lockPath);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() > deadline) {
+          throw new Error('Timed out acquiring rate limit store lock.');
+        }
+        if (typeof SharedArrayBuffer !== 'undefined') {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        }
+      }
+    }
+  }
+
+  private releaseLock(): void {
+    try {
+      fs.unlinkSync(this.lockPath);
+    } catch {
+      // Ignore already released lock
+    }
+  }
+
+  consume(
+    bucketKey: string,
+    windowMs: number,
+    maxRequests: number,
+    nowMs: number = Date.now()
+  ): RateLimitConsumeResult {
+    this.acquireLock();
+    try {
+      let buckets: Record<string, number[]> = {};
+      if (fs.existsSync(this.filePath)) {
+        try {
+          const raw = fs.readFileSync(this.filePath, 'utf8');
+          if (raw.trim()) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') {
+              buckets = parsed as Record<string, number[]>;
+            }
+          }
+        } catch {
+          buckets = {};
+        }
+      }
+
+      const windowStart = nowMs - windowMs;
+      const history = (Array.isArray(buckets[bucketKey]) ? buckets[bucketKey] : []).filter(
+        (ts) => typeof ts === 'number' && ts > windowStart
+      );
+
+      let result: RateLimitConsumeResult;
+      if (history.length >= maxRequests) {
+        const oldestInWindow = history[0] ?? nowMs;
+        const retryAfterSec = Math.max(1, Math.ceil((oldestInWindow + windowMs - nowMs) / 1000));
+        buckets[bucketKey] = history;
+        result = { allowed: false, remaining: 0, retryAfterSec };
+      } else {
+        history.push(nowMs);
+        buckets[bucketKey] = history;
+        result = {
+          allowed: true,
+          remaining: Math.max(0, maxRequests - history.length),
+          retryAfterSec: 0,
+        };
+      }
+
+      // Prune stale keys periodically
+      const keys = Object.keys(buckets);
+      if (keys.length > 2500) {
+        for (const k of keys) {
+          const arr = buckets[k];
+          if (!Array.isArray(arr) || arr.length === 0 || arr[arr.length - 1] <= windowStart) {
+            delete buckets[k];
+          }
+        }
+      }
+
+      const tmpPath = `${this.filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(buckets), { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, this.filePath);
+      return result;
+    } finally {
+      this.releaseLock();
+    }
+  }
+}
+
+let sharedDefaultRateLimitStore: RateLimitStore | null = null;
+
+function resolveDefaultRateLimitStore(): RateLimitStore {
+  if (sharedDefaultRateLimitStore) return sharedDefaultRateLimitStore;
+  const configuredPath = process.env.RATE_LIMIT_STORE_PATH?.trim();
+  sharedDefaultRateLimitStore = configuredPath
+    ? new FileBackedRateLimitStore(configuredPath)
+    : new MemoryRateLimitStore();
+  return sharedDefaultRateLimitStore;
+}
+
+/**
+ * Sliding-window rate limiter keyed by endpoint label + verified user UID or proxy-aware req.ip (BR-010).
+ * Never trusts arbitrary raw X-Forwarded-For headers directly; relies strictly on Express `trust proxy`.
  */
 export function createRateLimiter(options: {
   windowMs: number;
   maxRequests: number;
   label: string;
+  store?: RateLimitStore;
 }) {
-  const buckets = new Map<string, number[]>();
+  const store = options.store || resolveDefaultRateLimitStore();
 
   return (req: AuthRequest, res: Response, next: NextFunction) => {
-    const now = Date.now();
-    // Relies on Express `trust proxy` configuration rather than trusting arbitrary raw X-Forwarded-For headers
     const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
-    const key = req.user?.uid || clientIp;
+    const principal = req.user?.uid ? `uid:${req.user.uid}` : `ip:${clientIp}`;
+    const bucketKey = `${options.label}:${principal}`;
 
-    const windowStart = now - options.windowMs;
-    const history = (buckets.get(key) || []).filter((ts) => ts > windowStart);
+    const outcome = store.consume(bucketKey, options.windowMs, options.maxRequests);
 
-    if (history.length >= options.maxRequests) {
+    if (!outcome.allowed) {
       auditSecurityEvent('rate_limit_exceeded', {
         endpoint: options.label,
         keyType: req.user?.uid ? 'uid' : 'ip',
       });
-      res.setHeader('Retry-After', String(Math.ceil(options.windowMs / 1000)));
+      res.setHeader('Retry-After', String(outcome.retryAfterSec));
       return res.status(429).json({
         error: 'Too many requests. Please wait a moment and try again.',
       });
-    }
-
-    history.push(now);
-    buckets.set(key, history);
-
-    // Opportunistic cleanup to keep bucket count bounded
-    if (buckets.size > 5000) {
-      for (const [k, timestamps] of buckets.entries()) {
-        if (timestamps.length === 0 || timestamps[timestamps.length - 1] <= windowStart) {
-          buckets.delete(k);
-        }
-      }
     }
 
     return next();
@@ -140,7 +355,7 @@ export function createRateLimiter(options: {
 }
 
 /**
- * Firebase ID Token Authentication Middleware (never trusts client-declared UID)
+ * Firebase ID Token Authentication Middleware (never trusts client-declared UID — SEC-A02)
  */
 export async function requireAuth(
   req: AuthRequest,

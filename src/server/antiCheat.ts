@@ -1,9 +1,11 @@
 /**
- * Blocato® Arcade - Server-Side Competitive Session & Seeded Replay Anti-Cheat Engine
- * (US-013, US-014, SEC-004, SEC-005, FR-045)
- * Issues single-use session nonces + deterministic 32-bit 7-bag seeds, simulates seeded
- * piece-lock placements on a 24x10 guideline matrix, recomputes exact line-wipe (1x-4x)
- * scores, validates timing bounds, enforces idempotency, and signs verification receipts.
+ * Blocato® Arcade - Server-Side Competitive Session & Mandatory Seeded Replay Anti-Cheat Engine
+ * (BR-004, BR-005, BR-006, SEC-A04, SEC-A05, SEC-A06, SEC-A07, SEC-A08)
+ *
+ * Issues single-use session nonces + deterministic 32-bit 7-bag seeds stored in durable shared
+ * storage, enforces mandatory complete & strictly ordered seeded placement replay for all
+ * ranked modes (Marathon, Sprint, Ultra), recomputes authoritative line-wipe (1x-4x) scores,
+ * enforces atomic session consumption & idempotency, and signs verification receipts.
  */
 
 import crypto from 'node:crypto';
@@ -18,16 +20,24 @@ import {
   lockPieceToMatrix,
 } from '../utils/tetrisLogic.ts';
 import type { GameMode, Rotation, TetrominoType } from '../types/tetris.ts';
-import { resolveSessionSigningSecret } from './security.ts';
+import {
+  resolvePreviousSessionSigningSecret,
+  resolveSessionSigningSecret,
+} from './security.ts';
+import {
+  FileBackedDurableSessionStore,
+  type DurableSessionStore,
+} from './sessionStore.ts';
 
 export const RULESET_VERSION = 'line-wipe-v1';
 export const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
-export const MAX_ACTIVE_SESSIONS = 2000;
-export const MAX_IDEMPOTENCY_ENTRIES = 2000;
+export const MAX_ACTIVE_SESSIONS = 4000;
+export const MAX_IDEMPOTENCY_ENTRIES = 4000;
 export const MAX_REPLAY_PLACEMENTS = 6000;
 
 const VALID_PIECE_TYPES = new Set<TetrominoType>(['I', 'J', 'L', 'O', 'S', 'T', 'Z']);
 const VALID_ROTATIONS = new Set<Rotation>([0, 1, 2, 3]);
+const RANKED_MODES = new Set<GameMode>(['marathon', 'sprint', 'ultra']);
 
 export interface ClearEvent {
   seq: number;
@@ -101,9 +111,7 @@ export interface ReplaySimulationResult {
   reasonCodes: string[];
 }
 
-const SIGNING_SECRET = resolveSessionSigningSecret();
-
-export function signVerificationReceipt(payload: {
+export interface ReceiptSignaturePayload {
   userId: string;
   sessionId: string;
   mode: GameMode;
@@ -111,8 +119,13 @@ export function signVerificationReceipt(payload: {
   lines: number;
   elapsedMs: number;
   rulesetVersion: string;
-}): string {
-  const canonical = [
+}
+
+const SIGNING_SECRET = resolveSessionSigningSecret();
+const PREVIOUS_SIGNING_SECRET = resolvePreviousSessionSigningSecret();
+
+function buildCanonicalReceipt(payload: ReceiptSignaturePayload): string {
+  return [
     payload.userId,
     payload.sessionId,
     payload.mode,
@@ -121,17 +134,54 @@ export function signVerificationReceipt(payload: {
     payload.elapsedMs,
     payload.rulesetVersion,
   ].join('|');
+}
 
-  return crypto
-    .createHmac('sha256', SIGNING_SECRET)
-    .update(canonical)
-    .digest('hex');
+function hmacHex(secret: string, canonical: string): string {
+  return crypto.createHmac('sha256', secret).update(canonical).digest('hex');
+}
+
+export function signVerificationReceipt(
+  payload: ReceiptSignaturePayload,
+  secretOverride?: string
+): string {
+  return hmacHex(secretOverride || SIGNING_SECRET, buildCanonicalReceipt(payload));
 }
 
 /**
- * Deterministic server-side board replay against a server-issued 7-bag seed (SEC-005).
- * Validates piece sequence, hold-slot transitions, matrix collision & grounding legality,
- * 3-corner T-Spin claims, line clears, combo, B2B, and line-wipe-only scoring (1x-4x).
+ * Verifies a receipt signature against the active signing secret and optional rotation secret (BR-006).
+ * Uses constant-time comparison to prevent timing leaks.
+ */
+export function verifyReceiptSignature(
+  payload: ReceiptSignaturePayload,
+  signature: string,
+  options?: { currentSecret?: string; previousSecret?: string | null }
+): boolean {
+  if (!signature || !/^[a-f0-9]{64}$/.test(signature)) {
+    return false;
+  }
+  const canonical = buildCanonicalReceipt(payload);
+  const current = options?.currentSecret ?? SIGNING_SECRET;
+  const previous = options?.previousSecret !== undefined ? options.previousSecret : PREVIOUS_SIGNING_SECRET;
+  const providedBuf = Buffer.from(signature, 'hex');
+
+  const candidates = previous ? [current, previous] : [current];
+  for (const secret of candidates) {
+    const expectedBuf = Buffer.from(hmacHex(secret, canonical), 'hex');
+    if (
+      expectedBuf.length === providedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deterministic server-side board replay against a server-issued 7-bag seed (BR-004, SEC-A04, SEC-A05).
+ * Enforces strictly contiguous `seq === i`, piece sequence, hold-slot transitions,
+ * matrix collision & grounding legality, 3-corner T-Spin claims, line clears, combo,
+ * B2B, and line-wipe-only scoring (1x-4x).
  */
 export function replaySeededPlacements(
   seed: number,
@@ -146,6 +196,17 @@ export function replaySeededPlacements(
       level: 1,
       piecesProcessed: 0,
       reasonCodes: ['INVALID_PLACEMENTS_PAYLOAD'],
+    };
+  }
+
+  if (placements.length === 0) {
+    return {
+      valid: false,
+      score: 0,
+      lines: 0,
+      level: 1,
+      piecesProcessed: 0,
+      reasonCodes: ['EMPTY_PLACEMENTS_TRANSCRIPT'],
     };
   }
 
@@ -176,6 +237,8 @@ export function replaySeededPlacements(
     const p = placements[i];
     if (
       !p ||
+      typeof p.seq !== 'number' ||
+      !Number.isInteger(p.seq) ||
       !VALID_PIECE_TYPES.has(p.pieceType) ||
       !VALID_ROTATIONS.has(p.rotation) ||
       typeof p.x !== 'number' ||
@@ -193,6 +256,18 @@ export function replaySeededPlacements(
         level,
         piecesProcessed: i,
         reasonCodes: ['MALFORMED_PLACEMENT_EVENT'],
+      };
+    }
+
+    // Strict contiguous sequence check catches out-of-order, duplicated, or skipped placements (SEC-A05)
+    if (p.seq !== i) {
+      return {
+        valid: false,
+        score,
+        lines: totalLines,
+        level,
+        piecesProcessed: i,
+        reasonCodes: ['NON_CONTIGUOUS_PLACEMENT_SEQUENCE'],
       };
     }
 
@@ -390,33 +465,34 @@ export function recomputeScoreFromEvents(
   };
 }
 
+function buildRejectedResult(
+  sessionId: string,
+  elapsedMs: number,
+  reasonCodes: string[]
+): VerificationResult {
+  return {
+    accepted: false,
+    validationStatus: 'rejected',
+    verifiedScore: 0,
+    lines: 0,
+    level: 1,
+    elapsedMs,
+    sessionId,
+    rulesetVersion: RULESET_VERSION,
+    reasonCodes,
+    verificationSignature: 'rejected',
+    replayVerified: false,
+  };
+}
+
 export class CompetitiveSessionManager {
-  private sessions = new Map<string, CompetitiveSession>();
-  private idempotencyStore = new Map<string, VerificationResult>();
+  private readonly store: DurableSessionStore;
 
-  private pruneOldSessions(now: number): void {
-    if (this.sessions.size <= MAX_ACTIVE_SESSIONS) return;
-    for (const [id, session] of this.sessions.entries()) {
-      if (session.consumed || session.expiresAtMs < now) {
-        this.sessions.delete(id);
-      }
-      if (this.sessions.size <= MAX_ACTIVE_SESSIONS * 0.75) break;
-    }
-  }
-
-  private pruneIdempotency(): void {
-    if (this.idempotencyStore.size <= MAX_IDEMPOTENCY_ENTRIES) return;
-    const removeCount = Math.floor(MAX_IDEMPOTENCY_ENTRIES * 0.25);
-    let removed = 0;
-    for (const key of this.idempotencyStore.keys()) {
-      this.idempotencyStore.delete(key);
-      removed++;
-      if (removed >= removeCount) break;
-    }
+  constructor(store?: DurableSessionStore) {
+    this.store = store || new FileBackedDurableSessionStore();
   }
 
   startSession(userId: string, mode: GameMode, nowMs: number = Date.now()): CompetitiveSession {
-    this.pruneOldSessions(nowMs);
     const sessionId = `sess_${crypto.randomBytes(12).toString('hex')}`;
     const nonce = crypto.randomBytes(16).toString('hex');
     const seed = crypto.randomInt(1, 0xffffffff);
@@ -433,133 +509,65 @@ export class CompetitiveSessionManager {
       consumed: false,
     };
 
-    this.sessions.set(sessionId, session);
+    this.store.saveSession(session, nowMs);
     return session;
+  }
+
+  pruneExpired(nowMs: number = Date.now()): { removedSessions: number; removedReceipts: number } {
+    return this.store.pruneExpired(nowMs);
   }
 
   verifySubmission(input: VerifyRunInput, nowMs: number = Date.now()): VerificationResult {
     const idemCompositeKey = `${input.userId}:${input.idempotencyKey}`;
-    const cached = this.idempotencyStore.get(idemCompositeKey);
+    const cached = this.store.getIdempotencyReceipt(idemCompositeKey, nowMs);
     if (cached) {
       return { ...cached, replayedIdempotency: true };
     }
 
     const reasonCodes: string[] = [];
     const safeElapsedMs = Math.max(0, Math.min(86400000, Math.round(input.elapsedMs || 0)));
-
-    // 1. Validate session nonce unless explicitly submitted as an offline fallback
-    let activeSession: CompetitiveSession | undefined;
+    const isRankedMode = RANKED_MODES.has(input.mode);
+    const isOfflineFallback = Boolean(input.offlineFallback);
     let resolvedSessionId = input.sessionId || `off_${crypto.randomBytes(10).toString('hex')}`;
 
-    if (input.sessionId && !input.offlineFallback) {
-      activeSession = this.sessions.get(input.sessionId);
-      if (!activeSession) {
-        return {
-          accepted: false,
-          validationStatus: 'rejected',
-          verifiedScore: 0,
-          lines: 0,
-          level: 1,
-          elapsedMs: safeElapsedMs,
-          sessionId: resolvedSessionId,
-          rulesetVersion: RULESET_VERSION,
-          reasonCodes: ['SESSION_NOT_FOUND'],
-          verificationSignature: 'rejected',
-        };
-      }
-      if (activeSession.userId !== input.userId) {
-        return {
-          accepted: false,
-          validationStatus: 'rejected',
-          verifiedScore: 0,
-          lines: 0,
-          level: 1,
-          elapsedMs: safeElapsedMs,
-          sessionId: resolvedSessionId,
-          rulesetVersion: RULESET_VERSION,
-          reasonCodes: ['SESSION_OWNER_MISMATCH'],
-          verificationSignature: 'rejected',
-        };
-      }
-      if (activeSession.nonce !== input.nonce) {
-        return {
-          accepted: false,
-          validationStatus: 'rejected',
-          verifiedScore: 0,
-          lines: 0,
-          level: 1,
-          elapsedMs: safeElapsedMs,
-          sessionId: resolvedSessionId,
-          rulesetVersion: RULESET_VERSION,
-          reasonCodes: ['INVALID_SESSION_NONCE'],
-          verificationSignature: 'rejected',
-        };
-      }
-      if (activeSession.consumed) {
-        return {
-          accepted: false,
-          validationStatus: 'rejected',
-          verifiedScore: 0,
-          lines: 0,
-          level: 1,
-          elapsedMs: safeElapsedMs,
-          sessionId: resolvedSessionId,
-          rulesetVersion: RULESET_VERSION,
-          reasonCodes: ['SESSION_ALREADY_CONSUMED'],
-          verificationSignature: 'rejected',
-        };
-      }
-      if (nowMs > activeSession.expiresAtMs) {
-        return {
-          accepted: false,
-          validationStatus: 'rejected',
-          verifiedScore: 0,
-          lines: 0,
-          level: 1,
-          elapsedMs: safeElapsedMs,
-          sessionId: resolvedSessionId,
-          rulesetVersion: RULESET_VERSION,
-          reasonCodes: ['SESSION_EXPIRED'],
-          verificationSignature: 'rejected',
-        };
-      }
-      if (activeSession.mode !== input.mode) {
-        return {
-          accepted: false,
-          validationStatus: 'rejected',
-          verifiedScore: 0,
-          lines: 0,
-          level: 1,
-          elapsedMs: safeElapsedMs,
-          sessionId: resolvedSessionId,
-          rulesetVersion: RULESET_VERSION,
-          reasonCodes: ['SESSION_MODE_MISMATCH'],
-          verificationSignature: 'rejected',
-        };
+    // 1. Online ranked runs require a valid single-use server session and a complete placement transcript (BR-004, BR-005)
+    let activeSession: CompetitiveSession | undefined;
+
+    if (!isOfflineFallback && input.sessionId) {
+      // Pre-check mandatory ranked placements BEFORE consuming session only if malformed? No:
+      // Rejecting missing/invalid ranked placements immediately after atomic consumption prevents probing a session nonce,
+      // while idempotency stores the exact outcome if retried with the same key.
+      const consumeOutcome = this.store.consumeSessionAtomically({
+        sessionId: input.sessionId,
+        userId: input.userId,
+        nonce: input.nonce,
+        mode: input.mode,
+        nowMs,
+      });
+
+      if (!consumeOutcome.ok) {
+        return buildRejectedResult(resolvedSessionId, safeElapsedMs, [consumeOutcome.reason]);
       }
 
-      // Consume single-use session immediately
-      activeSession.consumed = true;
+      activeSession = consumeOutcome.session;
       resolvedSessionId = activeSession.sessionId;
+    } else if (!isOfflineFallback && isRankedMode) {
+      // Ranked online submission without a server-issued session is rejected
+      return buildRejectedResult(resolvedSessionId, safeElapsedMs, ['SESSION_REQUIRED_FOR_RANKED']);
     } else {
+      // Offline fallback or non-competitive Zen run without session — can NEVER be verified (SEC-A13)
       reasonCodes.push('OFFLINE_UNVERIFIED_SESSION');
     }
 
     // 2. Recompute score deterministically from line-wipe clear events
     const recomputed = recomputeScoreFromEvents(input.events, input.mode);
     if (!recomputed.validSequence) {
-      return {
-        accepted: false,
-        validationStatus: 'rejected',
-        verifiedScore: 0,
-        lines: 0,
-        level: 1,
-        elapsedMs: safeElapsedMs,
-        sessionId: resolvedSessionId,
-        rulesetVersion: RULESET_VERSION,
-        reasonCodes: [...reasonCodes, ...recomputed.reasonCodes],
-        verificationSignature: 'rejected',
-      };
+      const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, [
+        ...reasonCodes,
+        ...recomputed.reasonCodes,
+      ]);
+      this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
+      return rejected;
     }
 
     let authoritativeScore = recomputed.score;
@@ -567,32 +575,68 @@ export class CompetitiveSessionManager {
     let authoritativeLevel = recomputed.level;
     let replayVerified = false;
 
-    // 2b. Deterministic seeded board replay verification when placements transcript is supplied (SEC-005)
-    if (activeSession && Array.isArray(input.placements) && input.placements.length > 0) {
+    // 2b. Mandatory deterministic seeded board replay for ranked online sessions (BR-004, SEC-A04, SEC-A05)
+    if (isRankedMode && !isOfflineFallback && activeSession) {
+      if (!Array.isArray(input.placements) || input.placements.length === 0) {
+        const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, [
+          'MISSING_RANKED_PLACEMENTS',
+        ]);
+        this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
+        return rejected;
+      }
+
       const replay = replaySeededPlacements(activeSession.seed, input.mode, input.placements);
       if (!replay.valid) {
-        reasonCodes.push(...replay.reasonCodes);
-      } else {
+        const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, replay.reasonCodes);
+        this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
+        return rejected;
+      }
+
+      // Catch truncated placement transcripts where client reports more dropped pieces than replayed (SEC-A05)
+      if (input.piecesDropped > replay.piecesProcessed) {
+        const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, [
+          'TRUNCATED_PLACEMENT_TRANSCRIPT',
+        ]);
+        this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
+        return rejected;
+      }
+
+      replayVerified = true;
+      authoritativeScore = replay.score;
+      authoritativeLines = replay.lines;
+      authoritativeLevel = replay.level;
+
+      if (input.events.length > 0 && replay.score !== recomputed.score) {
+        reasonCodes.push('REPLAY_SCORE_MISMATCH');
+      }
+      if (input.events.length > 0 && replay.lines !== recomputed.lines) {
+        reasonCodes.push('REPLAY_LINES_MISMATCH');
+      }
+      if (input.piecesDropped !== replay.piecesProcessed) {
+        reasonCodes.push('PIECES_MISMATCH_DETECTED');
+      }
+    } else if (activeSession && Array.isArray(input.placements) && input.placements.length > 0) {
+      // Optional replay validation for Zen mode when placements are supplied
+      const replay = replaySeededPlacements(activeSession.seed, input.mode, input.placements);
+      if (replay.valid) {
         replayVerified = true;
         authoritativeScore = replay.score;
         authoritativeLines = replay.lines;
         authoritativeLevel = replay.level;
-
-        if (replay.score !== recomputed.score) {
-          reasonCodes.push('REPLAY_SCORE_MISMATCH');
-        }
-        if (replay.lines !== recomputed.lines) {
-          reasonCodes.push('REPLAY_LINES_MISMATCH');
-        }
+      } else {
+        reasonCodes.push(...replay.reasonCodes);
       }
     }
 
-    // 3. Detect client score or line tampering
+    // 3. Detect client score, line, or level tampering against authoritative server replay
     if (input.claimedScore !== authoritativeScore) {
       reasonCodes.push('SCORE_MISMATCH_DETECTED');
     }
     if (input.claimedLines !== authoritativeLines) {
       reasonCodes.push('LINES_MISMATCH_DETECTED');
+    }
+    if (typeof input.claimedLevel === 'number' && input.claimedLevel !== authoritativeLevel) {
+      reasonCodes.push('LEVEL_MISMATCH_DETECTED');
     }
 
     // 4. Mode eligibility & timing plausibility bounds
@@ -622,7 +666,7 @@ export class CompetitiveSessionManager {
       }
     }
 
-    const isVerified = reasonCodes.length === 0;
+    const isVerified = reasonCodes.length === 0 && replayVerified && isRankedMode && !isOfflineFallback;
     const validationStatus: 'verified' | 'flagged' = isVerified ? 'verified' : 'flagged';
 
     const verificationSignature = isVerified
@@ -651,8 +695,7 @@ export class CompetitiveSessionManager {
       replayVerified,
     };
 
-    this.pruneIdempotency();
-    this.idempotencyStore.set(idemCompositeKey, result);
+    this.store.saveIdempotencyReceipt(idemCompositeKey, result, nowMs);
     return result;
   }
 }

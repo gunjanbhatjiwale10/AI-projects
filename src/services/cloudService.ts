@@ -21,7 +21,6 @@ import {
   deleteUser,
   sendEmailVerification,
   sendPasswordResetEmail,
-  signOut,
   User as FirebaseUser,
 } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -716,46 +715,149 @@ export async function resendAccountEmailVerification(): Promise<void> {
   await sendEmailVerification(auth.currentUser);
 }
 
+export interface AccountDeletionResult {
+  status: 'completed' | 'requires_reauth' | 'partial_retry_needed';
+  authDeleted: boolean;
+  deletionRequestedRecorded: boolean;
+  failedSteps: string[];
+  message: string;
+}
+
+export interface AccountDeletionAdapter {
+  recordDeletionRequested: () => Promise<boolean>;
+  deleteUserOwnedDocs: () => Promise<string[]>;
+  deleteAuthIdentity: () => Promise<void>;
+}
+
 /**
- * Confirmed Account Deletion (US-009):
- * Marks /users/{uid} as deleted, removes public profile & private settings, revokes auth session.
+ * Pure, resumable account deletion workflow (BR-008, SEC-A11):
+ * 1. Records `deletion_requested` BEFORE any destructive operations.
+ * 2. Deletes user-owned profile and private documents, tracking any failures explicitly.
+ * 3. Attempts Firebase Auth identity deletion; if `auth/requires-recent-login` occurs,
+ *    leaves the account in `deletion_requested` so the user can reauthenticate and resume
+ *    without ever falsely claiming completion.
  */
-export async function deleteAccountAndData(): Promise<{ authDeleted: boolean }> {
+export async function executeResumableAccountDeletion(
+  adapter: AccountDeletionAdapter
+): Promise<AccountDeletionResult> {
+  let deletionRequestedRecorded = false;
+  try {
+    deletionRequestedRecorded = await adapter.recordDeletionRequested();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Unable to record deletion request.';
+    return {
+      status: 'partial_retry_needed',
+      authDeleted: false,
+      deletionRequestedRecorded: false,
+      failedSteps: ['record_deletion_requested'],
+      message: `Could not start account deletion (${detail}). No data was finalized; please retry.`,
+    };
+  }
+
+  const failedSteps = await adapter.deleteUserOwnedDocs();
+  if (failedSteps.length > 0) {
+    return {
+      status: 'partial_retry_needed',
+      authDeleted: false,
+      deletionRequestedRecorded,
+      failedSteps,
+      message:
+        'Some cloud profile or preference records could not be deleted yet. Your deletion request is saved — please retry to finish cleanup.',
+    };
+  }
+
+  try {
+    await adapter.deleteAuthIdentity();
+    return {
+      status: 'completed',
+      authDeleted: true,
+      deletionRequestedRecorded,
+      failedSteps: [],
+      message: 'Your account, public profile, and private settings have been permanently deleted.',
+    };
+  } catch (error: unknown) {
+    const code = (error as { code?: string })?.code || '';
+    if (code === 'auth/requires-recent-login') {
+      return {
+        status: 'requires_reauth',
+        authDeleted: false,
+        deletionRequestedRecorded,
+        failedSteps: ['delete_auth_identity'],
+        message:
+          'Recent sign-in required: your deletion request has been recorded and your profile/settings were removed, but your login identity is still active. Sign out, sign back in, and click Confirm Permanent Deletion again to finish.',
+      };
+    }
+
+    const detail = error instanceof Error ? error.message : 'Authentication deletion failed.';
+    return {
+      status: 'partial_retry_needed',
+      authDeleted: false,
+      deletionRequestedRecorded,
+      failedSteps: ['delete_auth_identity'],
+      message: `Account deletion did not finish (${detail}). Your deletion request remains active — please retry.`,
+    };
+  }
+}
+
+/**
+ * Confirmed Account Deletion (BR-008, SEC-A11):
+ * Records `deletion_requested` first, removes public profile & private subcollection docs,
+ * then deletes Firebase Auth identity. Never claims completion if a step fails or requires reauth.
+ */
+export async function deleteAccountAndData(): Promise<AccountDeletionResult> {
   const fbUser = auth.currentUser;
   if (!fbUser) {
     throw new Error('You must be signed in to delete your account.');
   }
 
   const uid = fbUser.uid;
-  if (fbUser.emailVerified) {
+  const isVerified = Boolean(fbUser.emailVerified);
+
+  const safeDeleteDoc = async (pathLabel: string, ref: ReturnType<typeof doc>): Promise<string | null> => {
     try {
+      await deleteDoc(ref);
+      return null;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'not-found') return null;
+      return pathLabel;
+    }
+  };
+
+  return executeResumableAccountDeletion({
+    async recordDeletionRequested() {
+      if (!isVerified) return false;
       const userRef = doc(db, 'users', uid);
       const userSnap = await getDoc(userRef);
-      if (userSnap.exists()) {
-        await updateDoc(userRef, {
-          accountStatus: 'deleted',
-          phoneNumber: '',
-          updatedAt: serverTimestamp(),
-        });
+      if (!userSnap.exists()) return false;
+      const currentStatus = userSnap.data()?.accountStatus;
+      if (currentStatus === 'deleted') return true;
+      await updateDoc(userRef, {
+        accountStatus: 'deletion_requested',
+        phoneNumber: '',
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    },
+    async deleteUserOwnedDocs() {
+      if (!isVerified) return [];
+      const targets: Array<[string, ReturnType<typeof doc>]> = [
+        [`profiles/${uid}`, doc(db, 'profiles', uid)],
+        [`users/${uid}/private/settings`, doc(db, 'users', uid, 'private', 'settings')],
+        [`users/${uid}/private/daily_challenge`, doc(db, 'users', uid, 'private', 'daily_challenge')],
+        [`users/${uid}/private/cricketPreferences`, doc(db, 'users', uid, 'private', 'cricketPreferences')],
+      ];
+      const failed: string[] = [];
+      for (const [label, ref] of targets) {
+        const failure = await safeDeleteDoc(label, ref);
+        if (failure) failed.push(failure);
       }
-      await deleteDoc(doc(db, 'profiles', uid)).catch(() => {});
-      await deleteDoc(doc(db, 'users', uid, 'private', 'settings')).catch(() => {});
-      await deleteDoc(doc(db, 'users', uid, 'private', 'cricketPreferences')).catch(() => {});
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
-    }
-  }
-
-  let authDeleted = false;
-  try {
-    await deleteUser(fbUser);
-    authDeleted = true;
-  } catch {
-    // If Firebase requires recent login for deleteUser, sign out immediately after marking deleted
-    await signOut(auth);
-  }
-
-  return { authDeleted };
+      return failed;
+    },
+    async deleteAuthIdentity() {
+      await deleteUser(fbUser);
+    },
+  });
 }
 
 // ============================================================================

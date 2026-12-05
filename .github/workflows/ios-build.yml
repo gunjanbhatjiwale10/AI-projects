@@ -23,25 +23,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: '22'
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Setup Bun 1.4
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
 
       - name: Build offline-first mobile web bundle
         env:
           VITE_CAPACITOR_BUILD: 'true'
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || '' }}
-        run: npm run build:mobile
+        run: bun run build:mobile
 
       - name: Initialize Capacitor iOS project (if not committed)
         run: |
           if [ ! -d "ios" ]; then
-            npx cap add ios
+            bunx cap add ios
           fi
 
       - name: Prepare iOS app icon & splash assets
@@ -49,7 +53,7 @@ jobs:
           mkdir -p resources
           cp public/pwa-512x512.png resources/icon-only.png
           cp public/pwa-512x512.png resources/splash.png
-          npx capacitor-assets generate --ios --iconBackgroundColor '#020617' --splashBackgroundColor '#020617' || true
+          bunx capacitor-assets generate --ios --iconBackgroundColor '#020617' --splashBackgroundColor '#020617' || true
 
       - name: Inject optional Firebase GoogleService-Info.plist
         if: ${{ secrets.IOS_GOOGLE_SERVICE_INFO_PLIST_BASE64 != '' }}
@@ -59,7 +63,7 @@ jobs:
           echo "$IOS_GOOGLE_SERVICE_INFO_PLIST_BASE64" | base64 --decode > ios/App/App/GoogleService-Info.plist
 
       - name: Sync Capacitor iOS project & CocoaPods
-        run: npx cap sync ios
+        run: bunx cap sync ios
 
       - name: Build unsigned iOS Simulator App (verifies native Xcode compilation)
         working-directory: ios/App

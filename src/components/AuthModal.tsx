@@ -23,6 +23,7 @@ import {
   signUpWithEmailAccount,
 } from '../utils/auth';
 import { soundEngine } from '../utils/soundEngine';
+import { getPlatformName, isNativeApp } from '../utils/runtime';
 import {
   X as CloseIcon,
   Mail,
@@ -97,6 +98,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   if (!isOpen) return null;
 
   const isGameboy = themeConfig.id === 'gameboy';
+  const nativeMobile = isNativeApp();
+  const platformName = getPlatformName();
+  const showAppleOnCurrentPlatform = !nativeMobile || platformName === 'ios';
+  const showFacebookAndXOnCurrentPlatform = !nativeMobile;
 
   const handleCopyDomain = async () => {
     if (!unauthorizedDomain) return;
@@ -455,47 +460,79 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </span>
                 </button>
 
-                {/* Additional Release-1 Social Providers: Apple, Facebook, X (OD-01) */}
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleOAuthSignIn('apple', 'Apple', signInWithAppleAccount)}
-                    disabled={loading}
-                    className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-slate-950 hover:bg-slate-800 text-white border-slate-700 disabled:opacity-60"
-                  >
-                    <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z" />
-                    </svg>
-                    <span>{activeOAuthProvider === 'apple' ? '...' : 'Apple'}</span>
-                  </button>
+                {/* Platform-truthful social providers (BR-012):
+                    - Web: Google, Apple, Facebook, X
+                    - Native iOS: Google + Apple (Facebook/X deferred on native mobile)
+                    - Native Android: Google (Apple/Facebook/X deferred on native Android) */}
+                {showFacebookAndXOnCurrentPlatform ? (
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOAuthSignIn('apple', 'Apple', signInWithAppleAccount)}
+                      disabled={loading}
+                      className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-slate-950 hover:bg-slate-800 text-white border-slate-700 disabled:opacity-60"
+                    >
+                      <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z" />
+                      </svg>
+                      <span>{activeOAuthProvider === 'apple' ? '...' : 'Apple'}</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => handleOAuthSignIn('facebook', 'Facebook', signInWithFacebookAccount)}
-                    disabled={loading}
-                    className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-[#1877F2]/20 hover:bg-[#1877F2]/30 text-blue-200 border-[#1877F2]/50 disabled:opacity-60"
-                  >
-                    <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M24 12.07C24 5.41 18.63 0 12 0S0 5.41 0 12.07c0 6.02 4.39 11.01 10.13 11.93v-8.44H7.08v-3.49h3.05V9.41c0-3.02 1.79-4.69 4.53-4.69 1.31 0 2.69.24 2.69.24v2.97h-1.52c-1.49 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.49h-2.8V24C19.61 23.08 24 18.09 24 12.07z" />
-                    </svg>
-                    <span>{activeOAuthProvider === 'facebook' ? '...' : 'Facebook'}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOAuthSignIn('facebook', 'Facebook', signInWithFacebookAccount)}
+                      disabled={loading}
+                      className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-[#1877F2]/20 hover:bg-[#1877F2]/30 text-blue-200 border-[#1877F2]/50 disabled:opacity-60"
+                    >
+                      <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M24 12.07C24 5.41 18.63 0 12 0S0 5.41 0 12.07c0 6.02 4.39 11.01 10.13 11.93v-8.44H7.08v-3.49h3.05V9.41c0-3.02 1.79-4.69 4.53-4.69 1.31 0 2.69.24 2.69.24v2.97h-1.52c-1.49 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.49h-2.8V24C19.61 23.08 24 18.09 24 12.07z" />
+                      </svg>
+                      <span>{activeOAuthProvider === 'facebook' ? '...' : 'Facebook'}</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => handleOAuthSignIn('twitter', 'X', signInWithTwitterAccount)}
-                    disabled={loading}
-                    className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-slate-950 hover:bg-slate-800 text-slate-100 border-slate-700 disabled:opacity-60"
-                  >
-                    <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-                    </svg>
-                    <span>{activeOAuthProvider === 'twitter' ? '...' : 'X'}</span>
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => handleOAuthSignIn('twitter', 'X', signInWithTwitterAccount)}
+                      disabled={loading}
+                      className="py-2.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors min-h-[44px] bg-slate-950 hover:bg-slate-800 text-slate-100 border-slate-700 disabled:opacity-60"
+                    >
+                      <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                      </svg>
+                      <span>{activeOAuthProvider === 'twitter' ? '...' : 'X'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {showAppleOnCurrentPlatform && (
+                      <button
+                        type="button"
+                        onClick={() => handleOAuthSignIn('apple', 'Apple', signInWithAppleAccount)}
+                        disabled={loading}
+                        className="w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors min-h-[44px] bg-slate-950 hover:bg-slate-800 text-white border-slate-700 disabled:opacity-60"
+                      >
+                        <svg className="w-4 h-4 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z" />
+                        </svg>
+                        <span>
+                          {activeOAuthProvider === 'apple' ? 'Connecting to Apple...' : 'Continue with Apple'}
+                        </span>
+                      </button>
+                    )}
+                    <p className="text-[11px] text-slate-400 text-center leading-snug">
+                      Facebook and X sign-in are web-only in this build (deferred on native mobile).
+                    </p>
+                  </div>
+                )}
 
                 <p className="text-[11px] text-slate-400 text-center leading-snug pt-0.5">
-                  By continuing with Google, Apple, Facebook, or X, you agree to the{' '}
+                  By continuing with{' '}
+                  {showFacebookAndXOnCurrentPlatform
+                    ? 'Google, Apple, Facebook, or X'
+                    : showAppleOnCurrentPlatform
+                    ? 'Google or Apple'
+                    : 'Google'}
+                  , you agree to the{' '}
                   <button
                     type="button"
                     onClick={() => setShowTermsDetails((prev) => !prev)}
@@ -707,7 +744,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* Footer */}
         <div className="p-3 bg-slate-950/60 border-t border-slate-800 text-center text-[10px] text-slate-500 font-mono">
-          BLOCATO<span className="text-amber-500">®</span> IDENTITY · Google · Apple · Facebook · X · Email
+          BLOCATO<span className="text-amber-500">®</span> IDENTITY ·{' '}
+          {showFacebookAndXOnCurrentPlatform
+            ? 'Google · Apple · Facebook · X · Email'
+            : showAppleOnCurrentPlatform
+            ? 'Google · Apple · Email'
+            : 'Google · Email'}
         </div>
       </div>
     </div>

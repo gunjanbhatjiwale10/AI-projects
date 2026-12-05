@@ -1,0 +1,73 @@
+name: CI — Build, Tests & Firestore Rules Emulator (Blocato Arcade)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify-web-and-tests:
+    name: Typecheck, Unit/Integration Tests & Web/Mobile Builds
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun 1.4
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: bun run lint
+
+      - name: Lint Firestore security rules
+        run: bun run lint:rules
+
+      - name: Run Vitest unit & integration test suite
+        run: bun run test
+
+      - name: Build production web & PWA bundle
+        run: bun run build
+
+      - name: Build Capacitor offline-first mobile bundle
+        run: bun run build:mobile
+
+  firestore-rules-emulator:
+    name: Firebase Emulator Security Rules Suite (BR-009)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun 1.4
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Setup Java 17 (Temurin) for Firebase Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Execute live Firestore Emulator security rules tests
+        run: bunx firebase-tools emulators:exec --only firestore --project demo-blocato-rules "bun run test:rules:emulator"

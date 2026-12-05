@@ -352,12 +352,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') return;
     setAccountBusy(true);
     setAccountError(null);
+    setAccountMessage(null);
     try {
-      await deleteAccountAndData();
-      setShowDeleteConfirm(false);
-      setDeleteConfirmText('');
-      onAccountDeleted?.();
-      onClose();
+      const result = await deleteAccountAndData();
+      if (result.status === 'completed') {
+        setShowDeleteConfirm(false);
+        setDeleteConfirmText('');
+        onAccountDeleted?.();
+        onClose();
+      } else {
+        // Never claim completion if deletion requires recent reauth or hit a partial failure (BR-008, SEC-A11)
+        setAccountError(result.message);
+      }
     } catch (err) {
       setAccountError(err instanceof Error ? err.message : 'Account deletion failed. Please try again.');
     } finally {
@@ -1181,6 +1187,40 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             ? `${syncStatus.pendingCount} pending`
                             : 'Synced'}
                         </span>
+                      </div>
+                    )}
+                    {syncStatus && syncStatus.permanentFailures.length > 0 && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                        <div className="text-amber-300 font-semibold">
+                          Sync Action Needed ({syncStatus.permanentFailures.length})
+                        </div>
+                        {syncStatus.permanentFailures.slice(0, 3).map((failure) => (
+                          <div
+                            key={failure.id}
+                            className="flex items-center justify-between gap-2 text-[11px] bg-slate-950/60 px-2.5 py-1.5 rounded-lg border border-slate-800"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-mono text-slate-200 truncate">{failure.type}</div>
+                              <div className="text-slate-400 truncate">{failure.reason}</div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void syncQueue.retryPermanentFailure(failure.id)}
+                                className="px-2 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 font-semibold"
+                              >
+                                Retry
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => syncQueue.dismissPermanentFailure(failure.id)}
+                                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>

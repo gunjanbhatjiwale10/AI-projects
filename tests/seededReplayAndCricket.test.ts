@@ -223,7 +223,11 @@ describe('Security Hardening (SEC-004)', () => {
       resolveSessionSigningSecret({ NODE_ENV: 'production', SESSION_SIGNING_SECRET: 'too_short_123' })
     ).toThrow(/SESSION_SIGNING_SECRET/);
 
-    const strongSecret = 'a'.repeat(32);
+    expect(() =>
+      resolveSessionSigningSecret({ NODE_ENV: 'production', SESSION_SIGNING_SECRET: 'a'.repeat(32) })
+    ).toThrow(/SESSION_SIGNING_SECRET/);
+
+    const strongSecret = 'BlocatoProdSecret_2026!9a8b7c6d5e4f3g2h';
     expect(
       resolveSessionSigningSecret({ NODE_ENV: 'production', SESSION_SIGNING_SECRET: strongSecret })
     ).toBe(strongSecret);
