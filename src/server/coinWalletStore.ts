@@ -34,6 +34,11 @@ export type CoinTransactionType =
   | 'milestone_reward'
   | 'achievement_reward'
   | 'mission_reward'
+  | 'lucky_draw_reward'
+  | 'streak_reward'
+  | 'treasure_trail_reward'
+  | 'tournament_reward'
+  | 'event_reward'
   | 'revive_spend'
   | 'revive_refund'
   | 'cosmetic_purchase';
@@ -143,14 +148,26 @@ export type SpendReviveOutcome =
       costCoins: number;
     };
 
+export type ProgramRewardType =
+  | 'achievement_reward'
+  | 'mission_reward'
+  | 'lucky_draw_reward'
+  | 'streak_reward'
+  | 'treasure_trail_reward'
+  | 'tournament_reward'
+  | 'event_reward';
+
 export interface CreditProgramRewardInput {
   userId: string;
   sessionId: string;
   idempotencyKey: string;
-  type: 'achievement_reward' | 'mission_reward';
+  type: ProgramRewardType;
   amount: number;
   referenceId: string;
   label: string;
+  featureVersion?: string;
+  eligibilityEvidence?: string;
+  eventId?: string;
   nowMs?: number;
 }
 
@@ -696,9 +713,19 @@ function creditProgramRewardInState(
     };
   }
 
+  const prefixMap: Record<ProgramRewardType, string> = {
+    achievement_reward: 'tx_ach',
+    mission_reward: 'tx_mis',
+    lucky_draw_reward: 'tx_drw',
+    streak_reward: 'tx_str',
+    treasure_trail_reward: 'tx_trl',
+    tournament_reward: 'tx_trn',
+    event_reward: 'tx_evt',
+  };
+
   const nextBalance = wallet.balance + input.amount;
   const tx: CoinWalletTransaction = {
-    transactionId: makeTxId(input.type === 'achievement_reward' ? 'tx_ach' : 'tx_mis'),
+    transactionId: makeTxId(prefixMap[input.type] || 'tx_rew'),
     userId: input.userId,
     sessionId: input.sessionId,
     idempotencyKey: input.idempotencyKey,
@@ -707,9 +734,14 @@ function creditProgramRewardInState(
     balanceAfter: nextBalance,
     milestoneId: input.referenceId,
     milestoneName: input.label,
-    configVersion: config.configVersion,
+    configVersion: input.featureVersion || config.configVersion,
     approvalStatus: config.approvalStatus,
     createdAtMs: nowMs,
+    metadata: {
+      ...(input.eventId ? { eventId: input.eventId } : {}),
+      ...(input.eligibilityEvidence ? { eligibilityEvidence: input.eligibilityEvidence } : {}),
+      status: 'committed',
+    },
   };
 
   wallet.balance = nextBalance;

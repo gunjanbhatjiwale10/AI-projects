@@ -62,6 +62,7 @@ import { syncQueue, type SyncStatusSnapshot } from './sync/syncQueue';
 import {
   claimGameCoinReward,
   fetchCoinWallet,
+  fetchLiveOpsSnapshot,
   fetchProgression,
   loadCricketPreferencesFromCloud,
   requestSessionRevive,
@@ -69,6 +70,7 @@ import {
   startCompetitiveSession,
   type ActiveCompetitiveSession,
   type ClientCoinRewardResponse,
+  type ClientLiveOpsSnapshot,
   type ClientMilestoneStatus,
 } from './services/cloudService';
 import type { ClearEvent, PiecePlacement } from './server/antiCheat';
@@ -120,7 +122,7 @@ import { ScoreShareModal } from './components/ScoreShareModal';
 import { SettingsModal } from './components/SettingsModal';
 import { HowToPlayModal } from './components/HowToPlayModal';
 import { InstallAppModal } from './components/InstallAppModal';
-import { HomeScreen } from './components/HomeScreen';
+import { HomeScreen, type HomeLiveOpsSummary } from './components/HomeScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { DailyChallengeModal } from './components/DailyChallengeModal';
 import { TermsModal } from './components/TermsModal';
@@ -285,10 +287,11 @@ export default function App() {
   const [previousBestScore, setPreviousBestScore] = useState<number>(0);
   const [sessionUnlockedBadges, setSessionUnlockedBadges] = useState<Badge[]>([]);
 
-  // v2.0 Engagement, Progression, Cosmetic Shop & Personal-Best Ghost State (FE-009..FE-014)
+  // v2.0 / v2.1 Engagement, Progression, Live-Ops, Cosmetic Shop & Personal-Best Ghost State
   const [progressionSnapshot, setProgressionSnapshot] = useState<ProgressionSnapshot | null>(null);
+  const [liveOpsSnapshot, setLiveOpsSnapshot] = useState<ClientLiveOpsSnapshot | null>(null);
   const [isProgressionOpen, setIsProgressionOpen] = useState(false);
-  const [progressionInitialTab, setProgressionInitialTab] = useState<ProgressionTab>('achievements');
+  const [progressionInitialTab, setProgressionInitialTab] = useState<ProgressionTab>('lucky_draw');
   const [newlyUnlockedAchievements, setNewlyUnlockedAchievements] = useState<AchievementProgressView[]>([]);
   const [localGhostVersion, setLocalGhostVersion] = useState(0);
   const progressionRef = useRef<ProgressionSnapshot | null>(null);
@@ -401,6 +404,13 @@ export default function App() {
               }
             })
             .catch(() => {});
+          void fetchLiveOpsSnapshot()
+            .then((liveOps) => {
+              if (liveOps) {
+                setLiveOpsSnapshot(liveOps);
+              }
+            })
+            .catch(() => {});
           void loadCricketPreferencesFromCloud()
             .then((cloudPrefs) => {
               if (cloudPrefs) {
@@ -420,6 +430,7 @@ export default function App() {
         setWalletBalance(null);
         setWalletMilestones([]);
         setProgressionSnapshot(null);
+        setLiveOpsSnapshot(null);
         setNewlyUnlockedAchievements([]);
       }
     });
@@ -1136,8 +1147,8 @@ export default function App() {
           isVictory,
           offlineFallback: !session,
         })
-        .then(() => fetchProgression())
-        .then((updatedProg) => {
+        .then(() => Promise.all([fetchProgression(), fetchLiveOpsSnapshot()]))
+        .then(([updatedProg, updatedLiveOps]) => {
           if (updatedProg) {
             setProgressionSnapshot(updatedProg);
             const freshUnlocked = updatedProg.achievements.filter(
@@ -1146,6 +1157,9 @@ export default function App() {
             if (freshUnlocked.length > 0) {
               setNewlyUnlockedAchievements(freshUnlocked);
             }
+          }
+          if (updatedLiveOps) {
+            setLiveOpsSnapshot(updatedLiveOps);
           }
         })
         .catch(() => {});
@@ -1739,10 +1753,11 @@ export default function App() {
     activeSessionRef.current = null;
     setWalletBalance(null);
     setProgressionSnapshot(null);
+    setLiveOpsSnapshot(null);
     setNewlyUnlockedAchievements([]);
   }, []);
 
-  const openProgressionHub = useCallback((tab: ProgressionTab = 'achievements') => {
+  const openProgressionHub = useCallback((tab: ProgressionTab = 'lucky_draw') => {
     setProgressionInitialTab(tab);
     setIsProgressionOpen(true);
   }, []);
@@ -1751,6 +1766,26 @@ export default function App() {
     ? progressionSnapshot.achievements.filter((a) => a.unlocked && !a.claimed).length +
       progressionSnapshot.dailyMissions.filter((m) => m.completed && !m.claimed).length
     : 0;
+
+  const homeLiveOpsSummary: HomeLiveOpsSummary | null = liveOpsSnapshot
+    ? {
+        canSpinLuckyDraw: liveOpsSnapshot.luckyDraw.canSpinToday,
+        streakDay: liveOpsSnapshot.streak.currentStreakDays,
+        qualifiedToday: liveOpsSnapshot.streak.qualifiedToday,
+        claimableStreakCount: liveOpsSnapshot.streak.days.filter((d) => d.unlocked && !d.claimed).length,
+        claimableTrailCount: liveOpsSnapshot.treasureTrail.nodes.filter(
+          (n) => n.unlocked && !n.claimed && n.claimableInOrder
+        ).length,
+        claimableEventsCount: liveOpsSnapshot.seasonalEvents.filter(
+          (e) => e.completed && !e.claimed && e.status === 'active'
+        ).length,
+        claimableTournamentCount: liveOpsSnapshot.tournaments.filter(
+          (t) => t.claimableReward && !t.claimableReward.claimed
+        ).length,
+        playerLevel: liveOpsSnapshot.playerLevel.level,
+        playerTitle: liveOpsSnapshot.playerLevel.title,
+      }
+    : null;
 
   const activePbGhost: PersonalBestGhostRecord | null = (() => {
     void localGhostVersion;
@@ -1992,6 +2027,7 @@ export default function App() {
             onSelectCricketMatch={(match) => setSelectedCricketMatch(match)}
             onOpenProgression={openProgressionHub}
             claimableProgressionCount={claimableProgressionCount}
+            liveOpsSummary={homeLiveOpsSummary}
           />
 
           <footer className="w-full text-center px-4 py-3 text-[10px] font-mono text-slate-500 border-t border-slate-800/40 bg-slate-950/90">
@@ -2315,6 +2351,9 @@ export default function App() {
         themeConfig={currentThemeConfig}
         currentUser={currentUser}
         syncStatus={syncStatus}
+        liveOps={liveOpsSnapshot}
+        progression={progressionSnapshot}
+        onLiveOpsUpdated={(snap) => setLiveOpsSnapshot(snap)}
         onOpenDailyChallenge={() => setIsChallengeOpen(true)}
         onOpenAuth={() => {
           setIsProfileOpen(false);
@@ -2326,6 +2365,9 @@ export default function App() {
           setCurrentUser(null);
           currentUserRef.current = null;
           setUserProfile(getUserProfile());
+          setWalletBalance(null);
+          setProgressionSnapshot(null);
+          setLiveOpsSnapshot(null);
           setIsProfileOpen(false);
           setCurrentView('home');
         }}
@@ -2340,6 +2382,17 @@ export default function App() {
             setCurrentUser(nextUser);
             currentUserRef.current = nextUser;
             void syncQueue.flush();
+            void Promise.all([fetchCoinWallet(), fetchProgression(), fetchLiveOpsSnapshot()])
+              .then(([wallet, prog, liveOps]) => {
+                if (wallet) {
+                  setWalletBalance(wallet.balance);
+                  setWalletReviveCost(wallet.reviveCostCoins);
+                  setWalletMilestones(wallet.milestones || []);
+                }
+                if (prog) setProgressionSnapshot(prog);
+                if (liveOps) setLiveOpsSnapshot(liveOps);
+              })
+              .catch(() => {});
           }
         }}
         onOpenShare={() =>
@@ -2490,6 +2543,7 @@ export default function App() {
         }}
         coinBalance={walletBalance ?? 0}
         progression={progressionSnapshot}
+        liveOps={liveOpsSnapshot}
         localScores={getScoresByMode()}
         onProgressionUpdated={(snapshot, newBalance) => {
           setProgressionSnapshot(snapshot);
@@ -2497,10 +2551,21 @@ export default function App() {
             setWalletBalance(newBalance);
           }
         }}
+        onLiveOpsUpdated={(snapshot, newBalance) => {
+          setLiveOpsSnapshot(snapshot);
+          if (typeof newBalance === 'number') {
+            setWalletBalance(newBalance);
+          }
+        }}
         onThemeEquipped={(themeId) => handleUpdateSettings({ theme: themeId })}
         onRefreshProgression={async () => {
-          const [prog, wallet] = await Promise.all([fetchProgression(), fetchCoinWallet()]);
+          const [prog, wallet, liveOps] = await Promise.all([
+            fetchProgression(),
+            fetchCoinWallet(),
+            fetchLiveOpsSnapshot(),
+          ]);
           if (prog) setProgressionSnapshot(prog);
+          if (liveOps) setLiveOpsSnapshot(liveOps);
           if (wallet) {
             setWalletBalance(wallet.balance);
             setWalletMilestones(wallet.milestones || []);

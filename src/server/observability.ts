@@ -1,8 +1,8 @@
 /**
- * Blocato® Arcade - Structured Observability & Product Analytics Module
- * (v2.0: TR-013 Observability & Section 11 Analytics)
+ * Blocato® Arcade - Structured Observability & Engagement Analytics Module
+ * (v2.0 TR-013 + v2.1 Section 19 Engagement Monitoring)
  *
- * Captures privacy-safe, allowlisted operational and gameplay events without logging
+ * Captures privacy-safe, allowlisted operational and engagement events without logging
  * secrets, tokens, or personal identifiable information (PII).
  */
 
@@ -18,6 +18,19 @@ export type AllowedTelemetryEvent =
   | 'mission_claimed'
   | 'cosmetic_purchased'
   | 'pb_ghost_updated'
+  | 'lucky_draw_spin'
+  | 'lucky_draw_duplicate_blocked'
+  | 'streak_day_qualified'
+  | 'streak_day_claimed'
+  | 'streak_cycle_completed'
+  | 'streak_missed_reset'
+  | 'treasure_trail_claimed'
+  | 'tournament_entry_recorded'
+  | 'tournament_payout_claimed'
+  | 'seasonal_event_claimed'
+  | 'collection_album_viewed'
+  | 'player_level_up'
+  | 'engagement_cap_triggered'
   | 'client_error'
   | 'api_error';
 
@@ -33,6 +46,19 @@ export const ALLOWED_TELEMETRY_EVENTS = new Set<AllowedTelemetryEvent>([
   'mission_claimed',
   'cosmetic_purchased',
   'pb_ghost_updated',
+  'lucky_draw_spin',
+  'lucky_draw_duplicate_blocked',
+  'streak_day_qualified',
+  'streak_day_claimed',
+  'streak_cycle_completed',
+  'streak_missed_reset',
+  'treasure_trail_claimed',
+  'tournament_entry_recorded',
+  'tournament_payout_claimed',
+  'seasonal_event_claimed',
+  'collection_album_viewed',
+  'player_level_up',
+  'engagement_cap_triggered',
   'client_error',
   'api_error',
 ]);
@@ -44,11 +70,11 @@ interface RecordedTelemetryEntry {
   code?: string;
 }
 
-const MAX_RECENT_EVENTS = 200;
+const MAX_RECENT_EVENTS = 250;
 
 class ObservabilityService {
   private readonly startedAtMs = Date.now();
-  private readonly buildVersion = process.env.APP_BUILD_VERSION || '2.0.0-rc1';
+  private readonly buildVersion = process.env.APP_BUILD_VERSION || '2.1.0-rc1';
   private readonly environment = process.env.VITE_APP_ENV || process.env.NODE_ENV || 'development';
   private readonly counters: Record<AllowedTelemetryEvent, number> = {
     game_started: 0,
@@ -62,9 +88,24 @@ class ObservabilityService {
     mission_claimed: 0,
     cosmetic_purchased: 0,
     pb_ghost_updated: 0,
+    lucky_draw_spin: 0,
+    lucky_draw_duplicate_blocked: 0,
+    streak_day_qualified: 0,
+    streak_day_claimed: 0,
+    streak_cycle_completed: 0,
+    streak_missed_reset: 0,
+    treasure_trail_claimed: 0,
+    tournament_entry_recorded: 0,
+    tournament_payout_claimed: 0,
+    seasonal_event_claimed: 0,
+    collection_album_viewed: 0,
+    player_level_up: 0,
+    engagement_cap_triggered: 0,
     client_error: 0,
     api_error: 0,
   };
+  /** Section 19: Lucky Draw reward band distribution monitoring vs configured odds */
+  private readonly luckyDrawDistribution: Record<string, number> = {};
   private readonly recent: RecordedTelemetryEntry[] = [];
 
   record(event: AllowedTelemetryEvent, meta?: { mode?: string; code?: string }): void {
@@ -79,6 +120,11 @@ class ObservabilityService {
     if (this.recent.length > MAX_RECENT_EVENTS) {
       this.recent.shift();
     }
+  }
+
+  recordLuckyDrawBand(bandId: string): void {
+    const safeKey = String(bandId).slice(0, 32);
+    this.luckyDrawDistribution[safeKey] = (this.luckyDrawDistribution[safeKey] || 0) + 1;
   }
 
   getHealthSnapshot() {
@@ -97,6 +143,7 @@ class ObservabilityService {
       environment: this.environment,
       uptimeSec: Math.floor((Date.now() - this.startedAtMs) / 1000),
       counters: { ...this.counters },
+      luckyDrawDistribution: { ...this.luckyDrawDistribution },
       recentCount: this.recent.length,
     };
   }

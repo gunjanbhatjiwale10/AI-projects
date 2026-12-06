@@ -147,5 +147,42 @@ Builds incrementally on the verified v1.3/v1.4/v1.6 baseline while strictly pres
 2. Revert UI entry points (`ProgressionHubModal` trigger in `HomeScreen.tsx` / `App.tsx`, PB Ghost HUD & cosmetic rendering props in `TetrisBoard.tsx`, cycle tabs in `LeaderboardModal.tsx`).
 3. Clear local PB ghost cache key `blocato_pb_ghosts_v1` if needed; existing core gameplay, local leaderboard, and IndexedDB player records remain unaffected.
 
+---
+
+## 7. v2.1 Daily Engagement & Live-Ops Disposition (FE-020 – FE-028)
+
+Extends the verified v2.0 baseline with server-authoritative daily engagement and live-ops features aligned to **Complete Product Requirements & Phased Build Specification v2.1 (Sections 16–23)**. Strictly preserves `src/utils/tetrisLogic.ts`, SRS physics, 7-bag generation, approved line-wipe scoring (`1L 1x, 2L 2x, 3L 3x, 4L 4x`), and free-to-play guardrails (zero paid spins, zero energy/life timers, zero cash prizes, zero paid trail skips, zero gameplay-affecting cosmetics).
+
+| ID | Priority | Requirement | Status in This Build | Evidence / Remaining Gate |
+| --- | --- | --- | --- | --- |
+| **FE-020** | P2 | Daily Lucky Draw Circle | **Implemented & Automated-Tested** | 1 free spin/account/day in `Asia/Kolkata` (IST), published probability bands summing to 100%, server-side CSPRNG (`crypto.randomInt`), atomic wallet credit + idempotency (`POST /api/liveops/lucky-draw/spin`), draw history, odds transparency & instant-skip / reduced-motion wheel UI (`DailyLuckyDrawPanel`). Zero paid spins or cash conversion. |
+| **FE-021** | P2 | Six-Day Daily Sign-In & Play Streak | **Implemented & Automated-Tested** | 6-day reward track (`POST /api/liveops/streak/claim`). Day qualifies ONLY after >= 1 backend-verified ranked game (login alone never counts; Zen excluded; multiple games same IST day = 1 day; missed day resets; `allowGraceDay: false`); Day 6 bonus + atomic cycle rollover. |
+| **FE-022** | P2 | Daily Missions | **Retained & Automated-Tested** | Existing server-validated rotating Daily Missions (`FE-010`) integrated cleanly inside the unified Engagement & Rewards Hub. |
+| **FE-023** | P2 | Treasure Trail / Linear Milestone Path | **Implemented & Automated-Tested** | 8-step sequential non-skippable account-level path (`POST /api/liveops/trail/claim`) driven by cumulative verified runs/lines/score/modes, unlocking Step 5 cosmetic (`cos_fx_scanlines` or +35 coins fallback) and Step 8 badge (`trail_master_v21`). Zero paid skips. |
+| **FE-024** | P2 | Weekly Asynchronous Tournaments | **Implemented & Automated-Tested** | Mode-specific weekly IST boards (`marathon`, `sprint`, `ultra`; Zen excluded), best valid verified result per account, deterministic tie-breaks (`sortTournamentEntriesDeterministic`), revived runs eligible & visibly flagged `Revived`, deterministic finalization & idempotent payout claim (`POST /api/liveops/tournaments/claim`). |
+| **FE-025** | P3 | Performance Streak Challenge | **Explicitly Deferred (Section 16.7 & 21)** | Deferred per spec until daily missions and tournament integrity are proven in live beta. |
+| **FE-026** | P3 | Block Collection Album & Cosmetic Sets | **Implemented & Automated-Tested** | Visual collection gallery (`CollectionAlbumPanel`) showing swatches, owned/locked status, unlock sources, and 3 curated Cosmetic Sets granting non-competitive showcase badges only (`rewardCoins: 0`, `gameplayAdvantage: false`). |
+| **FE-027** | P3 | Weekend / Seasonal Events | **Implemented & Automated-Tested** | Server-scheduled asynchronous individual IST events (`Weekly Precision Blitz`, `Weekend Marathon Endurance`, `Sprint 40L Time Trial`) with `scheduled`/`active`/`ended` states, verified-session progress, and idempotent claims (`POST /api/liveops/events/claim`). Zero paid entry or cash prizes. |
+| **FE-028** | P3 | Player Level & Profile Showcase | **Implemented & Automated-Tested** | Server-authoritative deterministic XP curve (`computePlayerLevelFromXp`: `150 + (level - 1) * 100` XP/level), level progress showcase & collection highlights in `ProfileModal`, plus persisted Profile Showcase Privacy toggles (`POST /api/liveops/profile-privacy`). |
+
+### Files Added / Modified in v2.1
+- **Created**: `src/config/liveOpsConfig.ts`, `src/server/liveOpsStore.ts`, `src/components/LiveOpsPanels.tsx`, `tests/liveOpsV21.test.ts`.
+- **Modified**: `src/server/coinWalletStore.ts`, `src/server/progressionStore.ts`, `src/server/observability.ts`, `server.ts`, `src/services/cloudService.ts`, `src/components/ProgressionHubModal.tsx`, `src/components/HomeScreen.tsx`, `src/components/ProfileModal.tsx`, `src/App.tsx`, `.env.example`, `docs/BUILD_CHANGELOG.md`.
+- **Unchanged (Protected Core Engine)**: `src/utils/tetrisLogic.ts` (untouched).
+
+### Section 22 Open Product Decisions Pending Sign-Off Before Production Enablement
+1. **Daily Lucky Draw (`FE-020`)**: Final production reward bands, probability percentages, daily coin issuance cap, and whether any non-coin cosmetic outcome should be added (currently tagged `approvalStatus: 'illustrative_unapproved'`).
+2. **Six-Day Streak (`FE-021`)**: Confirm missed-day reset vs. one grace day per cycle (`allowGraceDay: false` by default).
+3. **Treasure Trail (`FE-023`)**: Approve final 8-step thresholds, path duration/repeatability, and reward amounts.
+4. **Weekly Tournaments (`FE-024`)**: Approve eligible modes, best-result policy, tie-break rules, revived-run eligibility/flagging, and rank payout table.
+5. **Timezone Confirmation**: Confirm `Asia/Kolkata` (IST) for v2.1 daily reset & tournament windows (and whether v2.0 Daily Missions should align from `UTC` to `IST`).
+6. **Analytics & Staging/Device Gates**: Approve external analytics/retention settings, provision staging Firebase/GCP backend (off Starter Tier for cross-device Firestore Admin persistence), and complete physical Android device validation (`FE-005`).
+
+### Rollback Instructions (v2.1)
+1. Remove `/api/liveops*` routes and the `liveOpsStore.recordQualifyingVerifiedRun` hook in `server.ts`.
+2. Revert `ProgressionHubModal.tsx`, `HomeScreen.tsx`, `ProfileModal.tsx`, and `App.tsx` to their v2.0 4-tab layout.
+3. Optional durable store file `LIVE_OPS_STORE_PATH` can be archived independently without affecting wallet ledger (`COIN_WALLET_STORE_PATH`) or progression (`PROGRESSION_STORE_PATH`).
+
+
 
 

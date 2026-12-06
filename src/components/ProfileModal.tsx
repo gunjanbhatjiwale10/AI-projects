@@ -42,7 +42,15 @@ import {
   deleteAccountAndData,
   resendAccountEmailVerification,
   sendAccountPasswordReset,
+  updateProfilePrivacyApi,
+  type ClientLiveOpsSnapshot,
 } from '../services/cloudService';
+import type { ProgressionSnapshot } from '../server/progressionStore';
+import {
+  DEFAULT_PROFILE_PRIVACY,
+  computePlayerLevelFromXp,
+  type ProfilePrivacySettings,
+} from '../config/liveOpsConfig';
 import {
   getProviderDisplayLabel,
   refreshEmailVerificationStatus,
@@ -69,6 +77,9 @@ interface ProfileModalProps {
   themeConfig: ThemeConfig;
   currentUser?: AuthUser | null;
   syncStatus?: SyncStatusSnapshot;
+  liveOps?: ClientLiveOpsSnapshot | null;
+  progression?: ProgressionSnapshot | null;
+  onLiveOpsUpdated?: (snapshot: ClientLiveOpsSnapshot) => void;
   onOpenAuth?: () => void;
   onOpenShare?: () => void;
   onOpenDailyChallenge?: () => void;
@@ -107,6 +118,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   themeConfig,
   currentUser,
   syncStatus,
+  liveOps = null,
+  progression = null,
+  onLiveOpsUpdated,
   onOpenAuth,
   onOpenShare,
   onOpenDailyChallenge,
@@ -123,6 +137,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [localCricketPrefs, setLocalCricketPrefs] = useState<CricketPreferences>(() =>
     cricketPreferences || getCricketPreferences()
   );
+
+  // FE-028 Profile Showcase Privacy Settings (server-authoritative when signed in)
+  const [privacyPrefs, setPrivacyPrefs] = useState<ProfilePrivacySettings>(
+    () => liveOps?.profilePrivacy || DEFAULT_PROFILE_PRIVACY
+  );
+  const [privacySaving, setPrivacySaving] = useState(false);
 
   // Editor State
   const [editorGrid, setEditorGrid] = useState<string[][]>(() =>
@@ -157,11 +177,37 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setSelectedAvatar(userProfile.avatar);
       setEditorGrid(resolveAvatarGrid(userProfile.avatar));
       setLocalCricketPrefs(cricketPreferences || getCricketPreferences());
+      setPrivacyPrefs(liveOps?.profilePrivacy || DEFAULT_PROFILE_PRIVACY);
       setAiError(null);
     }
-  }, [isOpen, userProfile, cricketPreferences]);
+  }, [isOpen, userProfile, cricketPreferences, liveOps?.profilePrivacy]);
 
   if (!isOpen) return null;
+
+  const showcaseLevel =
+    liveOps?.playerLevel || computePlayerLevelFromXp(progression?.totalXp ?? userProfile.xp ?? 0);
+
+  const handleTogglePrivacy = async (
+    key: keyof ProfilePrivacySettings,
+    nextVal: boolean
+  ) => {
+    const next: ProfilePrivacySettings = { ...privacyPrefs, [key]: nextVal };
+    setPrivacyPrefs(next);
+    if (!currentUser?.emailVerified) return;
+    setPrivacySaving(true);
+    setAccountError(null);
+    try {
+      const res = await updateProfilePrivacyApi(next);
+      if (res.ok && res.snapshot) {
+        onLiveOpsUpdated?.(res.snapshot);
+        setAccountMessage('Profile showcase privacy preferences saved.');
+      } else {
+        setAccountError(res.error || 'Could not update profile privacy.');
+      }
+    } finally {
+      setPrivacySaving(false);
+    }
+  };
 
   const isGameboy = themeConfig.id === 'gameboy';
 
@@ -890,9 +936,64 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           )}
 
-          {/* TAB 4: DIGITAL BADGES */}
+          {/* TAB 4: PLAYER LEVEL SHOWCASE & DIGITAL BADGES (FE-028) */}
           {activeTab === 'badges' && (
             <div className="space-y-4">
+              {/* Server-Authoritative Player Level & XP Curve (FE-028) */}
+              <div className="p-3.5 rounded-xl bg-slate-950/75 border border-cyan-500/30 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-cyan-400">
+                      Player Level Showcase · Server-Authoritative XP
+                    </div>
+                    <h4 className="text-sm font-bold text-white mt-0.5">
+                      Level {showcaseLevel.level} · {showcaseLevel.title}
+                    </h4>
+                  </div>
+                  <div className="text-right font-mono">
+                    <div className="text-xs font-bold text-amber-300 tabular-nums">
+                      {showcaseLevel.totalXp.toLocaleString()} XP
+                    </div>
+                    <div className="text-[10px] text-slate-400 tabular-nums">
+                      {showcaseLevel.currentLevelXp} / {showcaseLevel.nextLevelXpRequired} to Lv.
+                      {showcaseLevel.level + 1}
+                    </div>
+                  </div>
+                </div>
+                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-cyan-400 to-amber-400 transition-all"
+                    style={{ width: `${showcaseLevel.progressPct}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-[11px] pt-1">
+                  <div className="p-2 rounded-lg bg-slate-900/80 border border-slate-800">
+                    <div className="text-slate-400">Verified Games</div>
+                    <div className="font-mono font-bold text-white tabular-nums">
+                      {progression?.totalVerifiedGames ?? 0}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-900/80 border border-slate-800">
+                    <div className="text-slate-400">Collection</div>
+                    <div className="font-mono font-bold text-cyan-300 tabular-nums">
+                      {liveOps
+                        ? `${liveOps.collectionAlbum.ownedCount}/${liveOps.collectionAlbum.totalCount}`
+                        : `${progression?.ownedCosmetics.length ?? 0}/9`}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-900/80 border border-slate-800">
+                    <div className="text-slate-400">Live-Ops Badges</div>
+                    <div className="font-mono font-bold text-amber-300 tabular-nums">
+                      {(liveOps?.collectionAlbum.completedSetBadges.length ?? 0) +
+                        (liveOps?.treasureTrail.earnedBadges.length ?? 0)}
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Curve: 150 + (Level − 1) × 100 XP per level. Level and showcase badges are cosmetic only and never affect scoring or gameplay.
+                </p>
+              </div>
+
               <div className="flex items-center justify-between p-3 rounded-xl bg-yellow-500/10 border border-yellow-500/20">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-lg bg-yellow-500/20 text-yellow-400 flex items-center justify-center text-xl font-bold border border-yellow-500/30">
@@ -903,16 +1004,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       Arcade Trophy Showcase
                     </h4>
                     <p className="text-[11px] text-slate-400">
-                      Earn unique digital badges by completing 24-hour Daily Challenges!
+                      Earn unique digital badges by completing 24-hour Daily Challenges, Cosmetic Sets &amp; Treasure Trail!
                     </p>
                   </div>
                 </div>
                 <div className="text-right">
                   <div className="text-xs font-black text-amber-300 font-mono">
-                    {userProfile.xp || 0} XP
+                    {showcaseLevel.totalXp} XP
                   </div>
                   <div className="text-[10px] text-slate-400">
-                    {userProfile.badges?.length || 0} Badges Earned
+                    {userProfile.badges?.length || 0} Daily Badges
                   </div>
                 </div>
               </div>
@@ -1223,6 +1324,56 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         ))}
                       </div>
                     )}
+                  </div>
+
+                  {/* FE-028 Profile Showcase Privacy Controls */}
+                  <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+                    <div>
+                      <div className="font-bold text-slate-100">
+                        Profile Showcase Privacy (FE-028)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Choose which profile showcase fields are visible before social or friends features are enabled.
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/70 border border-slate-800 cursor-pointer">
+                        <span className="text-slate-300">Show Verified Statistics publicly</span>
+                        <input
+                          type="checkbox"
+                          disabled={privacySaving}
+                          checked={privacyPrefs.showVerifiedStatsPublic}
+                          onChange={(e) =>
+                            void handleTogglePrivacy('showVerifiedStatsPublic', e.target.checked)
+                          }
+                          className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-cyan-500"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/70 border border-slate-800 cursor-pointer">
+                        <span className="text-slate-300">Show Collection Album &amp; Set Badges</span>
+                        <input
+                          type="checkbox"
+                          disabled={privacySaving}
+                          checked={privacyPrefs.showCollectionPublic}
+                          onChange={(e) =>
+                            void handleTogglePrivacy('showCollectionPublic', e.target.checked)
+                          }
+                          className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-cyan-500"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/70 border border-slate-800 cursor-pointer">
+                        <span className="text-slate-300">Show Mode Personal Bests</span>
+                        <input
+                          type="checkbox"
+                          disabled={privacySaving}
+                          checked={privacyPrefs.showPersonalBestsPublic}
+                          onChange={(e) =>
+                            void handleTogglePrivacy('showPersonalBestsPublic', e.target.checked)
+                          }
+                          className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-cyan-500"
+                        />
+                      </label>
+                    </div>
                   </div>
 
                   {/* Email Verification Banner if needed */}

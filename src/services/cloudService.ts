@@ -1446,6 +1446,180 @@ export function sendTelemetryEvent(
   }
 }
 
+// ============================================================================
+// v2.1 Daily Engagement & Live-Ops Client API Helpers
+// ============================================================================
+
+export type ClientLiveOpsSnapshot = import('../server/liveOpsStore').LiveOpsSnapshot;
+export type ClientSpinLuckyDrawResult = import('../server/liveOpsStore').SpinLuckyDrawResult & {
+  error?: string;
+};
+export type ClientClaimLiveOpsResult = import('../server/liveOpsStore').ClaimLiveOpsRewardResult & {
+  error?: string;
+};
+
+export async function fetchLiveOpsSnapshot(): Promise<ClientLiveOpsSnapshot | null> {
+  const endpoint = resolveApiUrl('/api/liveops');
+  if (!endpoint) return null;
+  const token = await getActiveIdToken();
+  if (!token) return null;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as ClientLiveOpsSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function spinDailyLuckyDrawApi(
+  idempotencyKey: string
+): Promise<Partial<ClientSpinLuckyDrawResult> & { ok: boolean; error?: string }> {
+  const endpoint = resolveApiUrl('/api/liveops/lucky-draw/spin');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required for Daily Lucky Draw.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ idempotencyKey }),
+    });
+    return (await res.json()) as ClientSpinLuckyDrawResult;
+  } catch {
+    return { ok: false, error: 'Network error while spinning Daily Lucky Draw.' };
+  }
+}
+
+export async function claimStreakDayApi(
+  day: number,
+  idempotencyKey: string
+): Promise<Partial<ClientClaimLiveOpsResult> & { ok: boolean; error?: string }> {
+  const endpoint = resolveApiUrl('/api/liveops/streak/claim');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to claim play streak rewards.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ day, idempotencyKey }),
+    });
+    return (await res.json()) as ClientClaimLiveOpsResult;
+  } catch {
+    return { ok: false, error: 'Network error while claiming streak reward.' };
+  }
+}
+
+export async function claimTreasureTrailStepApi(
+  stepId: string,
+  idempotencyKey: string
+): Promise<Partial<ClientClaimLiveOpsResult> & { ok: boolean; error?: string }> {
+  const endpoint = resolveApiUrl('/api/liveops/trail/claim');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to claim Treasure Trail rewards.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ stepId, idempotencyKey }),
+    });
+    return (await res.json()) as ClientClaimLiveOpsResult;
+  } catch {
+    return { ok: false, error: 'Network error while claiming Treasure Trail milestone.' };
+  }
+}
+
+export async function claimTournamentRewardApi(
+  tournamentId: string,
+  idempotencyKey: string
+): Promise<Partial<ClientClaimLiveOpsResult> & { ok: boolean; error?: string }> {
+  const endpoint = resolveApiUrl('/api/liveops/tournaments/claim');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to claim tournament rewards.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ tournamentId, idempotencyKey }),
+    });
+    return (await res.json()) as ClientClaimLiveOpsResult;
+  } catch {
+    return { ok: false, error: 'Network error while claiming tournament reward.' };
+  }
+}
+
+export async function claimSeasonalEventRewardApi(
+  eventId: string,
+  idempotencyKey: string
+): Promise<Partial<ClientClaimLiveOpsResult> & { ok: boolean; error?: string }> {
+  const endpoint = resolveApiUrl('/api/liveops/events/claim');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to claim event rewards.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ eventId, idempotencyKey }),
+    });
+    return (await res.json()) as ClientClaimLiveOpsResult;
+  } catch {
+    return { ok: false, error: 'Network error while claiming event reward.' };
+  }
+}
+
+export async function updateProfilePrivacyApi(privacy: {
+  showVerifiedStatsPublic?: boolean;
+  showCollectionPublic?: boolean;
+  showPersonalBestsPublic?: boolean;
+}): Promise<{ ok: boolean; snapshot?: ClientLiveOpsSnapshot; error?: string }> {
+  const endpoint = resolveApiUrl('/api/liveops/profile-privacy');
+  if (!endpoint) return { ok: false, error: 'Backend server is not configured.' };
+  const token = await getActiveIdToken();
+  if (!token) return { ok: false, error: 'Sign in required to save privacy preferences.' };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(privacy),
+    });
+    return (await res.json()) as { ok: boolean; snapshot?: ClientLiveOpsSnapshot; error?: string };
+  } catch {
+    return { ok: false, error: 'Network error while updating profile privacy.' };
+  }
+}
+
 /**
  * Fetch authenticated player's own cloud score history (including verified, flagged, and migrated runs)
  */

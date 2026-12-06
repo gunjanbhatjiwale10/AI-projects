@@ -31,6 +31,9 @@ import {
   Target,
   BarChart3,
   Palette,
+  Dices,
+  Gift,
+  Layers,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { AuthUser } from '../types/auth';
@@ -39,6 +42,18 @@ import type { ClientMilestoneStatus } from '../services/cloudService';
 import { CricketTicker } from './CricketTicker';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
 import type { ProgressionTab } from './ProgressionHubModal';
+
+export interface HomeLiveOpsSummary {
+  canSpinLuckyDraw: boolean;
+  streakDay: number;
+  qualifiedToday: boolean;
+  claimableStreakCount: number;
+  claimableTrailCount: number;
+  claimableEventsCount: number;
+  claimableTournamentCount: number;
+  playerLevel?: number;
+  playerTitle?: string;
+}
 
 interface HomeScreenProps {
   onPlayMode: (mode: GameMode) => void;
@@ -60,6 +75,7 @@ interface HomeScreenProps {
   onSelectCricketMatch?: (match: CricketMatch) => void;
   onOpenProgression?: (tab?: ProgressionTab) => void;
   claimableProgressionCount?: number;
+  liveOpsSummary?: HomeLiveOpsSummary | null;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -82,6 +98,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onSelectCricketMatch,
   onOpenProgression,
   claimableProgressionCount = 0,
+  liveOpsSummary = null,
 }) => {
   const [showMilestones, setShowMilestones] = useState(false);
   const isGameboy = themeConfig.id === 'gameboy';
@@ -516,60 +533,147 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       </div>
 
-      {/* 3b. Progression, Stats & Cosmetic Shop Quick Access (v2.0: FE-009, FE-010, FE-012, FE-013) */}
+      {/* 3b. Compact Daily Engagement & Live-Ops Strip (v2.1 Section 17: sparing actionable badges, non-intrusive) */}
       {onOpenProgression && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          {(
-            [
-              {
-                tab: 'achievements' as const,
-                title: 'Achievements',
-                subtitle:
-                  claimableProgressionCount > 0
-                    ? `${claimableProgressionCount} reward${claimableProgressionCount > 1 ? 's' : ''} ready`
-                    : 'Verified milestones',
-                icon: Award,
-                accent: 'text-amber-400',
-              },
-              {
-                tab: 'missions' as const,
-                title: 'Daily Missions',
-                subtitle: 'UTC rotating goals',
-                icon: Target,
-                accent: 'text-cyan-400',
-              },
-              {
-                tab: 'stats' as const,
-                title: 'Personal Stats',
-                subtitle: 'Verified & local runs',
-                icon: BarChart3,
-                accent: 'text-emerald-400',
-              },
-              {
-                tab: 'shop' as const,
-                title: 'Cosmetic Shop',
-                subtitle: 'Earned coins only',
-                icon: Palette,
-                accent: 'text-purple-400',
-              },
-            ] as const
-          ).map(({ tab, title, subtitle, icon: Icon, accent }) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => {
-                soundEngine.playButtonClick();
-                onOpenProgression(tab);
-              }}
-              className="p-3 rounded-xl bg-slate-900/80 hover:bg-slate-800/90 border border-slate-800 hover:border-cyan-500/40 text-left transition-colors flex items-center gap-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-            >
-              <Icon className={`w-4 h-4 shrink-0 ${accent}`} />
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-slate-100 truncate">{title}</div>
-                <div className="text-[10px] font-mono text-slate-400 truncate">{subtitle}</div>
-              </div>
-            </button>
-          ))}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+              Daily Rewards &amp; Live-Ops Hub (IST)
+            </span>
+            {liveOpsSummary?.playerLevel ? (
+              <span className="text-[11px] font-mono text-cyan-300">
+                Lv.{liveOpsSummary.playerLevel} · {liveOpsSummary.playerTitle}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(
+              [
+                {
+                  tab: 'lucky_draw' as const,
+                  title: 'Daily Lucky Draw',
+                  subtitle: liveOpsSummary?.canSpinLuckyDraw
+                    ? 'Free Spin Ready'
+                    : currentUser
+                    ? 'Claimed today (IST)'
+                    : '1 Free Spin / Day',
+                  actionable: Boolean(liveOpsSummary?.canSpinLuckyDraw),
+                  icon: Dices,
+                  accent: 'text-amber-400',
+                },
+                {
+                  tab: 'streak' as const,
+                  title: '6-Day Streak',
+                  subtitle:
+                    (liveOpsSummary?.claimableStreakCount ?? 0) > 0
+                      ? `Day ${liveOpsSummary?.streakDay ?? 1}/6 · Claim Ready`
+                      : liveOpsSummary
+                      ? `Day ${liveOpsSummary.streakDay}/6 · ${
+                          liveOpsSummary.qualifiedToday ? 'Qualified' : 'Play 1 Ranked'
+                        }`
+                      : 'Sign-in + Verified Play',
+                  actionable: (liveOpsSummary?.claimableStreakCount ?? 0) > 0,
+                  icon: Flame,
+                  accent: 'text-orange-400',
+                },
+                {
+                  tab: 'trail' as const,
+                  title: 'Treasure Trail',
+                  subtitle:
+                    (liveOpsSummary?.claimableTrailCount ?? 0) > 0
+                      ? `${liveOpsSummary?.claimableTrailCount} step ready`
+                      : '8-Step Milestone Path',
+                  actionable: (liveOpsSummary?.claimableTrailCount ?? 0) > 0,
+                  icon: Compass,
+                  accent: 'text-cyan-400',
+                },
+                {
+                  tab: 'tournaments' as const,
+                  title: 'Weekly Boards',
+                  subtitle:
+                    (liveOpsSummary?.claimableTournamentCount ?? 0) > 0
+                      ? 'Payout Ready'
+                      : 'Marathon · Sprint · Ultra',
+                  actionable: (liveOpsSummary?.claimableTournamentCount ?? 0) > 0,
+                  icon: Trophy,
+                  accent: 'text-emerald-400',
+                },
+                {
+                  tab: 'missions' as const,
+                  title: 'Daily Missions',
+                  subtitle:
+                    claimableProgressionCount > 0
+                      ? `${claimableProgressionCount} reward${claimableProgressionCount > 1 ? 's' : ''} ready`
+                      : 'Rotating verified goals',
+                  actionable: claimableProgressionCount > 0,
+                  icon: Target,
+                  accent: 'text-sky-400',
+                },
+                {
+                  tab: 'events' as const,
+                  title: 'Live Events',
+                  subtitle:
+                    (liveOpsSummary?.claimableEventsCount ?? 0) > 0
+                      ? `${liveOpsSummary?.claimableEventsCount} reward ready`
+                      : 'Weekend & Seasonal',
+                  actionable: (liveOpsSummary?.claimableEventsCount ?? 0) > 0,
+                  icon: Gift,
+                  accent: 'text-pink-400',
+                },
+                {
+                  tab: 'album' as const,
+                  title: 'Block Album',
+                  subtitle: 'Cosmetic sets & badges',
+                  actionable: false,
+                  icon: Layers,
+                  accent: 'text-indigo-400',
+                },
+                {
+                  tab: 'shop' as const,
+                  title: 'Shop & Stats',
+                  subtitle: 'Earned coins only',
+                  actionable: false,
+                  icon: Palette,
+                  accent: 'text-purple-400',
+                },
+              ] as const
+            ).map(({ tab, title, subtitle, actionable, icon: Icon, accent }) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onOpenProgression(tab);
+                }}
+                className={`p-2.5 rounded-xl border text-left transition-colors flex items-center gap-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                  actionable
+                    ? 'bg-amber-950/20 hover:bg-amber-950/35 border-amber-500/45'
+                    : 'bg-slate-900/80 hover:bg-slate-800/90 border-slate-800 hover:border-cyan-500/40'
+                }`}
+              >
+                <Icon className={`w-4 h-4 shrink-0 ${accent}`} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-100 truncate flex items-center gap-1.5">
+                    <span className="truncate">{title}</span>
+                    {actionable && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                        aria-label="Action available"
+                      />
+                    )}
+                  </div>
+                  <div
+                    className={`text-[10px] font-mono truncate ${
+                      actionable ? 'text-amber-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {subtitle}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

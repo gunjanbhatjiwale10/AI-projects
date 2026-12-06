@@ -5,12 +5,18 @@ import {
   CalendarClock,
   Check,
   Coins,
+  Compass,
+  Dices,
+  Flame,
+  Gift,
+  Layers,
   Lock,
   Palette,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Target,
+  Trophy,
   X,
 } from 'lucide-react';
 import type { ScoreEntry, ThemeId } from '../types/tetris';
@@ -28,10 +34,24 @@ import {
 import {
   claimAchievement,
   claimDailyMission,
+  claimSeasonalEventRewardApi,
+  claimStreakDayApi,
+  claimTournamentRewardApi,
+  claimTreasureTrailStepApi,
   equipCosmeticItem,
   purchaseCosmeticItem,
+  spinDailyLuckyDrawApi,
+  type ClientLiveOpsSnapshot,
 } from '../services/cloudService';
 import { computeLocalModeStats } from '../utils/localProgression';
+import {
+  CollectionAlbumPanel,
+  DailyLuckyDrawPanel,
+  SeasonalEventsPanel,
+  SixDayStreakPanel,
+  TreasureTrailPanel,
+  WeeklyTournamentsPanel,
+} from './LiveOpsPanels';
 function formatDuration(ms: number): string {
   const safeMs = Math.max(0, Math.round(ms));
   const totalSec = Math.floor(safeMs / 1000);
@@ -45,7 +65,17 @@ function formatDuration(ms: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
-export type ProgressionTab = 'achievements' | 'missions' | 'stats' | 'shop';
+export type ProgressionTab =
+  | 'lucky_draw'
+  | 'streak'
+  | 'missions'
+  | 'trail'
+  | 'tournaments'
+  | 'events'
+  | 'achievements'
+  | 'stats'
+  | 'album'
+  | 'shop';
 
 interface ProgressionHubModalProps {
   isOpen: boolean;
@@ -55,8 +85,10 @@ interface ProgressionHubModalProps {
   onOpenAuth: () => void;
   coinBalance: number;
   progression: ProgressionSnapshot | null;
+  liveOps?: ClientLiveOpsSnapshot | null;
   localScores: ScoreEntry[];
   onProgressionUpdated: (snapshot: ProgressionSnapshot, newBalance?: number) => void;
+  onLiveOpsUpdated?: (snapshot: ClientLiveOpsSnapshot, newBalance?: number) => void;
   onThemeEquipped?: (themeId: ThemeId) => void;
   onRefreshProgression?: () => Promise<void>;
 }
@@ -90,14 +122,16 @@ const SHOP_CATEGORY_LABELS: Record<CosmeticCategory, string> = {
 
 export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
   isOpen,
-  initialTab = 'achievements',
+  initialTab = 'lucky_draw',
   onClose,
   isAuthenticated,
   onOpenAuth,
   coinBalance,
   progression,
+  liveOps = null,
   localScores,
   onProgressionUpdated,
+  onLiveOpsUpdated,
   onThemeEquipped,
   onRefreshProgression,
 }) => {
@@ -130,12 +164,39 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
 
   const guestMissions = useMemo(() => getRotatingDailyMissions(todayUtcKey), [todayUtcKey]);
 
-  const unclaimedCount = useMemo(() => {
-    if (!progression) return 0;
-    const achUnclaimed = progression.achievements.filter((a) => a.unlocked && !a.claimed).length;
-    const misUnclaimed = progression.dailyMissions.filter((m) => m.completed && !m.claimed).length;
-    return achUnclaimed + misUnclaimed;
-  }, [progression]);
+  const tabActionCounts = useMemo(() => {
+    const achievements = progression
+      ? progression.achievements.filter((a) => a.unlocked && !a.claimed).length
+      : 0;
+    const missions = progression
+      ? progression.dailyMissions.filter((m) => m.completed && !m.claimed).length
+      : 0;
+    const luckyDraw = isAuthenticated && liveOps?.luckyDraw.canSpinToday ? 1 : 0;
+    const streak = liveOps
+      ? liveOps.streak.days.filter((d) => d.unlocked && !d.claimed).length
+      : 0;
+    const trail = liveOps
+      ? liveOps.treasureTrail.nodes.filter((n) => n.unlocked && !n.claimed && n.claimableInOrder).length
+      : 0;
+    const events = liveOps
+      ? liveOps.seasonalEvents.filter((e) => e.completed && !e.claimed && e.status === 'active').length
+      : 0;
+    const tournaments = liveOps
+      ? liveOps.tournaments.filter((t) => t.claimableReward && !t.claimableReward.claimed).length
+      : 0;
+    return {
+      achievements,
+      missions,
+      luckyDraw,
+      streak,
+      trail,
+      events,
+      tournaments,
+      total: achievements + missions + luckyDraw + streak + trail + events + tournaments,
+    };
+  }, [isAuthenticated, progression, liveOps]);
+
+  const unclaimedCount = tabActionCounts.total;
 
   if (!isOpen) return null;
 
@@ -269,6 +330,160 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
     }
   };
 
+  // --- v2.1 Live-Ops Action Handlers (FE-020, FE-021, FE-023, FE-024, FE-027) ---
+
+  const handleSpinLuckyDraw = async (_skipAnimation: boolean) => {
+    if (!isAuthenticated) {
+      onOpenAuth();
+      return;
+    }
+    setBusyId('lucky_draw_spin');
+    setFeedback(null);
+    try {
+      const res = await spinDailyLuckyDrawApi(createIdempotencyKey('ld', 'daily'));
+      if (res.ok && res.snapshot) {
+        onLiveOpsUpdated?.(res.snapshot, res.balance);
+        setFeedback({
+          kind: 'success',
+          text: res.draw
+            ? `Lucky Draw: ${res.draw.bandLabel} (+${res.draw.rewardCoins} Gold Coins credited).`
+            : 'Daily Lucky Draw credited.',
+        });
+      } else {
+        setFeedback({
+          kind: 'error',
+          text: res.error || 'Unable to spin Daily Lucky Draw right now.',
+        });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleClaimStreakDay = async (day: number) => {
+    if (!isAuthenticated) {
+      onOpenAuth();
+      return;
+    }
+    const key = `streak_day_${day}`;
+    setBusyId(key);
+    setFeedback(null);
+    try {
+      const res = await claimStreakDayApi(day, createIdempotencyKey('stk', String(day)));
+      if (res.ok && res.snapshot) {
+        onLiveOpsUpdated?.(res.snapshot, res.balance);
+        setFeedback({
+          kind: 'success',
+          text: res.cycleRolledOver
+            ? `Day 6 Streak completed! +${res.creditedCoins ?? 0} Gold Coins & +${res.creditedXp ?? 0} XP. New 6-day cycle ready!`
+            : `Day ${day} Streak claimed: +${res.creditedCoins ?? 0} Gold Coins & +${res.creditedXp ?? 0} XP.`,
+        });
+      } else {
+        setFeedback({
+          kind: 'error',
+          text: res.error || 'Complete a verified ranked game first to qualify today.',
+        });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleClaimTrailStep = async (stepId: string) => {
+    if (!isAuthenticated) {
+      onOpenAuth();
+      return;
+    }
+    const key = `trail_${stepId}`;
+    setBusyId(key);
+    setFeedback(null);
+    try {
+      const res = await claimTreasureTrailStepApi(stepId, createIdempotencyKey('tr', stepId));
+      if (res.ok && res.snapshot) {
+        onLiveOpsUpdated?.(res.snapshot, res.balance);
+        if (res.unlockedCosmeticId && onRefreshProgression) {
+          void onRefreshProgression();
+        }
+        const parts: string[] = [];
+        if ((res.creditedCoins ?? 0) > 0) parts.push(`+${res.creditedCoins} Coins`);
+        if ((res.creditedXp ?? 0) > 0) parts.push(`+${res.creditedXp} XP`);
+        if (res.unlockedCosmeticId) parts.push('Cosmetic unlocked');
+        if (res.unlockedBadgeId) parts.push('Trail Master badge unlocked');
+        setFeedback({
+          kind: 'success',
+          text: `Treasure Trail step claimed: ${parts.join(' · ') || 'Reward granted'}.`,
+        });
+      } else {
+        setFeedback({
+          kind: 'error',
+          text: res.error || 'Complete the milestone threshold and claim prior steps first.',
+        });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleClaimTournament = async (tournamentId: string) => {
+    if (!isAuthenticated) {
+      onOpenAuth();
+      return;
+    }
+    const key = `tourney_${tournamentId}`;
+    setBusyId(key);
+    setFeedback(null);
+    try {
+      const res = await claimTournamentRewardApi(
+        tournamentId,
+        createIdempotencyKey('trn', tournamentId)
+      );
+      if (res.ok && res.snapshot) {
+        onLiveOpsUpdated?.(res.snapshot, res.balance);
+        setFeedback({
+          kind: 'success',
+          text: `Tournament Rank #${res.rank ?? '?'} payout claimed: +${res.creditedCoins ?? 0} Gold Coins & +${res.creditedXp ?? 0} XP.`,
+        });
+      } else {
+        setFeedback({
+          kind: 'error',
+          text: res.error || 'Tournament reward is not available to claim yet.',
+        });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleClaimEvent = async (eventId: string) => {
+    if (!isAuthenticated) {
+      onOpenAuth();
+      return;
+    }
+    const key = `event_${eventId}`;
+    setBusyId(key);
+    setFeedback(null);
+    try {
+      const res = await claimSeasonalEventRewardApi(
+        eventId,
+        createIdempotencyKey('evt', eventId)
+      );
+      if (res.ok && res.snapshot) {
+        onLiveOpsUpdated?.(res.snapshot, res.balance);
+        setFeedback({
+          kind: 'success',
+          text: `Event reward claimed: +${res.creditedCoins ?? 0} Gold Coins & +${res.creditedXp ?? 0} XP.`,
+        });
+      } else {
+        setFeedback({
+          kind: 'error',
+          text: res.error || 'Complete the event goal in an eligible verified mode first.',
+        });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const shopItems = (progression?.cosmeticShop ?? COSMETIC_SHOP_CATALOGUE.map((item) => ({
     ...item,
     owned: false,
@@ -294,12 +509,14 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
           <div className="min-w-0">
             <h2 className="font-arcade text-sm sm:text-base text-white tracking-wide flex items-center gap-2">
               <Award className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>PROGRESSION &amp; SHOP</span>
+              <span>ENGAGEMENT &amp; REWARDS HUB</span>
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5 truncate">
               {isAuthenticated
-                ? `Server-validated · ${progression?.totalXp ?? 0} XP · ${unclaimedCount} claimable`
-                : 'Guest preview · Sign in to earn server-verified rewards & unlock cosmetics'}
+                ? liveOps?.playerLevel
+                  ? `Lv.${liveOps.playerLevel.level} ${liveOps.playerLevel.title} · ${liveOps.playerLevel.totalXp.toLocaleString()} XP · ${unclaimedCount} actionable`
+                  : `Server-validated · ${progression?.totalXp ?? 0} XP · ${unclaimedCount} actionable`
+                : 'Guest preview · Sign in to spin Daily Draw, track 6-Day Streak & earn server-verified rewards'}
             </p>
           </div>
 
@@ -318,7 +535,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
                 onClick={handleRefresh}
                 disabled={isRefreshing}
                 className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-                aria-label="Refresh progression"
+                aria-label="Refresh engagement hub"
               >
                 <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
               </button>
@@ -328,34 +545,34 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
               type="button"
               onClick={onClose}
               className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-              aria-label="Close Progression Hub"
+              aria-label="Close Engagement Hub"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Segmented Navigation Bar */}
+        {/* Unified Multi-Section Navigation Strip (Section 17 single rewards/engagement hub) */}
         <div
           role="tablist"
-          aria-label="Progression sections"
-          className="grid grid-cols-4 gap-1 p-2 bg-slate-950/70 border-b border-slate-800"
+          aria-label="Engagement and progression sections"
+          className="flex items-center gap-1 p-2 bg-slate-950/70 border-b border-slate-800 overflow-x-auto"
         >
           {(
             [
-              { id: 'achievements', label: 'Achievements', icon: Award },
-              { id: 'missions', label: 'Missions', icon: Target },
-              { id: 'stats', label: 'Stats', icon: BarChart3 },
-              { id: 'shop', label: 'Shop', icon: Palette },
+              { id: 'lucky_draw', label: 'Daily Draw', icon: Dices, count: tabActionCounts.luckyDraw },
+              { id: 'streak', label: '6-Day Streak', icon: Flame, count: tabActionCounts.streak },
+              { id: 'missions', label: 'Missions', icon: Target, count: tabActionCounts.missions },
+              { id: 'trail', label: 'Treasure Trail', icon: Compass, count: tabActionCounts.trail },
+              { id: 'tournaments', label: 'Tournaments', icon: Trophy, count: tabActionCounts.tournaments },
+              { id: 'events', label: 'Events', icon: Gift, count: tabActionCounts.events },
+              { id: 'achievements', label: 'Achievements', icon: Award, count: tabActionCounts.achievements },
+              { id: 'stats', label: 'Stats', icon: BarChart3, count: 0 },
+              { id: 'album', label: 'Album', icon: Layers, count: 0 },
+              { id: 'shop', label: 'Shop', icon: Palette, count: 0 },
             ] as const
-          ).map(({ id, label, icon: Icon }) => {
+          ).map(({ id, label, icon: Icon, count }) => {
             const active = activeTab === id;
-            const tabCount =
-              id === 'achievements'
-                ? progression?.achievements.filter((a) => a.unlocked && !a.claimed).length ?? 0
-                : id === 'missions'
-                ? progression?.dailyMissions.filter((m) => m.completed && !m.claimed).length ?? 0
-                : 0;
             return (
               <button
                 key={id}
@@ -366,17 +583,17 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
                   setActiveTab(id);
                   setFeedback(null);
                 }}
-                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                className={`shrink-0 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                   active
                     ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/40'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{label}</span>
-                {tabCount > 0 && (
+                <span className="whitespace-nowrap">{label}</span>
+                {count > 0 && (
                   <span className="text-[10px] font-mono font-bold text-amber-300 tabular-nums">
-                    ({tabCount})
+                    ({count})
                   </span>
                 )}
               </button>
@@ -425,6 +642,65 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
+          {/* ======================== v2.1 LIVE-OPS PANELS (FE-020..FE-027) ======================== */}
+          {activeTab === 'lucky_draw' && (
+            <DailyLuckyDrawPanel
+              isAuthenticated={isAuthenticated}
+              onOpenAuth={onOpenAuth}
+              liveOps={liveOps}
+              busyKey={busyId}
+              onSpin={handleSpinLuckyDraw}
+            />
+          )}
+
+          {activeTab === 'streak' && (
+            <SixDayStreakPanel
+              isAuthenticated={isAuthenticated}
+              onOpenAuth={onOpenAuth}
+              liveOps={liveOps}
+              busyKey={busyId}
+              onClaimDay={handleClaimStreakDay}
+            />
+          )}
+
+          {activeTab === 'trail' && (
+            <TreasureTrailPanel
+              isAuthenticated={isAuthenticated}
+              onOpenAuth={onOpenAuth}
+              liveOps={liveOps}
+              busyKey={busyId}
+              onClaimStep={handleClaimTrailStep}
+            />
+          )}
+
+          {activeTab === 'tournaments' && (
+            <WeeklyTournamentsPanel
+              isAuthenticated={isAuthenticated}
+              onOpenAuth={onOpenAuth}
+              liveOps={liveOps}
+              busyKey={busyId}
+              onClaimTournament={handleClaimTournament}
+            />
+          )}
+
+          {activeTab === 'events' && (
+            <SeasonalEventsPanel
+              isAuthenticated={isAuthenticated}
+              onOpenAuth={onOpenAuth}
+              liveOps={liveOps}
+              busyKey={busyId}
+              onClaimEvent={handleClaimEvent}
+            />
+          )}
+
+          {activeTab === 'album' && (
+            <CollectionAlbumPanel
+              liveOps={liveOps}
+              ownedCosmetics={progression?.ownedCosmetics ?? []}
+              onGoToShop={() => setActiveTab('shop')}
+            />
+          )}
+
           {/* ======================== TAB 1: ACHIEVEMENTS (FE-009) ======================== */}
           {activeTab === 'achievements' && (
             <div className="space-y-3">

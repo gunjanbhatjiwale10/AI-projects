@@ -19,6 +19,7 @@ import { cricketFeedService } from './src/server/cricketService.ts';
 import { coinWalletStore } from './src/server/coinWalletStore.ts';
 import { verifyAndCreditMilestoneReward } from './src/server/milestoneRewardService.ts';
 import { progressionStore } from './src/server/progressionStore.ts';
+import { liveOpsStore } from './src/server/liveOpsStore.ts';
 import {
   ALLOWED_TELEMETRY_EVENTS,
   observability,
@@ -332,10 +333,28 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
         observability.record('pb_ghost_updated', { mode });
       }
 
+      // v2.1 Live-Ops: advance 6-Day Verified Play Streak, Weekly Tournament & Seasonal Events
+      const verifiedDisplayName =
+        (typeof req.body?.playerName === 'string' && req.body.playerName.trim().slice(0, 28)) ||
+        req.user?.email?.split('@')[0] ||
+        'Arcade Player';
+      const liveOpsSnapshot = liveOpsStore.recordQualifyingVerifiedRun({
+        userId: uid,
+        playerName: verifiedDisplayName,
+        sessionId: result.sessionId,
+        mode,
+        verifiedScore: result.verifiedScore,
+        verifiedLines: result.lines,
+        elapsedMs: result.elapsedMs,
+        isSprint40Complete: mode === 'sprint' && result.lines >= 40,
+        revived: Boolean(result.revived),
+      });
+
       return res.json({
         ...result,
         newlyUnlockedAchievements: progOutcome.newlyUnlockedAchievements,
         updatedPersonalBestGhost: progOutcome.updatedPersonalBestGhost,
+        playerLevel: liveOpsSnapshot.playerLevel,
       });
     }
 
@@ -771,6 +790,251 @@ app.post('/api/telemetry/event', telemetryLimiter, (req, res) => {
 
 app.get('/api/analytics/summary', requireAuth, walletLimiter, (_req: AuthRequest, res) => {
   return res.json(observability.getAnalyticsSummary());
+});
+
+// ============================================================================
+// v2.1 Daily Engagement & Live-Ops API Routes
+// (FE-020 Lucky Draw, FE-021 6-Day Streak, FE-023 Treasure Trail,
+//  FE-024 Weekly Tournaments, FE-026 Collection Album, FE-027 Events, FE-028 Level/Privacy)
+// ============================================================================
+app.get('/api/liveops', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const snapshot = liveOpsStore.getSnapshot(uid);
+    return res.json(snapshot);
+  } catch (error) {
+    observability.record('api_error', { code: 'liveops_get' });
+    console.error('Error loading live-ops snapshot:', error);
+    return res.status(500).json({ error: 'Unable to load daily engagement status.' });
+  }
+});
+
+app.post('/api/liveops/lucky-draw/spin', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+
+    // Security (FE-020): Any client-supplied reward/band field is completely ignored.
+    const result = liveOpsStore.spinDailyLuckyDraw({
+      userId: uid,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      const status = result.reason === 'DAILY_ENGAGEMENT_COIN_CAP_REACHED' ? 429 : 409;
+      return res.status(status).json(result);
+    }
+
+    if (!result.duplicate && result.draw) {
+      auditSecurityEvent('lucky_draw_committed', {
+        uid,
+        drawId: result.draw.drawId,
+        bandId: result.draw.bandId,
+        coins: result.draw.coins,
+        balance: result.balance,
+      });
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'lucky_draw_spin' });
+    console.error('Error executing daily lucky draw:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to execute daily lucky draw.' });
+  }
+});
+
+app.post('/api/liveops/streak/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const day = Number(req.body?.day);
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+    if (!Number.isInteger(day) || day < 1 || day > 6) {
+      return res.status(400).json({ ok: false, error: 'Valid streak day (1-6) is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+
+    const result = liveOpsStore.claimStreakDay({
+      userId: uid,
+      day,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      return res.status(409).json(result);
+    }
+
+    if (!result.duplicate) {
+      auditSecurityEvent('streak_day_claimed', {
+        uid,
+        day,
+        coins: result.creditedCoins,
+        xp: result.creditedXp,
+      });
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'streak_claim' });
+    console.error('Error claiming streak reward:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to claim streak reward.' });
+  }
+});
+
+app.post('/api/liveops/trail/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const stepId = typeof req.body?.stepId === 'string' ? req.body.stepId.trim() : '';
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+    if (!stepId || !/^[a-z0-9_\-]{3,64}$/.test(stepId)) {
+      return res.status(400).json({ ok: false, error: 'Valid stepId is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+
+    const result = liveOpsStore.claimTreasureTrailStep({
+      userId: uid,
+      stepId,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      const status = result.reason === 'TRAIL_STEP_NOT_FOUND' ? 404 : 409;
+      return res.status(status).json(result);
+    }
+
+    if (!result.duplicate) {
+      auditSecurityEvent('treasure_trail_claimed', {
+        uid,
+        stepId,
+        coins: result.creditedCoins,
+        cosmetic: result.grantedCosmeticId,
+      });
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'trail_claim' });
+    console.error('Error claiming treasure trail step:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to claim treasure trail step.' });
+  }
+});
+
+app.post('/api/liveops/tournaments/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const tournamentId =
+      typeof req.body?.tournamentId === 'string' ? req.body.tournamentId.trim() : '';
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+    if (!tournamentId || !/^[a-zA-Z0-9_\-]{3,80}$/.test(tournamentId)) {
+      return res.status(400).json({ ok: false, error: 'Valid tournamentId is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+
+    const result = liveOpsStore.claimTournamentReward({
+      userId: uid,
+      tournamentId,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      const status = result.reason === 'TOURNAMENT_NOT_FOUND' ? 404 : 409;
+      return res.status(status).json(result);
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'tournament_claim' });
+    console.error('Error claiming tournament reward:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to claim tournament reward.' });
+  }
+});
+
+app.post('/api/liveops/events/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId.trim() : '';
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+    if (!eventId || !/^[a-zA-Z0-9_\-]{3,80}$/.test(eventId)) {
+      return res.status(400).json({ ok: false, error: 'Valid eventId is required.' });
+    }
+    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
+      return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+    }
+
+    const result = liveOpsStore.claimSeasonalEventReward({
+      userId: uid,
+      eventId,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      const status = result.reason === 'EVENT_NOT_FOUND_OR_EXPIRED' ? 404 : 409;
+      return res.status(status).json(result);
+    }
+
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'event_claim' });
+    console.error('Error claiming seasonal event reward:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to claim event reward.' });
+  }
+});
+
+app.post('/api/liveops/profile-privacy', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const body = req.body || {};
+    const snapshot = liveOpsStore.updateProfilePrivacy({
+      userId: uid,
+      privacy: {
+        showVerifiedStatsPublic:
+          typeof body.showVerifiedStatsPublic === 'boolean' ? body.showVerifiedStatsPublic : undefined,
+        showCollectionPublic:
+          typeof body.showCollectionPublic === 'boolean' ? body.showCollectionPublic : undefined,
+        showPersonalBestsPublic:
+          typeof body.showPersonalBestsPublic === 'boolean' ? body.showPersonalBestsPublic : undefined,
+      },
+    });
+    return res.json({ ok: true, snapshot });
+  } catch (error) {
+    observability.record('api_error', { code: 'profile_privacy' });
+    console.error('Error updating profile privacy:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to update profile privacy settings.' });
+  }
 });
 
 // ============================================================================

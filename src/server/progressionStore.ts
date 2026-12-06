@@ -621,6 +621,12 @@ export interface DurableProgressionStore {
     applyKey: string | null;
     nowMs?: number;
   }): EquipCosmeticResult;
+  grantCosmeticReward(params: {
+    userId: string;
+    itemId: string;
+    sourceKey: string;
+    nowMs?: number;
+  }): { granted: boolean; alreadyOwned: boolean; snapshot: ProgressionSnapshot };
 }
 
 function claimAchievementInState(
@@ -1059,6 +1065,23 @@ export class MemoryProgressionStore implements DurableProgressionStore {
       nowMs: params.nowMs ?? Date.now(),
     }).result;
   }
+
+  grantCosmeticReward(params: {
+    userId: string;
+    itemId: string;
+    sourceKey: string;
+    nowMs?: number;
+  }) {
+    const nowMs = params.nowMs ?? Date.now();
+    const rec = getOrCreateUser(this.state, params.userId);
+    if (!rec.ownedCosmeticKeys) rec.ownedCosmeticKeys = {};
+    if (rec.ownedCosmetics.includes(params.itemId)) {
+      return { granted: false, alreadyOwned: true, snapshot: buildSnapshot(this.state, params.userId, nowMs) };
+    }
+    rec.ownedCosmetics.push(params.itemId);
+    rec.ownedCosmeticKeys[params.itemId] = params.sourceKey;
+    return { granted: true, alreadyOwned: false, snapshot: buildSnapshot(this.state, params.userId, nowMs) };
+  }
 }
 
 export class FileBackedProgressionStore implements DurableProgressionStore {
@@ -1241,6 +1264,31 @@ export class FileBackedProgressionStore implements DurableProgressionStore {
         nowMs: params.nowMs ?? Date.now(),
       })
     );
+  }
+
+  grantCosmeticReward(params: {
+    userId: string;
+    itemId: string;
+    sourceKey: string;
+    nowMs?: number;
+  }) {
+    const nowMs = params.nowMs ?? Date.now();
+    return this.withTransaction((state) => {
+      const rec = getOrCreateUser(state, params.userId);
+      if (!rec.ownedCosmeticKeys) rec.ownedCosmeticKeys = {};
+      if (rec.ownedCosmetics.includes(params.itemId)) {
+        return {
+          result: { granted: false, alreadyOwned: true, snapshot: buildSnapshot(state, params.userId, nowMs) },
+          dirty: false,
+        };
+      }
+      rec.ownedCosmetics.push(params.itemId);
+      rec.ownedCosmeticKeys[params.itemId] = params.sourceKey;
+      return {
+        result: { granted: true, alreadyOwned: false, snapshot: buildSnapshot(state, params.userId, nowMs) },
+        dirty: true,
+      };
+    });
   }
 }
 
