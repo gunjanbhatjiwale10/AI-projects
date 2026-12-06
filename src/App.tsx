@@ -1770,18 +1770,14 @@ export default function App() {
   const homeLiveOpsSummary: HomeLiveOpsSummary | null = liveOpsSnapshot
     ? {
         canSpinLuckyDraw: liveOpsSnapshot.luckyDraw.canSpinToday,
-        streakDay: liveOpsSnapshot.streak.currentStreakDays,
+        streakDay: liveOpsSnapshot.streak.currentStreakDay,
         qualifiedToday: liveOpsSnapshot.streak.qualifiedToday,
         claimableStreakCount: liveOpsSnapshot.streak.days.filter((d) => d.unlocked && !d.claimed).length,
-        claimableTrailCount: liveOpsSnapshot.treasureTrail.nodes.filter(
-          (n) => n.unlocked && !n.claimed && n.claimableInOrder
-        ).length,
+        claimableTrailCount: liveOpsSnapshot.treasureTrail.nodes.filter((n) => n.claimable).length,
         claimableEventsCount: liveOpsSnapshot.seasonalEvents.filter(
           (e) => e.completed && !e.claimed && e.status === 'active'
         ).length,
-        claimableTournamentCount: liveOpsSnapshot.tournaments.filter(
-          (t) => t.claimableReward && !t.claimableReward.claimed
-        ).length,
+        claimableTournamentCount: liveOpsSnapshot.tournaments.filter((t) => t.canClaimReward).length,
         playerLevel: liveOpsSnapshot.playerLevel.level,
         playerTitle: liveOpsSnapshot.playerLevel.title,
       }

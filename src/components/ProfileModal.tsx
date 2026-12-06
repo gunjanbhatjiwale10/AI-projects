@@ -955,7 +955,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       {showcaseLevel.totalXp.toLocaleString()} XP
                     </div>
                     <div className="text-[10px] text-slate-400 tabular-nums">
-                      {showcaseLevel.currentLevelXp} / {showcaseLevel.nextLevelXpRequired} to Lv.
+                      {showcaseLevel.xpIntoLevel} / {showcaseLevel.xpForNextLevel} to Lv.
                       {showcaseLevel.level + 1}
                     </div>
                   </div>
@@ -978,14 +978,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <div className="font-mono font-bold text-cyan-300 tabular-nums">
                       {liveOps
                         ? `${liveOps.collectionAlbum.ownedCount}/${liveOps.collectionAlbum.totalCount}`
-                        : `${progression?.ownedCosmetics.length ?? 0}/9`}
+                        : `${progression?.ownedCosmetics.length ?? 0}/8`}
                     </div>
                   </div>
                   <div className="p-2 rounded-lg bg-slate-900/80 border border-slate-800">
                     <div className="text-slate-400">Live-Ops Badges</div>
                     <div className="font-mono font-bold text-amber-300 tabular-nums">
-                      {(liveOps?.collectionAlbum.completedSetBadges.length ?? 0) +
-                        (liveOps?.treasureTrail.earnedBadges.length ?? 0)}
+                      {(liveOps?.collectionAlbum.earnedSetBadges.length ?? 0) +
+                        (liveOps?.earnedBadges.length ?? 0)}
                     </div>
                   </div>
                 </div>

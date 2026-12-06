@@ -255,6 +255,8 @@ export interface ClaimLiveOpsRewardResult {
   creditedXp?: number;
   grantedCosmeticId?: string;
   grantedBadgeId?: string;
+  cycleRolledOver?: boolean;
+  rank?: number;
   balance?: number;
   duplicate?: boolean;
   snapshot: LiveOpsSnapshot;
@@ -1089,8 +1091,17 @@ function claimStreakDayInState(
   rec.bonusXp += dayDef.xp;
   recordDailyCapUsage(rec, istDateKey, dayDef.coins);
   observability.record('streak_day_claimed', { code: `day_${dayDef.day}` });
-  if (dayDef.day === 6) {
-    observability.record('streak_cycle_completed', { code: `cycle_${rec.streak.cycleNumber}` });
+
+  let cycleRolledOver = false;
+  if (dayDef.day === SIX_DAY_STREAK_CONFIG.cycleLengthDays) {
+    // FE-021: Day 6 reward and next-cycle transition are atomic.
+    // Keep lastQualifiedIstDate = istDateKey so a second game today does not start Cycle 2 on the same IST day.
+    rec.streak.cycleNumber += 1;
+    rec.streak.currentStreakDay = 0;
+    rec.streak.unlockedDays = {};
+    rec.streak.claimedDays = {};
+    cycleRolledOver = true;
+    observability.record('streak_cycle_completed', { code: `cycle_${rec.streak.cycleNumber - 1}` });
   }
 
   return {
@@ -1098,6 +1109,7 @@ function claimStreakDayInState(
       ok: true,
       creditedCoins: credit.creditedCoins,
       creditedXp: dayDef.xp,
+      cycleRolledOver,
       balance: credit.balance,
       duplicate: credit.duplicate,
       snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
@@ -1429,6 +1441,7 @@ function claimTournamentRewardInState(
       ok: true,
       creditedCoins: credit.creditedCoins,
       creditedXp: tier.xp,
+      rank,
       balance: credit.balance,
       duplicate: credit.duplicate,
       snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),

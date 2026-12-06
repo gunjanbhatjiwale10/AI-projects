@@ -176,13 +176,13 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       ? liveOps.streak.days.filter((d) => d.unlocked && !d.claimed).length
       : 0;
     const trail = liveOps
-      ? liveOps.treasureTrail.nodes.filter((n) => n.unlocked && !n.claimed && n.claimableInOrder).length
+      ? liveOps.treasureTrail.nodes.filter((n) => n.claimable).length
       : 0;
     const events = liveOps
       ? liveOps.seasonalEvents.filter((e) => e.completed && !e.claimed && e.status === 'active').length
       : 0;
     const tournaments = liveOps
-      ? liveOps.tournaments.filter((t) => t.claimableReward && !t.claimableReward.claimed).length
+      ? liveOps.tournaments.filter((t) => t.canClaimReward).length
       : 0;
     return {
       achievements,
@@ -337,7 +337,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       onOpenAuth();
       return;
     }
-    setBusyId('lucky_draw_spin');
+    setBusyId('lucky_draw');
     setFeedback(null);
     try {
       const res = await spinDailyLuckyDrawApi(createIdempotencyKey('ld', 'daily'));
@@ -346,13 +346,13 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
         setFeedback({
           kind: 'success',
           text: res.draw
-            ? `Lucky Draw: ${res.draw.bandLabel} (+${res.draw.rewardCoins} Gold Coins credited).`
+            ? `Lucky Draw: ${res.draw.label} (+${res.draw.coins} Gold Coins credited).`
             : 'Daily Lucky Draw credited.',
         });
       } else {
         setFeedback({
           kind: 'error',
-          text: res.error || 'Unable to spin Daily Lucky Draw right now.',
+          text: res.error || res.reason || 'Unable to spin Daily Lucky Draw right now.',
         });
       }
     } finally {
@@ -365,7 +365,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       onOpenAuth();
       return;
     }
-    const key = `streak_day_${day}`;
+    const key = `streak_${day}`;
     setBusyId(key);
     setFeedback(null);
     try {
@@ -381,7 +381,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       } else {
         setFeedback({
           kind: 'error',
-          text: res.error || 'Complete a verified ranked game first to qualify today.',
+          text: res.error || res.reason || 'Complete a verified ranked game first to qualify today.',
         });
       }
     } finally {
@@ -401,14 +401,14 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       const res = await claimTreasureTrailStepApi(stepId, createIdempotencyKey('tr', stepId));
       if (res.ok && res.snapshot) {
         onLiveOpsUpdated?.(res.snapshot, res.balance);
-        if (res.unlockedCosmeticId && onRefreshProgression) {
+        if (res.grantedCosmeticId && onRefreshProgression) {
           void onRefreshProgression();
         }
         const parts: string[] = [];
         if ((res.creditedCoins ?? 0) > 0) parts.push(`+${res.creditedCoins} Coins`);
         if ((res.creditedXp ?? 0) > 0) parts.push(`+${res.creditedXp} XP`);
-        if (res.unlockedCosmeticId) parts.push('Cosmetic unlocked');
-        if (res.unlockedBadgeId) parts.push('Trail Master badge unlocked');
+        if (res.grantedCosmeticId) parts.push('Cosmetic unlocked');
+        if (res.grantedBadgeId) parts.push('Trail Master badge unlocked');
         setFeedback({
           kind: 'success',
           text: `Treasure Trail step claimed: ${parts.join(' · ') || 'Reward granted'}.`,
@@ -416,7 +416,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       } else {
         setFeedback({
           kind: 'error',
-          text: res.error || 'Complete the milestone threshold and claim prior steps first.',
+          text: res.error || res.reason || 'Complete the milestone threshold and claim prior steps first.',
         });
       }
     } finally {
@@ -429,7 +429,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       onOpenAuth();
       return;
     }
-    const key = `tourney_${tournamentId}`;
+    const key = `tourn_${tournamentId}`;
     setBusyId(key);
     setFeedback(null);
     try {
@@ -446,7 +446,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       } else {
         setFeedback({
           kind: 'error',
-          text: res.error || 'Tournament reward is not available to claim yet.',
+          text: res.error || res.reason || 'Tournament reward is not available to claim yet.',
         });
       }
     } finally {
@@ -459,7 +459,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       onOpenAuth();
       return;
     }
-    const key = `event_${eventId}`;
+    const key = `evt_${eventId}`;
     setBusyId(key);
     setFeedback(null);
     try {
@@ -476,7 +476,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
       } else {
         setFeedback({
           kind: 'error',
-          text: res.error || 'Complete the event goal in an eligible verified mode first.',
+          text: res.error || res.reason || 'Complete the event goal in an eligible verified mode first.',
         });
       }
     } finally {

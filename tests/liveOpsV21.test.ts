@@ -66,12 +66,13 @@ describe('v2.1 Configuration & Free-to-Play Guardrails (Sections 16 & 22)', () =
     expect(LIVE_OPS_TIMEZONE).toBe('Asia/Kolkata');
     const totalPct = DAILY_LUCKY_DRAW_CONFIG.bands.reduce((acc, b) => acc + b.probabilityPct, 0);
     expect(totalPct).toBe(100);
-    expect(DAILY_LUCKY_DRAW_CONFIG.allowPaidSpins).toBe(false);
-    expect(DAILY_LUCKY_DRAW_CONFIG.allowCashConversion).toBe(false);
+    expect(DAILY_LUCKY_DRAW_CONFIG.paidSpinsAllowed).toBe(false);
+    expect(DAILY_LUCKY_DRAW_CONFIG.coinPurchasedSpinsAllowed).toBe(false);
+    expect(DAILY_LUCKY_DRAW_CONFIG.cashConversionAllowed).toBe(false);
     expect(DAILY_LUCKY_DRAW_CONFIG.guestEligible).toBe(false);
     expect(DAILY_LUCKY_DRAW_CONFIG.approvalStatus).toBe('illustrative_unapproved');
     expect(SIX_DAY_STREAK_CONFIG.allowGraceDay).toBe(false);
-    expect(TREASURE_TRAIL_CONFIG.allowPaidSkips).toBe(false);
+    expect(TREASURE_TRAIL_CONFIG.allowPaidSkip).toBe(false);
     expect(WEEKLY_TOURNAMENT_CONFIG.eligibleModes).toEqual(['marathon', 'sprint', 'ultra']);
     for (const set of COSMETIC_COLLECTION_SETS) {
       expect(set.rewardCoins).toBe(0);
@@ -101,10 +102,10 @@ describe('FE-020 — Daily Lucky Draw Circle', () => {
     });
     expect(first.ok).toBe(true);
     expect(first.draw?.istDateKey).toBe('2026-12-05');
-    expect(first.draw?.rewardCoins).toBeGreaterThan(0);
+    expect(first.draw?.coins).toBeGreaterThan(0);
 
     const balanceAfterFirst = wallet.getWallet('u_draw_1').balance;
-    expect(balanceAfterFirst).toBe(first.draw?.rewardCoins);
+    expect(balanceAfterFirst).toBe(first.draw?.coins);
 
     // Retry with SAME idempotency key returns original draw without second credit
     const retry = liveOps.spinDailyLuckyDraw({
@@ -137,9 +138,9 @@ describe('FE-020 — Daily Lucky Draw Circle', () => {
     expect(day2Spin.draw?.istDateKey).toBe('2026-12-06');
 
     const finalWallet = wallet.getWallet('u_draw_1');
-    const ledgerSum = finalWallet.transactions.reduce((acc, tx) => acc + tx.delta, 0);
+    const ledgerSum = finalWallet.transactions.reduce((acc, tx) => acc + tx.amount, 0);
     expect(finalWallet.balance).toBe(ledgerSum);
-    expect(finalWallet.balance).toBe((first.draw?.rewardCoins ?? 0) + (day2Spin.draw?.rewardCoins ?? 0));
+    expect(finalWallet.balance).toBe((first.draw?.coins ?? 0) + (day2Spin.draw?.coins ?? 0));
   });
 
   it('matches published probability weights across 1,000 server-side CSPRNG draws', () => {
@@ -180,7 +181,7 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
 
     // Login alone without qualifying game -> Day 1 claim must fail
     const snapBeforePlay = liveOps.getSnapshot('u_streak_1', day1);
-    expect(snapBeforePlay.streak.currentStreakDays).toBe(0);
+    expect(snapBeforePlay.streak.currentStreakDay).toBe(0);
     expect(snapBeforePlay.streak.qualifiedToday).toBe(false);
     const failClaim = liveOps.claimStreakDay({
       userId: 'u_streak_1',
@@ -202,7 +203,7 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
       revived: false,
       nowMs: day1,
     });
-    expect(liveOps.getSnapshot('u_streak_1', day1).streak.currentStreakDays).toBe(0);
+    expect(liveOps.getSnapshot('u_streak_1', day1).streak.currentStreakDay).toBe(0);
 
     // Two valid ranked Marathon games on Day 1 -> streak increments to 1 ONLY once
     liveOps.recordQualifyingVerifiedRun({
@@ -228,7 +229,7 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
       nowMs: day1 + 600_000,
     });
     const afterDay1 = liveOps.getSnapshot('u_streak_1', day1 + 700_000);
-    expect(afterDay1.streak.currentStreakDays).toBe(1);
+    expect(afterDay1.streak.currentStreakDay).toBe(1);
     expect(afterDay1.streak.qualifiedToday).toBe(true);
 
     // Claim Day 1 idempotently
@@ -250,10 +251,10 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
     expect(claim1Retry.duplicate).toBe(true);
     expect(wallet.getWallet('u_streak_1').balance).toBe(balAfter1);
 
-    // Skip Day 2 -> Play on Day 3 -> missed-day reset triggers (grace day disabled)
+    // Skip Day 2 -> On Day 3 before playing, effective streak displays 0 (missed-day reset; grace day disabled)
     const day3 = istMs(2026, 12, 3, 14, 0, 0);
     const beforeDay3Play = liveOps.getSnapshot('u_streak_1', day3);
-    expect(beforeDay3Play.streak.missedDayResetPending).toBe(true);
+    expect(beforeDay3Play.streak.currentStreakDay).toBe(0);
     liveOps.recordQualifyingVerifiedRun({
       userId: 'u_streak_1',
       sessionId: 'sess_d3_reset',
@@ -265,7 +266,7 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
       revived: false,
       nowMs: day3,
     });
-    expect(liveOps.getSnapshot('u_streak_1', day3).streak.currentStreakDays).toBe(1);
+    expect(liveOps.getSnapshot('u_streak_1', day3).streak.currentStreakDay).toBe(1);
 
     // Complete 6 consecutive qualifying IST days (Dec 3..Dec 8) and claim Day 6
     for (let offset = 1; offset <= 5; offset++) {
@@ -283,7 +284,7 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
       });
     }
     const day6Ts = istMs(2026, 12, 8, 16, 0, 0);
-    expect(liveOps.getSnapshot('u_streak_1', day6Ts).streak.currentStreakDays).toBe(6);
+    expect(liveOps.getSnapshot('u_streak_1', day6Ts).streak.currentStreakDay).toBe(6);
 
     const claimDay6 = liveOps.claimStreakDay({
       userId: 'u_streak_1',
@@ -292,10 +293,11 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
       nowMs: day6Ts,
     });
     expect(claimDay6.ok).toBe(true);
-    expect(claimDay6.creditedCoins).toBe(SIX_DAY_STREAK_CONFIG.days[5].rewardCoins);
+    expect(claimDay6.cycleRolledOver).toBe(true);
+    expect(claimDay6.creditedCoins).toBe(SIX_DAY_STREAK_CONFIG.days[5].coins);
     // Cycle rolled over atomically to Cycle 2
     expect(claimDay6.snapshot.streak.cycleNumber).toBe(2);
-    expect(claimDay6.snapshot.streak.currentStreakDays).toBe(0);
+    expect(claimDay6.snapshot.streak.currentStreakDay).toBe(0);
   });
 
   it('persists Lucky Draw, Streak, and Privacy state durably across FileBacked store restarts', () => {
@@ -304,7 +306,7 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
     const liveOpsPath = createTempFile('liveops.json');
 
     const now = istMs(2026, 12, 5, 11, 0, 0);
-    const wallet1 = new FileBackedCoinWalletStore(walletPath);
+    const wallet1 = new FileBackedCoinWalletStore({ filePath: walletPath });
     const prog1 = new FileBackedProgressionStore(progPath, wallet1);
     const live1 = new FileBackedLiveOpsStore(liveOpsPath, wallet1, prog1);
 
@@ -333,17 +335,17 @@ describe('FE-021 — Six-Day Daily Sign-In & Play Streak', () => {
     });
 
     // Simulate backend process restart by constructing brand new FileBacked instances
-    const wallet2 = new FileBackedCoinWalletStore(walletPath);
+    const wallet2 = new FileBackedCoinWalletStore({ filePath: walletPath });
     const prog2 = new FileBackedProgressionStore(progPath, wallet2);
     const live2 = new FileBackedLiveOpsStore(liveOpsPath, wallet2, prog2);
 
     const restored = live2.getSnapshot('u_persist', now + 5000);
     expect(restored.luckyDraw.canSpinToday).toBe(false);
     expect(restored.luckyDraw.todayDraw?.drawId).toBe(spinRes.draw?.drawId);
-    expect(restored.streak.currentStreakDays).toBe(1);
+    expect(restored.streak.currentStreakDay).toBe(1);
     expect(restored.profilePrivacy.showVerifiedStatsPublic).toBe(false);
     expect(restored.profilePrivacy.showCollectionPublic).toBe(true);
-    expect(wallet2.getWallet('u_persist').balance).toBe(spinRes.draw?.rewardCoins);
+    expect(wallet2.getWallet('u_persist').balance).toBe(spinRes.draw?.coins);
   });
 });
 
@@ -355,24 +357,24 @@ describe('FE-023 — Treasure Trail Linear Milestone Path', () => {
 
     const t0 = istMs(2026, 12, 5, 10, 0, 0);
 
-    // Record enough verified runs to meet all 8 trail thresholds (20 games, 300+ lines, 50k+ score, 3 modes)
-    for (let i = 0; i < 20; i++) {
+    // Record enough verified runs to meet all 8 trail thresholds (5+ games, 250+ lines, 15,000+ best score, 3+ achievements)
+    for (let i = 0; i < 14; i++) {
       const mode = i === 0 ? 'sprint' : i === 1 ? 'ultra' : 'marathon';
-      const verifiedLines = mode === 'sprint' ? 40 : 20;
-      const verifiedScore = 4000;
+      const verifiedLines = mode === 'sprint' ? 40 : 25;
+      const verifiedScore = i === 2 ? 18000 : 4000;
       progression.recordVerifiedRun({
         userId: 'u_trail',
         sessionId: `tr_sess_${i}`,
         mode,
-        score: verifiedScore,
-        lines: verifiedLines,
-        level: 4,
-        durationMs: 60000,
-        quads: 1,
-        tSpins: 0,
-        maxCombo: 2,
+        verifiedScore,
+        verifiedLines,
+        elapsedMs: 60000,
+        quads: 2,
+        tSpins: 1,
+        maxCombo: 3,
         revived: false,
         isSprint40Complete: mode === 'sprint',
+        isUltra2MComplete: mode === 'ultra',
         nowMs: t0 + i * 60000,
       });
       liveOps.recordQualifyingVerifiedRun({
@@ -396,6 +398,7 @@ describe('FE-023 — Treasure Trail Linear Milestone Path', () => {
       nowMs: t0 + 2_000_000,
     });
     expect(skipAttempt.ok).toBe(false);
+    expect(skipAttempt.reason).toBe('PREVIOUS_TRAIL_STEP_REQUIRED');
 
     // Claim Steps 1 through 8 sequentially
     let step5Cosmetic: string | undefined;
@@ -405,18 +408,18 @@ describe('FE-023 — Treasure Trail Linear Milestone Path', () => {
         userId: 'u_trail',
         stepId: node.id,
         idempotencyKey: `tr_claim_${node.id}`,
-        nowMs: t0 + 2_000_000 + node.stepNumber * 1000,
+        nowMs: t0 + 2_000_000 + node.step * 1000,
       });
       expect(res.ok).toBe(true);
-      if (node.stepNumber === 5) step5Cosmetic = res.grantedCosmeticId;
-      if (node.stepNumber === 8) step8Badge = res.grantedBadgeId;
+      if (node.step === 5) step5Cosmetic = res.grantedCosmeticId;
+      if (node.step === 8) step8Badge = res.grantedBadgeId;
     }
 
     expect(step5Cosmetic).toBe('cos_fx_scanlines');
     expect(step8Badge).toBe('trail_master_v21');
 
     // Step 5 cosmetic must now be owned in server-authoritative progression store and equippable
-    const progSnap = progression.getSnapshot('u_trail', t0 + 3_000_000);
+    const progSnap = progression.getProgression('u_trail', t0 + 3_000_000);
     expect(progSnap.ownedCosmetics).toContain('cos_fx_scanlines');
     const equipRes = progression.equipCosmetic({
       userId: 'u_trail',
@@ -435,7 +438,7 @@ describe('FE-024 — Weekly Asynchronous Tournaments', () => {
 
     const midWeek = istMs(2026, 12, 3, 18, 0, 0); // Thursday IST
     const window = getIstWeeklyTournamentWindow(midWeek);
-    const marathonTournamentId = `wt_${window.weekKey}_marathon`;
+    const marathonTournamentId = `tourn_${window.weekId}_marathon`;
 
     // Player A submits 5,000 then a worse 3,000 -> 5,000 retained
     liveOps.recordQualifyingVerifiedRun({
@@ -493,6 +496,7 @@ describe('FE-024 — Weekly Asynchronous Tournaments', () => {
 
     const snapDuring = liveOps.getSnapshot('u_b', midWeek + 200000);
     const boardDuring = snapDuring.tournaments.find((t) => t.tournamentId === marathonTournamentId)!;
+    expect(boardDuring).toBeDefined();
     expect(boardDuring.topEntries).toHaveLength(2);
     expect(boardDuring.topEntries[0].userId).toBe('u_b');
     expect(boardDuring.topEntries[0].revived).toBe(true);
@@ -500,7 +504,7 @@ describe('FE-024 — Weekly Asynchronous Tournaments', () => {
     expect(boardDuring.topEntries[1].score).toBe(5000);
 
     // Finalize after tournament window closes
-    const afterClose = window.endMs + 60_000;
+    const afterClose = window.endAtMs + 60_000;
     const fin = liveOps.finalizeWeeklyTournament({
       tournamentId: marathonTournamentId,
       nowMs: afterClose,
@@ -516,7 +520,8 @@ describe('FE-024 — Weekly Asynchronous Tournaments', () => {
       nowMs: afterClose + 1000,
     });
     expect(claim1.ok).toBe(true);
-    expect(claim1.creditedCoins).toBe(WEEKLY_TOURNAMENT_CONFIG.rewardTiers[0].rewardCoins);
+    expect(claim1.rank).toBe(1);
+    expect(claim1.creditedCoins).toBe(WEEKLY_TOURNAMENT_CONFIG.rewardTiers[0].coins);
     const balB = wallet.getWallet('u_b').balance;
 
     const claim1Retry = liveOps.claimTournamentReward({
@@ -535,32 +540,38 @@ describe('FE-024 — Weekly Asynchronous Tournaments', () => {
       {
         userId: 'u2',
         playerName: 'Slow',
+        mode: 'sprint',
         sessionId: 's2',
         score: 8000,
         lines: 40,
-        durationMs: 72000,
+        elapsedMs: 72000,
+        completed40L: true,
         revived: false,
-        submittedAtMs: 2000,
+        recordedAtMs: 2000,
       },
       {
         userId: 'u3',
         playerName: 'FastTieLowScore',
+        mode: 'sprint',
         sessionId: 's3',
         score: 6000,
         lines: 40,
-        durationMs: 55000,
+        elapsedMs: 55000,
+        completed40L: true,
         revived: false,
-        submittedAtMs: 1000,
+        recordedAtMs: 1000,
       },
       {
         userId: 'u1',
         playerName: 'FastTieHighScore',
+        mode: 'sprint',
         sessionId: 's1',
         score: 7500,
         lines: 40,
-        durationMs: 55000,
+        elapsedMs: 55000,
+        completed40L: true,
         revived: false,
-        submittedAtMs: 3000,
+        recordedAtMs: 3000,
       },
     ]);
     expect(sorted.map((e) => e.userId)).toEqual(['u1', 'u3', 'u2']);
@@ -571,15 +582,15 @@ describe('FE-026, FE-027, FE-028 — Collection Album, Seasonal Events & Player 
   it('computes player level deterministically from server-authoritative XP (FE-028)', () => {
     const lv1 = computePlayerLevelFromXp(0);
     expect(lv1.level).toBe(1);
-    expect(lv1.nextLevelXpRequired).toBe(150);
+    expect(lv1.xpForNextLevel).toBe(150);
 
     const lv1Edge = computePlayerLevelFromXp(149);
     expect(lv1Edge.level).toBe(1);
 
     const lv2 = computePlayerLevelFromXp(150);
     expect(lv2.level).toBe(2);
-    expect(lv2.currentLevelXp).toBe(0);
-    expect(lv2.nextLevelXpRequired).toBe(250);
+    expect(lv2.xpIntoLevel).toBe(0);
+    expect(lv2.xpForNextLevel).toBe(250);
 
     const lv3 = computePlayerLevelFromXp(400);
     expect(lv3.level).toBe(3);
@@ -597,20 +608,18 @@ describe('FE-026, FE-027, FE-028 — Collection Album, Seasonal Events & Player 
     expect(marathonEvt).toBeDefined();
     expect(marathonEvt?.status).toBe('active');
 
-    // Submit Marathon runs totaling >= 15,000 score
-    for (let i = 0; i < 3; i++) {
-      liveOps.recordQualifyingVerifiedRun({
-        userId: 'u_evt',
-        sessionId: `evt_m_${i}`,
-        mode: 'marathon',
-        verifiedScore: 6000,
-        verifiedLines: 25,
-        elapsedMs: 90000,
-        isSprint40Complete: false,
-        revived: false,
-        nowMs: satIst + i * 10000,
-      });
-    }
+    // Submit Marathon run scoring >= 3,000 points
+    liveOps.recordQualifyingVerifiedRun({
+      userId: 'u_evt',
+      sessionId: 'evt_m_1',
+      mode: 'marathon',
+      verifiedScore: 6000,
+      verifiedLines: 25,
+      elapsedMs: 90000,
+      isSprint40Complete: false,
+      revived: false,
+      nowMs: satIst + 10000,
+    });
 
     const claim = liveOps.claimSeasonalEventReward({
       userId: 'u_evt',
@@ -659,6 +668,8 @@ describe('FE-026, FE-027, FE-028 — Collection Album, Seasonal Events & Player 
     const snap = liveOps.getSnapshot('u_col');
     const setView = snap.collectionAlbum.sets.find((s) => s.id === firstSet.id)!;
     expect(setView.completed).toBe(true);
-    expect(snap.collectionAlbum.completedSetBadges).toContain(firstSet.completionBadgeName);
+    expect(snap.collectionAlbum.earnedSetBadges.map((b) => b.name)).toContain(
+      firstSet.completionBadgeName
+    );
   });
 });
