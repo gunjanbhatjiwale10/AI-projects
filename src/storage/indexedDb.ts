@@ -36,7 +36,19 @@ export type SyncJobType =
   | 'sync_cricket_preferences'
   | 'migrate_guest';
 
-export type OutboxItemStatus = 'pending' | 'syncing' | 'failed' | 'conflict';
+export type OutboxItemStatus =
+  | 'queued'
+  | 'in_progress'
+  | 'retry_wait'
+  | 'failed_permanent'
+  | 'needs_review'
+  | 'synced'
+  | 'dismissed_by_user'
+  // Legacy aliases retained for non-destructive schema migration (DEV-088)
+  | 'pending'
+  | 'syncing'
+  | 'failed'
+  | 'conflict';
 
 export interface SyncOutboxItem {
   id: string; // UUID idempotency key
@@ -47,6 +59,8 @@ export interface SyncOutboxItem {
   nextRetryAt: number;
   status?: OutboxItemStatus;
   lastError?: string;
+  lastErrorCode?: string;
+  lastCorrelationId?: string;
   sessionId?: string;
 }
 
@@ -702,6 +716,38 @@ export async function idbRemovePendingSettlement(
   const existing = await idbGetPendingSettlements(accountScope);
   const next = existing.filter((item) => item.idempotencyKey !== idempotencyKey);
   await idbSetKv(pendingSettlementKvKey(accountScope), next);
+  return next;
+}
+
+export interface DismissedSyncTombstoneRecord {
+  id: string;
+  idempotencyKey: string;
+  type: SyncJobType;
+  dismissedAt: number;
+  dismissedBy: 'user';
+  warningAcknowledged: true;
+  originalCreatedAt: number;
+  attempts: number;
+  lastReason: string;
+  errorCode: string;
+  correlationId?: string;
+  redactedPayload: Record<string, unknown>;
+  recoverablePayload: Record<string, unknown>;
+}
+
+const DISMISSED_TOMBSTONES_KV_KEY = 'blocato_sync_dismissed_tombstones_v26';
+
+export async function idbGetDismissedTombstones(): Promise<DismissedSyncTombstoneRecord[]> {
+  const stored = await idbGetKv<DismissedSyncTombstoneRecord[]>(DISMISSED_TOMBSTONES_KV_KEY);
+  return Array.isArray(stored) ? stored : [];
+}
+
+export async function idbAppendDismissedTombstone(
+  record: DismissedSyncTombstoneRecord
+): Promise<DismissedSyncTombstoneRecord[]> {
+  const existing = await idbGetDismissedTombstones();
+  const next = [record, ...existing.filter((item) => item.id !== record.id)].slice(0, 200);
+  await idbSetKv(DISMISSED_TOMBSTONES_KV_KEY, next);
   return next;
 }
 

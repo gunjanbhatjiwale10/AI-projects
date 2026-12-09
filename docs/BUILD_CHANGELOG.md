@@ -232,3 +232,24 @@ Extends the verified v2.0 baseline with server-authoritative daily engagement an
   - Added `tests/v25RewardSettlementAndLiveOps.test.ts`, privacy-minimized reward telemetry & health alerts in `src/server/observability.ts`, 1x/5x/10x `simulateDailyCoinEconomy` in `src/config/coinEconomyConfig.ts`, and `docs/V25_REWARD_SETTLEMENT_AND_TRACEABILITY.md`.
 - **Protected Core Gameplay**: `src/utils/tetrisLogic.ts` remains completely untouched.
 
+---
+
+## v2.6 Release Notes — Score Synchronisation, Queue Recovery & Daily Rewards API Stabilisation (`2.6.0-rc1`)
+
+- **WS-08 Score Submission Contract & Validation (`DEV-077`–`DEV-082`)**:
+  - Created canonical shared contract `src/contracts/scoreSubmissionContract.ts` (`score-submit-v2.6`) with strict per-field validation, legacy payload adaptation (preserving score/sessionId/idempotencyKey), and credential/payload redaction.
+  - Hardened `POST /api/sessions/verify` in `server.ts` and `verifyAndPersistCompetitiveScore()` in `src/services/cloudService.ts` with safe JSON text parsing (eliminating WebKit `SyntaxError: The string did not match the expected pattern.` on non-JSON responses), structured `{ field, constraint, code, correlationId }` 400 errors, durable acknowledgement enforcement, and client/server environment & API version parity checks (`GET /api/version`, `BUILD_ID` / `VITE_BUILD_ID`).
+- **WS-09 Durable Queue Recovery & Reconciliation (`DEV-083`–`DEV-089`)**:
+  - Upgraded `src/sync/syncQueue.ts` and `src/storage/indexedDb.ts` to the explicit 7-state lifecycle (`queued`, `in_progress`, `retry_wait`, `failed_permanent`, `needs_review`, `synced`, `dismissed_by_user`), transient vs permanent retry classification, manual retry reusing original `idempotencyKey`, deliberate user-confirmed dismissal with durable exportable tombstones, and controlled per-item reconciliation (`POST /api/sessions/reconcile-check` + `reconcileReviewItems()`) for the observed 19 review items with zero silent deletion.
+  - Updated `Last synced` to advance strictly on confirmed durable server acknowledgements with consistent queue counts.
+- **WS-10 Daily Rewards API & Deployment Routing (`DEV-090`–`DEV-095`)**:
+  - Added `netlify.toml` forwarding `/api/*` ahead of the `/*` SPA fallback, fixed `fetchLiveOpsSnapshotWithStatus()` `treasureTrail.nodes` schema bug, added structured JSON `404` for unknown `/api/*` routes in `server.ts`, and returned explicit Daily Rewards application states (`available`, `already_claimed`, `not_yet_eligible`, `configuration_disabled`) instead of 404s.
+- **WS-11 Production Reward Configuration Gate & Truthful UI (`DEV-096`–`DEV-102`, `UI-001`–`UI-004`, `OPS-001`–`OPS-003`)**:
+  - Added formal `ConfigurationApprovalMetadata` and fail-closed `evaluateLiveOpsProductionGate()` in `src/config/liveOpsConfig.ts` + `src/server/liveOpsStore.ts` (`APPROVED_PRODUCTION_LIVE_OPS_CONFIG = null` pending `PO-015`).
+  - Removed hardcoded `"Published Server Odds (100% Total · Illustrative Config)"` from `src/components/LiveOpsPanels.tsx`; Daily Draw hides active wheel/spin controls whenever loading, offline, unauthenticated, version-mismatched, errored, or configuration-disabled, and isolates demo odds strictly to non-production builds with an explicit demo banner.
+  - Upgraded `src/components/SyncStatusBar.tsx` with separated Device vs API reachability, full non-truncated Error Details, Reconcile All, Export Diagnostics, and two-step confirmed tombstone dismissal.
+- **Verification & Evidence Pack**:
+  - Added `tests/v26ScoreSyncAndDailyRewards.test.ts` (`AT-SYNC-001`–`009`, `AT-API-001`–`005`, `AT-RWD-001`–`007`, `OPS-001`–`002`) and `docs/V26_INCIDENT_DIAGNOSIS_AND_EVIDENCE.md` (`EV-001`–`EV-010`).
+  - **Protected Core Gameplay (`PO-016`)**: `src/utils/tetrisLogic.ts` remains completely untouched.
+
+

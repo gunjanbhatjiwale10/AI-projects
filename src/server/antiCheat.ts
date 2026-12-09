@@ -702,6 +702,20 @@ export class CompetitiveSessionManager {
     return this.store.pruneExpired(nowMs);
   }
 
+  /**
+   * v2.6 DEV-087 / AT-SYNC-007: Read-only lookup of a prior durable verification receipt
+   * by `(userId, idempotencyKey)` so queue reconciliation can confirm server acceptance
+   * without creating duplicate scores.
+   */
+  lookupVerifiedByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string,
+    nowMs: number = Date.now()
+  ): VerificationResult | undefined {
+    const idemCompositeKey = `${userId}:${idempotencyKey}`;
+    return this.store.getIdempotencyReceipt(idemCompositeKey, nowMs);
+  }
+
   verifySubmission(input: VerifyRunInput, nowMs: number = Date.now()): VerificationResult {
     const idemCompositeKey = `${input.userId}:${input.idempotencyKey}`;
     const cached = this.store.getIdempotencyReceipt(idemCompositeKey, nowMs);

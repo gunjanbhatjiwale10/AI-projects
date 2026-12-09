@@ -1,0 +1,33 @@
+# Blocato® Arcade — Static Host Deployment & API Reverse-Proxy Routing (v2.6: DEV-092 / AT-API-004)
+#
+# CRITICAL: When the web frontend is hosted on Netlify or any static CDN, relative `/api/*`
+# requests (including `/api/sessions/verify`, `/api/liveops`, `/api/wallet`, and `/api/version`)
+# MUST be proxied to the deployed Express API backend BEFORE the SPA fallback rule (`/* -> /index.html`).
+# Without this rule, static hosts return HTTP 404 HTML for `/api/*`, causing:
+#   - INC-001: WebKit `SyntaxError: The string did not match the expected pattern.` on `res.json()`
+#   - INC-002: `Unable to load Daily Rewards (HTTP 404).`
+#
+# Replace the backend target host per environment (staging vs production) via Netlify context overrides
+# or set `VITE_API_BASE_URL` at build time to the environment-matched backend origin.
+
+[build]
+  command = "bun run build"
+  publish = "dist"
+
+# Forward all /api/* requests to the deployed Blocato Arcade API service (force = true prevents SPA HTML hijack)
+[[redirects]]
+  from = "/api/*"
+  to = "https://api.blocato.arcade/api/:splat"
+  status = 200
+  force = true
+
+# SPA client-side route fallback (applies ONLY to non-/api/* paths)
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    Cache-Control = "no-store"

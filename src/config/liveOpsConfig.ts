@@ -17,10 +17,282 @@
 import type { GameMode } from '../types/tetris';
 import { formatDateKeyInTimezone } from '../utils/gameplayEnhancements';
 
-export const LIVE_OPS_CONFIG_VERSION = 'v2.1-liveops-1';
+export const LIVE_OPS_CONFIG_VERSION = 'v2.6-liveops-1';
 export const LIVE_OPS_APPROVAL_STATUS = 'illustrative_unapproved' as const;
 export const LIVE_OPS_TIMEZONE = 'Asia/Kolkata'; // IST (UTC+05:30) — Section 16.3 & 22 default
 export const DAILY_LIVE_OPS_ACCOUNT_COIN_CAP = 350;
+
+export type RewardConfigApprovalStatus =
+  | 'illustrative_unapproved'
+  | 'draft'
+  | 'approved_production'
+  | 'paused'
+  | 'retired';
+
+export interface ConfigChangeAuditEntry {
+  version: string;
+  changedAt: string;
+  actorId: string;
+  actorRole: string;
+  summary: string;
+}
+
+/**
+ * DEV-101: Explicit production configuration approval metadata.
+ * Approval must NEVER be inferred from a non-empty configuration object.
+ */
+export interface ConfigurationApprovalMetadata {
+  version: string;
+  approvalStatus: RewardConfigApprovalStatus;
+  approverId: string | null;
+  approverRole: string | null;
+  approvedAt: string | null;
+  effectiveStart: string | null;
+  effectiveEnd: string | null;
+  timezone: string;
+  eligibilityRules: {
+    signedInVerifiedOnly: true;
+    guestEligible: false;
+    paidSpinsAllowed: false;
+    maxSpinsPerAccountPerDay: number;
+    dailyAccountCoinCap: number;
+  };
+  changeHistory: readonly ConfigChangeAuditEntry[];
+}
+
+export interface LiveOpsProductionConfigBundle {
+  metadata: ConfigurationApprovalMetadata;
+  luckyDrawBands: readonly LuckyDrawBand[];
+}
+
+/**
+ * DEV-102 / PO-015: Approved production reward configuration slot.
+ * Remains `null` until the Product Owner explicitly approves final values, odds, caps,
+ * eligibility, effective dates, and timezone. No illustrative values may be promoted by default.
+ */
+export const APPROVED_PRODUCTION_LIVE_OPS_CONFIG: LiveOpsProductionConfigBundle | null = null;
+
+export const ILLUSTRATIVE_LIVE_OPS_APPROVAL_METADATA: ConfigurationApprovalMetadata = {
+  version: LIVE_OPS_CONFIG_VERSION,
+  approvalStatus: LIVE_OPS_APPROVAL_STATUS,
+  approverId: null,
+  approverRole: null,
+  approvedAt: null,
+  effectiveStart: null,
+  effectiveEnd: null,
+  timezone: LIVE_OPS_TIMEZONE,
+  eligibilityRules: {
+    signedInVerifiedOnly: true,
+    guestEligible: false,
+    paidSpinsAllowed: false,
+    maxSpinsPerAccountPerDay: 1,
+    dailyAccountCoinCap: DAILY_LIVE_OPS_ACCOUNT_COIN_CAP,
+  },
+  changeHistory: [
+    {
+      version: LIVE_OPS_CONFIG_VERSION,
+      changedAt: '2026-12-09T00:00:00.000Z',
+      actorId: 'system',
+      actorRole: 'engineering',
+      summary: 'Illustrative non-production configuration; pending PO-015 production approval.',
+    },
+  ],
+} as const;
+
+export interface LiveOpsProductionGateResult {
+  enabled: boolean;
+  isProduction: boolean;
+  isDemoMode: boolean;
+  approvalStatus: RewardConfigApprovalStatus;
+  configVersion: string;
+  reason:
+    | null
+    | 'UNAPPROVED_PRODUCTION_REWARD_CONFIG'
+    | 'MISSING_PRODUCTION_REWARD_CONFIG'
+    | 'INVALID_PRODUCTION_REWARD_CONFIG'
+    | 'EXPIRED_PRODUCTION_REWARD_CONFIG'
+    | 'NOT_YET_EFFECTIVE_PRODUCTION_REWARD_CONFIG';
+  missingFields: string[];
+  approverId: string | null;
+  approvedAt: string | null;
+  effectiveStart: string | null;
+  effectiveEnd: string | null;
+}
+
+/**
+ * DEV-096 / DEV-097 / DEV-101 / AT-RWD-001 / AT-RWD-002:
+ * Fail-closed production gate for Daily Draw & Live-Ops coin issuance.
+ * - In production (`NODE_ENV === 'production'`): REQUIRES an explicitly approved, versioned,
+ *   non-expired configuration with approver identity/role, approval timestamp, effective window,
+ *   valid odds summing to 100%, and changeHistory.
+ * - Outside production (dev/staging/test): enables isolated demo/staging mode clearly tagged
+ *   `isDemoMode: true`, `approvalStatus: 'illustrative_unapproved'`.
+ */
+export function evaluateLiveOpsProductionGate(
+  bundle: LiveOpsProductionConfigBundle | null = APPROVED_PRODUCTION_LIVE_OPS_CONFIG,
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {},
+  nowMs: number = Date.now()
+): LiveOpsProductionGateResult {
+  const isProduction = env.NODE_ENV === 'production' || env.VITE_APP_ENV === 'production';
+
+  const effectiveBundle: LiveOpsProductionConfigBundle = bundle ?? {
+    metadata: ILLUSTRATIVE_LIVE_OPS_APPROVAL_METADATA,
+    luckyDrawBands: DAILY_LUCKY_DRAW_CONFIG.bands,
+  };
+  const meta = effectiveBundle.metadata;
+  const missingFields: string[] = [];
+
+  if (!meta?.version?.trim()) missingFields.push('version');
+  if (!meta?.timezone?.trim()) missingFields.push('timezone');
+  if (!Array.isArray(effectiveBundle.luckyDrawBands) || effectiveBundle.luckyDrawBands.length === 0) {
+    missingFields.push('luckyDrawBands');
+  } else {
+    const totalPct = effectiveBundle.luckyDrawBands.reduce((sum, b) => sum + b.probabilityPct, 0);
+    const hasInvalidBand = effectiveBundle.luckyDrawBands.some(
+      (b) => !b.id || !Number.isFinite(b.coins) || b.coins < 0 || !Number.isFinite(b.weight) || b.weight <= 0
+    );
+    if (totalPct !== 100 || hasInvalidBand) {
+      missingFields.push('luckyDrawBands(sum=100,validWeights)');
+    }
+  }
+
+  if (isProduction) {
+    if (!bundle) {
+      return {
+        enabled: false,
+        isProduction: true,
+        isDemoMode: false,
+        approvalStatus: 'illustrative_unapproved',
+        configVersion: meta?.version || LIVE_OPS_CONFIG_VERSION,
+        reason: 'UNAPPROVED_PRODUCTION_REWARD_CONFIG',
+        missingFields: [
+          'approvedProductionConfig',
+          'approvalStatus=approved_production',
+          'approverId',
+          'approverRole',
+          'approvedAt',
+          'effectiveStart',
+          'effectiveEnd',
+        ],
+        approverId: null,
+        approvedAt: null,
+        effectiveStart: null,
+        effectiveEnd: null,
+      };
+    }
+
+    if (meta.approvalStatus !== 'approved_production') {
+      return {
+        enabled: false,
+        isProduction: true,
+        isDemoMode: false,
+        approvalStatus: meta.approvalStatus,
+        configVersion: meta.version || LIVE_OPS_CONFIG_VERSION,
+        reason: 'UNAPPROVED_PRODUCTION_REWARD_CONFIG',
+        missingFields: ['approvalStatus=approved_production', ...missingFields],
+        approverId: meta.approverId,
+        approvedAt: meta.approvedAt,
+        effectiveStart: meta.effectiveStart,
+        effectiveEnd: meta.effectiveEnd,
+      };
+    }
+
+    if (!meta.approverId?.trim()) missingFields.push('approverId');
+    if (!meta.approverRole?.trim()) missingFields.push('approverRole');
+    if (!meta.approvedAt || !Number.isFinite(Date.parse(meta.approvedAt))) {
+      missingFields.push('approvedAt');
+    }
+    if (!meta.effectiveStart || !Number.isFinite(Date.parse(meta.effectiveStart))) {
+      missingFields.push('effectiveStart');
+    }
+    if (!meta.effectiveEnd || !Number.isFinite(Date.parse(meta.effectiveEnd))) {
+      missingFields.push('effectiveEnd');
+    }
+    if (!Array.isArray(meta.changeHistory) || meta.changeHistory.length === 0) {
+      missingFields.push('changeHistory');
+    }
+    if (!meta.eligibilityRules || meta.eligibilityRules.paidSpinsAllowed !== false || meta.eligibilityRules.guestEligible !== false) {
+      missingFields.push('eligibilityRules');
+    }
+
+    if (missingFields.length > 0) {
+      return {
+        enabled: false,
+        isProduction: true,
+        isDemoMode: false,
+        approvalStatus: meta.approvalStatus,
+        configVersion: meta.version || LIVE_OPS_CONFIG_VERSION,
+        reason: 'INVALID_PRODUCTION_REWARD_CONFIG',
+        missingFields,
+        approverId: meta.approverId,
+        approvedAt: meta.approvedAt,
+        effectiveStart: meta.effectiveStart,
+        effectiveEnd: meta.effectiveEnd,
+      };
+    }
+
+    const startMs = Date.parse(meta.effectiveStart!);
+    const endMs = Date.parse(meta.effectiveEnd!);
+    if (nowMs < startMs) {
+      return {
+        enabled: false,
+        isProduction: true,
+        isDemoMode: false,
+        approvalStatus: meta.approvalStatus,
+        configVersion: meta.version,
+        reason: 'NOT_YET_EFFECTIVE_PRODUCTION_REWARD_CONFIG',
+        missingFields: [],
+        approverId: meta.approverId,
+        approvedAt: meta.approvedAt,
+        effectiveStart: meta.effectiveStart,
+        effectiveEnd: meta.effectiveEnd,
+      };
+    }
+    if (nowMs > endMs) {
+      return {
+        enabled: false,
+        isProduction: true,
+        isDemoMode: false,
+        approvalStatus: meta.approvalStatus,
+        configVersion: meta.version,
+        reason: 'EXPIRED_PRODUCTION_REWARD_CONFIG',
+        missingFields: [],
+        approverId: meta.approverId,
+        approvedAt: meta.approvedAt,
+        effectiveStart: meta.effectiveStart,
+        effectiveEnd: meta.effectiveEnd,
+      };
+    }
+
+    return {
+      enabled: true,
+      isProduction: true,
+      isDemoMode: false,
+      approvalStatus: 'approved_production',
+      configVersion: meta.version,
+      reason: null,
+      missingFields: [],
+      approverId: meta.approverId,
+      approvedAt: meta.approvedAt,
+      effectiveStart: meta.effectiveStart,
+      effectiveEnd: meta.effectiveEnd,
+    };
+  }
+
+  return {
+    enabled: missingFields.length === 0,
+    isProduction: false,
+    isDemoMode: meta.approvalStatus !== 'approved_production',
+    approvalStatus: meta.approvalStatus,
+    configVersion: meta.version || LIVE_OPS_CONFIG_VERSION,
+    reason: missingFields.length > 0 ? 'INVALID_PRODUCTION_REWARD_CONFIG' : null,
+    missingFields,
+    approverId: meta.approverId,
+    approvedAt: meta.approvedAt,
+    effectiveStart: meta.effectiveStart,
+    effectiveEnd: meta.effectiveEnd,
+  };
+}
 
 // ============================================================================
 // Server-Authoritative IST Calendar & Weekly Window Helpers

@@ -74,6 +74,7 @@ import {
   type ClientLiveOpsSnapshot,
   type ClientMilestoneStatus,
   type ClientRewardSettlementSummary,
+  type LiveOpsLoadState,
 } from './services/cloudService';
 import type { ClearEvent, PiecePlacement } from './server/antiCheat';
 import type {
@@ -300,6 +301,7 @@ export default function App() {
   const [progressionSnapshot, setProgressionSnapshot] = useState<ProgressionSnapshot | null>(null);
   const [liveOpsSnapshot, setLiveOpsSnapshot] = useState<ClientLiveOpsSnapshot | null>(null);
   const [liveOpsLoadError, setLiveOpsLoadError] = useState<string | null>(null);
+  const [liveOpsLoadState, setLiveOpsLoadState] = useState<LiveOpsLoadState>('unauthenticated');
   const [isProgressionOpen, setIsProgressionOpen] = useState(false);
   const [progressionInitialTab, setProgressionInitialTab] = useState<ProgressionTab>('lucky_draw');
   const [newlyUnlockedAchievements, setNewlyUnlockedAchievements] = useState<AchievementProgressView[]>([]);
@@ -384,7 +386,17 @@ export default function App() {
    * recoverable Live Ops API/corruption errors cleanly in the hub.
    */
   const refreshAccountEconomySnapshots = useCallback(async () => {
-    if (!currentUserRef.current?.emailVerified) return;
+    if (!currentUserRef.current) {
+      setLiveOpsLoadState('unauthenticated');
+      setLiveOpsLoadError(null);
+      return;
+    }
+    if (!currentUserRef.current.emailVerified) {
+      setLiveOpsLoadState('not_yet_eligible');
+      setLiveOpsLoadError('Verify your account email address to access Daily Rewards and Gold Coins.');
+      return;
+    }
+    setLiveOpsLoadState('loading');
     const [walletRes, prog, liveOpsRes] = await Promise.all([
       fetchCoinWalletWithStatus(),
       fetchProgression(),
@@ -406,12 +418,13 @@ export default function App() {
       setProgressionSnapshot(prog);
     }
 
+    setLiveOpsLoadState(liveOpsRes.state);
     if (liveOpsRes.ok && liveOpsRes.snapshot) {
       setLiveOpsSnapshot(liveOpsRes.snapshot);
       setLiveOpsLoadError(null);
-    } else if (liveOpsRes.error) {
-      // AT-LO-003 / AT-LO-004: Expose recoverable error instead of false zero progress
-      setLiveOpsLoadError(liveOpsRes.error);
+    } else {
+      // AT-LO-003 / AT-LO-004 / DEV-095: Expose recoverable error instead of false zero progress
+      setLiveOpsLoadError(liveOpsRes.error || null);
     }
   }, []);
 
@@ -1254,11 +1267,12 @@ export default function App() {
               setNewlyUnlockedAchievements(freshUnlocked);
             }
           }
+          setLiveOpsLoadState(updatedLiveOpsRes.state);
           if (updatedLiveOpsRes.ok && updatedLiveOpsRes.snapshot) {
             setLiveOpsSnapshot(updatedLiveOpsRes.snapshot);
             setLiveOpsLoadError(null);
-          } else if (updatedLiveOpsRes.error) {
-            setLiveOpsLoadError(updatedLiveOpsRes.error);
+          } else {
+            setLiveOpsLoadError(updatedLiveOpsRes.error || null);
           }
           if (updatedWalletRes.ok && updatedWalletRes.wallet) {
             setWalletBalance(updatedWalletRes.wallet.balance);
@@ -2655,6 +2669,7 @@ export default function App() {
         walletStale={walletStale}
         pendingSettlementCount={pendingSettlementCount}
         liveOpsError={liveOpsLoadError}
+        liveOpsState={liveOpsLoadState}
         progression={progressionSnapshot}
         liveOps={liveOpsSnapshot}
         localScores={getScoresByMode()}
@@ -2670,6 +2685,7 @@ export default function App() {
         onLiveOpsUpdated={(snapshot, newBalance) => {
           setLiveOpsSnapshot(snapshot);
           setLiveOpsLoadError(null);
+          setLiveOpsLoadState(snapshot.luckyDraw.todayDraw ? 'already_claimed' : 'loaded');
           if (typeof newBalance === 'number') {
             setWalletBalance(newBalance);
             setWalletStale(false);

@@ -22,6 +22,7 @@ import {
   COSMETIC_SHOP_CATALOGUE,
 } from '../config/engagementConfig.ts';
 import {
+  APPROVED_PRODUCTION_LIVE_OPS_CONFIG,
   COSMETIC_COLLECTION_SETS,
   COSMETIC_UNLOCK_SOURCES,
   DAILY_LIVE_OPS_ACCOUNT_COIN_CAP,
@@ -35,15 +36,19 @@ import {
   TREASURE_TRAIL_CONFIG,
   WEEKLY_TOURNAMENT_CONFIG,
   computePlayerLevelFromXp,
+  evaluateLiveOpsProductionGate,
   getIstDateKey,
   getIstWeeklyTournamentWindow,
   getNextIstMidnightMs,
   getPreviousDateKey,
   getSeasonalEventsForTimestamp,
   getTournamentRewardForRank,
+  type LiveOpsProductionConfigBundle,
+  type LiveOpsProductionGateResult,
   type LuckyDrawBand,
   type PlayerLevelSummary,
   type ProfilePrivacySettings,
+  type RewardConfigApprovalStatus,
   type SeasonalEventDefinition,
   type TournamentMode,
 } from '../config/liveOpsConfig.ts';
@@ -74,9 +79,16 @@ export interface LuckyDrawRecord {
   createdAtMs: number;
 }
 
+export type DailyRewardsApplicationStatus =
+  | 'available'
+  | 'already_claimed'
+  | 'not_yet_eligible'
+  | 'temporarily_unavailable'
+  | 'configuration_disabled';
+
 export interface LuckyDrawView {
   version: string;
-  approvalStatus: typeof LIVE_OPS_APPROVAL_STATUS;
+  approvalStatus: RewardConfigApprovalStatus;
   timezone: typeof LIVE_OPS_TIMEZONE;
   istDateKey: string;
   nextResetAtMs: number;
@@ -85,6 +97,8 @@ export interface LuckyDrawView {
   bands: readonly LuckyDrawBand[];
   history: LuckyDrawRecord[];
   paidSpinsAllowed: false;
+  isDemoMode: boolean;
+  disabledReason: string | null;
 }
 
 export interface StreakDayView {
@@ -223,11 +237,14 @@ export interface LiveOpsSnapshot {
   userId: string;
   authoritative: true;
   configVersion: string;
-  approvalStatus: typeof LIVE_OPS_APPROVAL_STATUS;
+  approvalStatus: RewardConfigApprovalStatus;
   timezone: typeof LIVE_OPS_TIMEZONE;
   istDateKey: string;
   dailyCoinCap: number;
   dailyCoinsIssuedToday: number;
+  dailyRewardsStatus: DailyRewardsApplicationStatus;
+  dailyRewardsReasonCode: string | null;
+  productionGate: LiveOpsProductionGateResult;
   luckyDraw: LuckyDrawView;
   streak: SixDayStreakView;
   treasureTrail: TreasureTrailView;
@@ -418,19 +435,24 @@ export function sortTournamentEntriesDeterministic(
   });
 }
 
-function selectWeightedLuckyDrawBand(rollOverride?: number): LuckyDrawBand {
+function selectWeightedLuckyDrawBand(
+  bands: readonly LuckyDrawBand[],
+  rollOverride?: number
+): LuckyDrawBand {
+  const effectiveBands = bands.length > 0 ? bands : DAILY_LUCKY_DRAW_CONFIG.bands;
+  const totalWeight = effectiveBands.reduce((sum, b) => sum + b.weight, 0) || LUCKY_DRAW_TOTAL_WEIGHT;
   const roll =
     typeof rollOverride === 'number' && Number.isInteger(rollOverride)
-      ? ((rollOverride % LUCKY_DRAW_TOTAL_WEIGHT) + LUCKY_DRAW_TOTAL_WEIGHT) % LUCKY_DRAW_TOTAL_WEIGHT
-      : crypto.randomInt(0, LUCKY_DRAW_TOTAL_WEIGHT);
+      ? ((rollOverride % totalWeight) + totalWeight) % totalWeight
+      : crypto.randomInt(0, totalWeight);
   let cumulative = 0;
-  for (const band of DAILY_LUCKY_DRAW_CONFIG.bands) {
+  for (const band of effectiveBands) {
     cumulative += band.weight;
     if (roll < cumulative) {
       return band;
     }
   }
-  return DAILY_LUCKY_DRAW_CONFIG.bands[0];
+  return effectiveBands[0];
 }
 
 function getTrailMetricValue(
@@ -504,11 +526,17 @@ function buildTournamentView(
   };
 }
 
+interface LiveOpsGateOptions {
+  productionConfig?: LiveOpsProductionConfigBundle | null;
+  env?: Record<string, string | undefined>;
+}
+
 function buildLiveOpsSnapshot(
   state: PersistedLiveOpsState,
   userId: string,
   progressionStore: DurableProgressionStore,
-  nowMs: number
+  nowMs: number,
+  gateOptions?: LiveOpsGateOptions
 ): LiveOpsSnapshot {
   const rec = state.users[userId] || emptyUserLiveOps();
   const prog = progressionStore.getProgression(userId, nowMs);
@@ -516,19 +544,55 @@ function buildLiveOpsSnapshot(
   const nextResetAtMs = getNextIstMidnightMs(nowMs);
   const dailyCoinsIssuedToday = rec.dailyIssuedCoinsByIstDate[istDateKey] || 0;
 
-  // FE-020 Lucky Draw View
+  const productionConfig =
+    gateOptions?.productionConfig !== undefined
+      ? gateOptions.productionConfig
+      : APPROVED_PRODUCTION_LIVE_OPS_CONFIG;
+  const productionGate = evaluateLiveOpsProductionGate(
+    productionConfig,
+    gateOptions?.env,
+    nowMs
+  );
+
+  // FE-020 / DEV-094 / DEV-096 / DEV-097 / AT-RWD-001 / AT-RWD-002:
+  // Never expose illustrative odds in production; compute explicit application status.
   const todayDraw = rec.drawByIstDate[istDateKey] || null;
+  const activeBands: readonly LuckyDrawBand[] = !productionGate.enabled
+    ? []
+    : productionConfig?.luckyDrawBands ?? DAILY_LUCKY_DRAW_CONFIG.bands;
+
+  let dailyRewardsStatus: DailyRewardsApplicationStatus;
+  let dailyRewardsReasonCode: string | null = null;
+  if (!productionGate.enabled) {
+    dailyRewardsStatus = 'configuration_disabled';
+    dailyRewardsReasonCode = productionGate.reason || 'UNAPPROVED_PRODUCTION_REWARD_CONFIG';
+  } else if (todayDraw) {
+    dailyRewardsStatus = 'already_claimed';
+    dailyRewardsReasonCode = 'LUCKY_DRAW_ALREADY_CLAIMED_TODAY';
+  } else if (dailyCoinsIssuedToday >= DAILY_LIVE_OPS_ACCOUNT_COIN_CAP) {
+    dailyRewardsStatus = 'not_yet_eligible';
+    dailyRewardsReasonCode = 'DAILY_ENGAGEMENT_COIN_CAP_REACHED';
+  } else {
+    dailyRewardsStatus = 'available';
+    dailyRewardsReasonCode = null;
+  }
+
   const luckyDraw: LuckyDrawView = {
-    version: DAILY_LUCKY_DRAW_CONFIG.version,
-    approvalStatus: DAILY_LUCKY_DRAW_CONFIG.approvalStatus,
+    version: productionGate.configVersion || DAILY_LUCKY_DRAW_CONFIG.version,
+    approvalStatus: productionGate.approvalStatus,
     timezone: DAILY_LUCKY_DRAW_CONFIG.timezone,
     istDateKey,
     nextResetAtMs,
-    canSpinToday: !todayDraw && dailyCoinsIssuedToday < DAILY_LIVE_OPS_ACCOUNT_COIN_CAP,
+    canSpinToday:
+      productionGate.enabled &&
+      !todayDraw &&
+      dailyCoinsIssuedToday < DAILY_LIVE_OPS_ACCOUNT_COIN_CAP,
     todayDraw,
-    bands: DAILY_LUCKY_DRAW_CONFIG.bands,
+    bands: activeBands,
     history: rec.drawHistory.slice(0, 15),
     paidSpinsAllowed: false,
+    isDemoMode: productionGate.isDemoMode,
+    disabledReason: productionGate.enabled ? null : productionGate.reason,
   };
 
   // FE-021 6-Day Streak View (inspect missed-day display without mutating state)
@@ -698,12 +762,15 @@ function buildLiveOpsSnapshot(
   return {
     userId,
     authoritative: true,
-    configVersion: LIVE_OPS_CONFIG_VERSION,
-    approvalStatus: LIVE_OPS_APPROVAL_STATUS,
+    configVersion: productionGate.configVersion || LIVE_OPS_CONFIG_VERSION,
+    approvalStatus: productionGate.approvalStatus,
     timezone: LIVE_OPS_TIMEZONE,
     istDateKey,
     dailyCoinCap: DAILY_LIVE_OPS_ACCOUNT_COIN_CAP,
     dailyCoinsIssuedToday,
+    dailyRewardsStatus,
+    dailyRewardsReasonCode,
+    productionGate,
     luckyDraw,
     streak,
     treasureTrail,
@@ -745,8 +812,35 @@ function spinLuckyDrawInState(
     progressionStore: DurableProgressionStore;
     nowMs: number;
     randomRollOverride?: number;
+    gateOptions?: LiveOpsGateOptions;
   }
 ): { result: SpinLuckyDrawResult; dirty: boolean } {
+  const productionConfig =
+    params.gateOptions?.productionConfig !== undefined
+      ? params.gateOptions.productionConfig
+      : APPROVED_PRODUCTION_LIVE_OPS_CONFIG;
+  const gate = evaluateLiveOpsProductionGate(productionConfig, params.gateOptions?.env, params.nowMs);
+
+  // DEV-096 / AT-RWD-001: Fail-closed in production when approved config is missing/invalid/expired/illustrative
+  if (!gate.enabled) {
+    const reason = gate.reason || 'UNAPPROVED_PRODUCTION_REWARD_CONFIG';
+    observability.recordDailyRewardsIncident('config_disabled', reason);
+    return {
+      result: {
+        ok: false,
+        reason,
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
+      },
+      dirty: false,
+    };
+  }
+
   const rec = getOrCreateUser(state, params.userId);
   const istDateKey = getIstDateKey(params.nowMs);
   const existing = rec.drawByIstDate[istDateKey];
@@ -760,7 +854,13 @@ function spinLuckyDrawInState(
           draw: { ...existing },
           balance: wallet.balance,
           duplicate: true,
-          snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+          snapshot: buildLiveOpsSnapshot(
+            state,
+            params.userId,
+            params.progressionStore,
+            params.nowMs,
+            params.gateOptions
+          ),
         },
         dirty: false,
       };
@@ -772,14 +872,23 @@ function spinLuckyDrawInState(
         reason: 'LUCKY_DRAW_ALREADY_CLAIMED_TODAY',
         draw: { ...existing },
         balance: wallet.balance,
-        snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
       },
       dirty: false,
     };
   }
 
   // Server-side secure random band selection (client NEVER chooses reward)
-  const selectedBand = selectWeightedLuckyDrawBand(params.randomRollOverride);
+  const effectiveBands = productionConfig?.luckyDrawBands ?? DAILY_LUCKY_DRAW_CONFIG.bands;
+  const effectiveTotalWeight =
+    effectiveBands.reduce((sum, b) => sum + b.weight, 0) || LUCKY_DRAW_TOTAL_WEIGHT;
+  const selectedBand = selectWeightedLuckyDrawBand(effectiveBands, params.randomRollOverride);
 
   if (!checkDailyCap(rec, istDateKey, selectedBand.coins)) {
     observability.record('engagement_cap_triggered', { code: 'LUCKY_DRAW_DAILY_CAP' });
@@ -787,7 +896,13 @@ function spinLuckyDrawInState(
       result: {
         ok: false,
         reason: 'DAILY_ENGAGEMENT_COIN_CAP_REACHED',
-        snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
       },
       dirty: false,
     };
@@ -802,8 +917,8 @@ function spinLuckyDrawInState(
     amount: selectedBand.coins,
     referenceId: `${istDateKey}:${selectedBand.id}`,
     label: `Daily Lucky Draw: ${selectedBand.label}`,
-    featureVersion: DAILY_LUCKY_DRAW_CONFIG.version,
-    eligibilityEvidence: `ist_day:${istDateKey};weight:${selectedBand.weight}/${LUCKY_DRAW_TOTAL_WEIGHT}`,
+    featureVersion: gate.configVersion || DAILY_LUCKY_DRAW_CONFIG.version,
+    eligibilityEvidence: `ist_day:${istDateKey};weight:${selectedBand.weight}/${effectiveTotalWeight}`,
     eventId: drawId,
     nowMs: params.nowMs,
   });
@@ -813,7 +928,13 @@ function spinLuckyDrawInState(
       result: {
         ok: false,
         reason: 'WALLET_CREDIT_FAILED',
-        snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
       },
       dirty: false,
     };
@@ -826,7 +947,7 @@ function spinLuckyDrawInState(
     label: selectedBand.label,
     coins: selectedBand.coins,
     probabilityPct: selectedBand.probabilityPct,
-    configVersion: DAILY_LUCKY_DRAW_CONFIG.version,
+    configVersion: gate.configVersion || DAILY_LUCKY_DRAW_CONFIG.version,
     transactionId: credit.transaction.transactionId,
     idempotencyKey: params.idempotencyKey,
     createdAtMs: params.nowMs,
@@ -847,7 +968,13 @@ function spinLuckyDrawInState(
       draw: { ...record },
       balance: credit.balance,
       duplicate: credit.duplicate,
-      snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+      snapshot: buildLiveOpsSnapshot(
+        state,
+        params.userId,
+        params.progressionStore,
+        params.nowMs,
+        params.gateOptions
+      ),
     },
     dirty: true,
   };
@@ -986,15 +1113,46 @@ function claimStreakDayInState(
     walletStore: DurableCoinWalletStore;
     progressionStore: DurableProgressionStore;
     nowMs: number;
+    gateOptions?: LiveOpsGateOptions;
   }
 ): { result: ClaimLiveOpsRewardResult; dirty: boolean } {
+  const productionConfig =
+    params.gateOptions?.productionConfig !== undefined
+      ? params.gateOptions.productionConfig
+      : APPROVED_PRODUCTION_LIVE_OPS_CONFIG;
+  const gate = evaluateLiveOpsProductionGate(productionConfig, params.gateOptions?.env, params.nowMs);
+  if (!gate.enabled) {
+    const reason = gate.reason || 'UNAPPROVED_PRODUCTION_REWARD_CONFIG';
+    observability.recordDailyRewardsIncident('config_disabled', reason);
+    return {
+      result: {
+        ok: false,
+        reason,
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
+      },
+      dirty: false,
+    };
+  }
+
   const dayDef = SIX_DAY_STREAK_CONFIG.days.find((d) => d.day === params.day);
   if (!dayDef) {
     return {
       result: {
         ok: false,
         reason: 'INVALID_STREAK_DAY',
-        snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
       },
       dirty: false,
     };
@@ -1127,15 +1285,46 @@ function claimTreasureTrailInState(
     walletStore: DurableCoinWalletStore;
     progressionStore: DurableProgressionStore;
     nowMs: number;
+    gateOptions?: LiveOpsGateOptions;
   }
 ): { result: ClaimLiveOpsRewardResult; dirty: boolean } {
+  const productionConfig =
+    params.gateOptions?.productionConfig !== undefined
+      ? params.gateOptions.productionConfig
+      : APPROVED_PRODUCTION_LIVE_OPS_CONFIG;
+  const gate = evaluateLiveOpsProductionGate(productionConfig, params.gateOptions?.env, params.nowMs);
+  if (!gate.enabled) {
+    const reason = gate.reason || 'UNAPPROVED_PRODUCTION_REWARD_CONFIG';
+    observability.recordDailyRewardsIncident('config_disabled', reason);
+    return {
+      result: {
+        ok: false,
+        reason,
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
+      },
+      dirty: false,
+    };
+  }
+
   const nodeIndex = TREASURE_TRAIL_CONFIG.nodes.findIndex((n) => n.id === params.stepId);
   if (nodeIndex === -1) {
     return {
       result: {
         ok: false,
         reason: 'TRAIL_STEP_NOT_FOUND',
-        snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
       },
       dirty: false,
     };
@@ -1331,15 +1520,46 @@ function claimTournamentRewardInState(
     walletStore: DurableCoinWalletStore;
     progressionStore: DurableProgressionStore;
     nowMs: number;
+    gateOptions?: LiveOpsGateOptions;
   }
 ): { result: ClaimLiveOpsRewardResult; dirty: boolean } {
+  const productionConfig =
+    params.gateOptions?.productionConfig !== undefined
+      ? params.gateOptions.productionConfig
+      : APPROVED_PRODUCTION_LIVE_OPS_CONFIG;
+  const gate = evaluateLiveOpsProductionGate(productionConfig, params.gateOptions?.env, params.nowMs);
+  if (!gate.enabled) {
+    const reason = gate.reason || 'UNAPPROVED_PRODUCTION_REWARD_CONFIG';
+    observability.recordDailyRewardsIncident('config_disabled', reason);
+    return {
+      result: {
+        ok: false,
+        reason,
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
+      },
+      dirty: false,
+    };
+  }
+
   const t = state.tournaments[params.tournamentId];
   if (!t) {
     return {
       result: {
         ok: false,
         reason: 'TOURNAMENT_NOT_FOUND',
-        snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
       },
       dirty: false,
     };
@@ -1459,8 +1679,33 @@ function claimSeasonalEventInState(
     walletStore: DurableCoinWalletStore;
     progressionStore: DurableProgressionStore;
     nowMs: number;
+    gateOptions?: LiveOpsGateOptions;
   }
 ): { result: ClaimLiveOpsRewardResult; dirty: boolean } {
+  const productionConfig =
+    params.gateOptions?.productionConfig !== undefined
+      ? params.gateOptions.productionConfig
+      : APPROVED_PRODUCTION_LIVE_OPS_CONFIG;
+  const gate = evaluateLiveOpsProductionGate(productionConfig, params.gateOptions?.env, params.nowMs);
+  if (!gate.enabled) {
+    const reason = gate.reason || 'UNAPPROVED_PRODUCTION_REWARD_CONFIG';
+    observability.recordDailyRewardsIncident('config_disabled', reason);
+    return {
+      result: {
+        ok: false,
+        reason,
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
+      },
+      dirty: false,
+    };
+  }
+
   const events = getSeasonalEventsForTimestamp(params.nowMs);
   const evt = events.find((e) => e.id === params.eventId);
   if (!evt) {
@@ -1468,7 +1713,13 @@ function claimSeasonalEventInState(
       result: {
         ok: false,
         reason: 'EVENT_NOT_FOUND_OR_EXPIRED',
-        snapshot: buildLiveOpsSnapshot(state, params.userId, params.progressionStore, params.nowMs),
+        snapshot: buildLiveOpsSnapshot(
+          state,
+          params.userId,
+          params.progressionStore,
+          params.nowMs,
+          params.gateOptions
+        ),
       },
       dirty: false,
     };
@@ -1637,17 +1888,20 @@ export class MemoryLiveOpsStore implements DurableLiveOpsStore {
   private state: PersistedLiveOpsState = { version: 1, users: {}, tournaments: {} };
   private readonly walletStore: DurableCoinWalletStore;
   private readonly progressionStore: DurableProgressionStore;
+  private readonly gateOptions?: LiveOpsGateOptions;
 
   constructor(
     walletStore: DurableCoinWalletStore = defaultWalletStore,
-    progressionStore: DurableProgressionStore = defaultProgressionStore
+    progressionStore: DurableProgressionStore = defaultProgressionStore,
+    gateOptions?: LiveOpsGateOptions
   ) {
     this.walletStore = walletStore;
     this.progressionStore = progressionStore;
+    this.gateOptions = gateOptions;
   }
 
   getSnapshot(userId: string, nowMs = Date.now()): LiveOpsSnapshot {
-    return buildLiveOpsSnapshot(this.state, userId, this.progressionStore, nowMs);
+    return buildLiveOpsSnapshot(this.state, userId, this.progressionStore, nowMs, this.gateOptions);
   }
 
   recordQualifyingVerifiedRun(input: RecordLiveOpsRunInput): LiveOpsSnapshot {
@@ -1665,6 +1919,7 @@ export class MemoryLiveOpsStore implements DurableLiveOpsStore {
       walletStore: this.walletStore,
       progressionStore: this.progressionStore,
       nowMs: params.nowMs ?? Date.now(),
+      gateOptions: this.gateOptions,
     }).result;
   }
 
@@ -1679,6 +1934,7 @@ export class MemoryLiveOpsStore implements DurableLiveOpsStore {
       walletStore: this.walletStore,
       progressionStore: this.progressionStore,
       nowMs: params.nowMs ?? Date.now(),
+      gateOptions: this.gateOptions,
     }).result;
   }
 
@@ -1693,6 +1949,7 @@ export class MemoryLiveOpsStore implements DurableLiveOpsStore {
       walletStore: this.walletStore,
       progressionStore: this.progressionStore,
       nowMs: params.nowMs ?? Date.now(),
+      gateOptions: this.gateOptions,
     }).result;
   }
 
@@ -1715,6 +1972,7 @@ export class MemoryLiveOpsStore implements DurableLiveOpsStore {
       walletStore: this.walletStore,
       progressionStore: this.progressionStore,
       nowMs: params.nowMs ?? Date.now(),
+      gateOptions: this.gateOptions,
     }).result;
   }
 
@@ -1729,6 +1987,7 @@ export class MemoryLiveOpsStore implements DurableLiveOpsStore {
       walletStore: this.walletStore,
       progressionStore: this.progressionStore,
       nowMs: params.nowMs ?? Date.now(),
+      gateOptions: this.gateOptions,
     }).result;
   }
 
@@ -1752,7 +2011,13 @@ export class MemoryLiveOpsStore implements DurableLiveOpsStore {
           ? params.privacy.showPersonalBestsPublic
           : rec.profilePrivacy.showPersonalBestsPublic,
     };
-    return buildLiveOpsSnapshot(this.state, params.userId, this.progressionStore, params.nowMs ?? Date.now());
+    return buildLiveOpsSnapshot(
+      this.state,
+      params.userId,
+      this.progressionStore,
+      params.nowMs ?? Date.now(),
+      this.gateOptions
+    );
   }
 }
 
@@ -1761,6 +2026,7 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
   private readonly lockPath: string;
   private readonly walletStore: DurableCoinWalletStore;
   private readonly progressionStore: DurableProgressionStore;
+  private readonly gateOptions?: LiveOpsGateOptions;
 
   constructor(
     optionsOrPath?:
@@ -1769,6 +2035,8 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
           filePath?: string;
           walletStore?: DurableCoinWalletStore;
           progressionStore?: DurableProgressionStore;
+          productionConfig?: LiveOpsProductionConfigBundle | null;
+          env?: Record<string, string | undefined>;
         },
     walletStoreArg?: DurableCoinWalletStore,
     progressionStoreArg?: DurableProgressionStore
@@ -1789,6 +2057,12 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
       progressionStoreArg ||
       (typeof optionsOrPath === 'object' ? optionsOrPath?.progressionStore : undefined) ||
       defaultProgressionStore;
+    if (typeof optionsOrPath === 'object' && optionsOrPath) {
+      this.gateOptions = {
+        productionConfig: optionsOrPath.productionConfig,
+        env: optionsOrPath.env,
+      };
+    }
   }
 
   private ensureDirectory(): void {
@@ -1897,7 +2171,7 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
 
   getSnapshot(userId: string, nowMs = Date.now()): LiveOpsSnapshot {
     return this.withTransaction((state) => ({
-      result: buildLiveOpsSnapshot(state, userId, this.progressionStore, nowMs),
+      result: buildLiveOpsSnapshot(state, userId, this.progressionStore, nowMs, this.gateOptions),
       dirty: false,
     }));
   }
@@ -1921,6 +2195,7 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
         walletStore: this.walletStore,
         progressionStore: this.progressionStore,
         nowMs: params.nowMs ?? Date.now(),
+        gateOptions: this.gateOptions,
       })
     );
   }
@@ -1937,6 +2212,7 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
         walletStore: this.walletStore,
         progressionStore: this.progressionStore,
         nowMs: params.nowMs ?? Date.now(),
+        gateOptions: this.gateOptions,
       })
     );
   }
@@ -1953,6 +2229,7 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
         walletStore: this.walletStore,
         progressionStore: this.progressionStore,
         nowMs: params.nowMs ?? Date.now(),
+        gateOptions: this.gateOptions,
       })
     );
   }
@@ -1987,6 +2264,7 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
         walletStore: this.walletStore,
         progressionStore: this.progressionStore,
         nowMs: params.nowMs ?? Date.now(),
+        gateOptions: this.gateOptions,
       })
     );
   }
@@ -2003,6 +2281,7 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
         walletStore: this.walletStore,
         progressionStore: this.progressionStore,
         nowMs: params.nowMs ?? Date.now(),
+        gateOptions: this.gateOptions,
       })
     );
   }
@@ -2030,7 +2309,7 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
             : rec.profilePrivacy.showPersonalBestsPublic,
       };
       return {
-        result: buildLiveOpsSnapshot(state, params.userId, this.progressionStore, nowMs),
+        result: buildLiveOpsSnapshot(state, params.userId, this.progressionStore, nowMs, this.gateOptions),
         dirty: true,
       };
     });

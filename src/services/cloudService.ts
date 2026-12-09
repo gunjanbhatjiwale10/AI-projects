@@ -40,7 +40,24 @@ import {
   findCountryByCode,
   type CricketPreferences,
 } from '../types/cricket';
-import { resolveApiUrl } from '../utils/runtime';
+import {
+  CLIENT_API_VERSION,
+  getApiBaseUrl,
+  getClientBuildId,
+  getClientEnvironment,
+  isApiVersionCompatible,
+  resolveApiUrl,
+  validateApiEndpointEnvironmentAlignment,
+} from '../utils/runtime';
+import {
+  SCORE_SUBMISSION_SCHEMA_VERSION,
+  adaptLegacyScoreSubmissionPayload,
+  createCorrelationId,
+  redactSubmissionPayload,
+  type FieldValidationIssue,
+  type ScoreSubmissionFailureEvidence,
+  type SyncFailureCategory,
+} from '../contracts/scoreSubmissionContract';
 import { idbGetKv, idbSetKv } from '../storage/indexedDb';
 import {
   getLeaderboardCycleWindow,
@@ -1253,6 +1270,206 @@ export async function requestSessionRevive(params: {
   }
 }
 
+export class ScoreSubmissionApiError extends Error {
+  readonly evidence: ScoreSubmissionFailureEvidence;
+  readonly permanent: boolean;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    evidence: ScoreSubmissionFailureEvidence,
+    options: { permanent: boolean; retryable: boolean }
+  ) {
+    super(message);
+    this.name = 'ScoreSubmissionApiError';
+    this.evidence = evidence;
+    this.permanent = options.permanent;
+    this.retryable = options.retryable;
+  }
+}
+
+export interface BackendDeploymentParityResult {
+  ok: boolean;
+  compatible: boolean;
+  serviceName: string | null;
+  serverApiVersion: string | null;
+  serverBuildId: string | null;
+  environment: string | null;
+  clientBuildId: string;
+  clientApiVersion: string;
+  mismatchReason?: string;
+}
+
+export interface ServerScoreReconciliationEntry {
+  idempotencyKey: string;
+  sessionId: string | null;
+  serverStatus: 'accepted_by_server' | 'not_found_on_server';
+  verifiedScore?: number;
+  mode?: GameMode;
+  scoreReference?: string;
+}
+
+async function parseJsonResponseSafely<T>(res: Response): Promise<{
+  parsed: T | null;
+  contentType: string | null;
+  snippet: string | null;
+  parseError: string | null;
+}> {
+  const contentType = res.headers.get('content-type');
+  let rawText = '';
+  try {
+    rawText = await res.text();
+  } catch (err) {
+    return {
+      parsed: null,
+      contentType,
+      snippet: null,
+      parseError: err instanceof Error ? err.message : 'Unable to read response body.',
+    };
+  }
+  const snippet = rawText
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+  if (!rawText.trim()) {
+    return { parsed: null, contentType, snippet: null, parseError: 'Empty response body.' };
+  }
+  try {
+    return { parsed: JSON.parse(rawText) as T, contentType, snippet, parseError: null };
+  } catch (err) {
+    return {
+      parsed: null,
+      contentType,
+      snippet: snippet || null,
+      parseError: err instanceof Error ? err.message : 'Invalid JSON response.',
+    };
+  }
+}
+
+/**
+ * v2.6 WS-10 (DEV-093 / AT-API-003): Verify frontend/backend deployment & API version parity.
+ */
+export async function checkBackendDeploymentParity(): Promise<BackendDeploymentParityResult> {
+  const clientBuildId = getClientBuildId();
+  const endpoint = resolveApiUrl('/api/version');
+  if (!endpoint) {
+    return {
+      ok: false,
+      compatible: false,
+      serviceName: null,
+      serverApiVersion: null,
+      serverBuildId: null,
+      environment: null,
+      clientBuildId,
+      clientApiVersion: CLIENT_API_VERSION,
+      mismatchReason: 'Backend API is not configured in this offline build.',
+    };
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-Correlation-Id': createCorrelationId('ver'),
+        'X-Blocato-Client-Build': clientBuildId,
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
+      },
+      cache: 'no-store',
+    });
+    const { parsed, parseError } = await parseJsonResponseSafely<{
+      serviceName?: string;
+      apiVersion?: string;
+      buildId?: string;
+      environment?: string;
+    }>(res);
+    if (!res.ok || !parsed || !parsed.apiVersion) {
+      return {
+        ok: false,
+        compatible: false,
+        serviceName: parsed?.serviceName ?? null,
+        serverApiVersion: parsed?.apiVersion ?? null,
+        serverBuildId: parsed?.buildId ?? null,
+        environment: parsed?.environment ?? null,
+        clientBuildId,
+        clientApiVersion: CLIENT_API_VERSION,
+        mismatchReason: parseError
+          ? `Backend version endpoint returned non-JSON HTTP ${res.status}.`
+          : `Backend version endpoint returned HTTP ${res.status}.`,
+      };
+    }
+    const compat = isApiVersionCompatible(parsed.apiVersion, CLIENT_API_VERSION);
+    return {
+      ok: true,
+      compatible: compat.compatible,
+      serviceName: parsed.serviceName ?? null,
+      serverApiVersion: parsed.apiVersion,
+      serverBuildId: parsed.buildId ?? null,
+      environment: parsed.environment ?? null,
+      clientBuildId,
+      clientApiVersion: CLIENT_API_VERSION,
+      mismatchReason: compat.reason,
+    };
+  } catch {
+    return {
+      ok: false,
+      compatible: false,
+      serviceName: null,
+      serverApiVersion: null,
+      serverBuildId: null,
+      environment: null,
+      clientBuildId,
+      clientApiVersion: CLIENT_API_VERSION,
+      mismatchReason: 'Unable to reach backend /api/version endpoint.',
+    };
+  }
+}
+
+/**
+ * v2.6 WS-09 (DEV-087 / AT-SYNC-007 / AT-SYNC-008): Compare client review items against
+ * authoritative server score/session records before closing any queue item.
+ */
+export async function checkServerScoreReconciliation(
+  items: Array<{ idempotencyKey: string; sessionId?: string; mode?: GameMode }>
+): Promise<{ ok: boolean; results: ServerScoreReconciliationEntry[]; error?: string }> {
+  const endpoint = resolveApiUrl('/api/sessions/reconcile-check');
+  if (!endpoint) {
+    return { ok: false, results: [], error: 'Backend API is not configured.' };
+  }
+  const token = await getActiveIdToken();
+  if (!token) {
+    return { ok: false, results: [], error: 'Authentication required to reconcile scores.' };
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Correlation-Id': createCorrelationId('rec'),
+        'X-Blocato-Client-Build': getClientBuildId(),
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
+      },
+      body: JSON.stringify({ items }),
+    });
+    const { parsed } = await parseJsonResponseSafely<{
+      ok?: boolean;
+      results?: ServerScoreReconciliationEntry[];
+      error?: string;
+    }>(res);
+    if (!res.ok || !parsed?.ok || !Array.isArray(parsed.results)) {
+      return {
+        ok: false,
+        results: [],
+        error: parsed?.error || `Server reconciliation check failed (HTTP ${res.status}).`,
+      };
+    }
+    return { ok: true, results: parsed.results };
+  } catch {
+    return { ok: false, results: [], error: 'Unable to reach server for score reconciliation.' };
+  }
+}
+
 export async function verifyAndPersistCompetitiveScore(params: {
   sessionId?: string;
   nonce?: string;
@@ -1272,50 +1489,292 @@ export async function verifyAndPersistCompetitiveScore(params: {
   claimedRevived?: boolean;
   isVictory: boolean;
   offlineFallback?: boolean;
-}): Promise<VerifiedScoreSubmissionResponse> {
+  schemaVersion?: string;
+}): Promise<VerifiedScoreSubmissionResponse & { durableAccepted?: boolean; correlationId?: string; serverBuildId?: string }> {
+  const correlationId = createCorrelationId('sub');
+  const clientBuildId = getClientBuildId();
+  const environment = getClientEnvironment();
   const endpoint = resolveApiUrl('/api/sessions/verify');
+  const rawBaseUrl =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? (import.meta.env.VITE_API_BASE_URL as string | undefined)
+      : undefined;
+
+  const buildEvidence = (args: {
+    httpStatus: number | null;
+    responseContentType?: string | null;
+    responseSnippet?: string | null;
+    errorCategory: SyncFailureCategory;
+    errorCode: string;
+    message: string;
+    validationIssues?: FieldValidationIssue[];
+    serverBuildId?: string | null;
+    serverApiVersion?: string | null;
+    payloadSnapshot?: Record<string, unknown>;
+  }): ScoreSubmissionFailureEvidence => ({
+    correlationId,
+    endpointPath: endpoint || '/api/sessions/verify',
+    httpStatus: args.httpStatus,
+    responseContentType: args.responseContentType ?? null,
+    responseSnippet: args.responseSnippet ?? null,
+    errorCategory: args.errorCategory,
+    errorCode: args.errorCode,
+    message: args.message,
+    validationIssues: args.validationIssues ?? [],
+    clientBuildId,
+    clientApiVersion: CLIENT_API_VERSION,
+    serverBuildId: args.serverBuildId ?? null,
+    serverApiVersion: args.serverApiVersion ?? null,
+    environment,
+    timestampIso: new Date().toISOString(),
+    redactedPayload: redactSubmissionPayload(args.payloadSnapshot ?? params),
+  });
+
   if (!endpoint) {
-    throw new Error('Remote verification server is not configured in offline-first build.');
+    throw new ScoreSubmissionApiError(
+      'Remote verification server is not configured in offline-first build.',
+      buildEvidence({
+        httpStatus: null,
+        errorCategory: 'server_unreachable',
+        errorCode: 'API_NOT_CONFIGURED',
+        message: 'Remote verification server is not configured in offline-first build.',
+      }),
+      { permanent: true, retryable: false }
+    );
+  }
+
+  // DEV-082: Prevent production builds from submitting to staging/localhost/malformed endpoints
+  const alignment = validateApiEndpointEnvironmentAlignment(endpoint, environment, rawBaseUrl);
+  if (!alignment.aligned) {
+    const msg = alignment.reason || 'API endpoint environment alignment check failed.';
+    throw new ScoreSubmissionApiError(
+      msg,
+      buildEvidence({
+        httpStatus: null,
+        errorCategory: 'environment_mismatch',
+        errorCode: alignment.code || 'ENVIRONMENT_MISMATCH',
+        message: msg,
+      }),
+      { permanent: true, retryable: false }
+    );
   }
 
   const fbUser = auth.currentUser;
   const token = await getActiveIdToken();
   if (!fbUser || !token) {
-    throw new Error('Authentication required to submit competitive score.');
+    throw new ScoreSubmissionApiError(
+      'Authentication required to submit competitive score.',
+      buildEvidence({
+        httpStatus: 401,
+        errorCategory: 'auth_required',
+        errorCode: 'AUTH_REQUIRED',
+        message: 'Authentication required to submit competitive score.',
+      }),
+      { permanent: true, retryable: false }
+    );
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      sessionId: params.sessionId,
-      nonce: params.nonce,
-      idempotencyKey: params.idempotencyKey,
-      mode: params.mode,
-      claimedScore: params.claimedScore,
-      claimedLines: params.claimedLines,
-      claimedLevel: params.claimedLevel,
-      elapsedMs: params.elapsedMs,
-      piecesDropped: params.piecesDropped,
-      playerName: clampString(params.playerName, 30, 'Arcade Player'),
-      avatar: clampAvatar(params.avatar),
-      date: toIsoDate(params.date),
-      events: params.events,
-      placements: params.placements,
-      slowMotionEvents: params.slowMotionEvents,
-      claimedRevived: Boolean(params.claimedRevived),
-      isVictory: params.isVictory,
-      offlineFallback: params.offlineFallback,
-    }),
-  });
+  // DEV-078 / DEV-080 / AT-SYNC-003: Adapt legacy fields without altering score/session/idempotencyKey,
+  // then validate against the exact canonical v2.6 schema BEFORE network transmission.
+  const outgoingRaw: Record<string, unknown> = {
+    schemaVersion: params.schemaVersion || SCORE_SUBMISSION_SCHEMA_VERSION,
+    sessionId: params.sessionId,
+    nonce: params.nonce,
+    idempotencyKey: params.idempotencyKey,
+    mode: params.mode,
+    claimedScore: params.claimedScore,
+    claimedLines: params.claimedLines,
+    claimedLevel: params.claimedLevel,
+    elapsedMs: params.elapsedMs,
+    piecesDropped: params.piecesDropped,
+    playerName: clampString(params.playerName, 30, 'Arcade Player'),
+    avatar: clampAvatar(params.avatar),
+    date: toIsoDate(params.date),
+    events: params.events,
+    placements: params.placements,
+    slowMotionEvents: params.slowMotionEvents,
+    claimedRevived: Boolean(params.claimedRevived),
+    isVictory: params.isVictory,
+    offlineFallback: Boolean(params.offlineFallback),
+    clientSubmittedAt: new Date().toISOString(),
+    clientBuildId,
+  };
+  const { adapted, validation } = adaptLegacyScoreSubmissionPayload(outgoingRaw, params.idempotencyKey);
+  if (!validation.valid || !validation.normalized) {
+    const primary = validation.issues[0];
+    const msg = primary
+      ? `Invalid ${primary.field}: ${primary.message} (${primary.constraint})`
+      : 'Score payload failed canonical contract validation.';
+    throw new ScoreSubmissionApiError(
+      msg,
+      buildEvidence({
+        httpStatus: null,
+        errorCategory: 'validation_schema',
+        errorCode: primary?.code || 'CLIENT_SCHEMA_VALIDATION_FAILED',
+        message: msg,
+        validationIssues: validation.issues,
+        payloadSnapshot: adapted,
+      }),
+      { permanent: true, retryable: false }
+    );
+  }
 
-  const verification = (await res.json()) as VerifiedScoreSubmissionResponse;
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Correlation-Id': correlationId,
+        'X-Blocato-Client-Build': clientBuildId,
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
+      },
+      body: JSON.stringify(validation.normalized),
+    });
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'Network error';
+    const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const msg = offline
+      ? 'Device is offline; score remains queued for automatic sync on reconnect.'
+      : `Unable to reach score verification API (${rawMsg}).`;
+    throw new ScoreSubmissionApiError(
+      msg,
+      buildEvidence({
+        httpStatus: null,
+        errorCategory: offline ? 'network_offline' : 'server_unreachable',
+        errorCode: offline ? 'DEVICE_OFFLINE' : 'NETWORK_FETCH_ERROR',
+        message: msg,
+        payloadSnapshot: validation.normalized as unknown as Record<string, unknown>,
+      }),
+      { permanent: false, retryable: true }
+    );
+  }
+
+  const serverBuildId = res.headers.get('x-blocato-build-id');
+  const serverApiVersion = res.headers.get('x-blocato-api-version');
+  const { parsed, contentType, snippet, parseError } = await parseJsonResponseSafely<
+    VerifiedScoreSubmissionResponse & {
+      ok?: boolean;
+      durableAccepted?: boolean;
+      code?: string;
+      field?: string;
+      constraint?: string;
+      error?: string;
+      issues?: FieldValidationIssue[];
+      correlationId?: string;
+      serverBuildId?: string;
+      serverApiVersion?: string;
+    }
+  >(res);
+
+  // INC-001 root cause guard: NEVER let raw WebKit `SyntaxError: The string did not match the expected pattern.` leak.
+  // Surface exact HTTP status, content-type, routing hint, and redacted evidence.
+  if (!parsed || parseError) {
+    const isHtml404 = res.status === 404;
+    const msg = isHtml404
+      ? `Score API returned HTTP 404 (${contentType || 'non-JSON'}). Verify static-host /api/* proxy routing and VITE_API_BASE_URL.`
+      : `Score API returned a malformed non-JSON response (HTTP ${res.status}, ${contentType || 'unknown content-type'}).`;
+    throw new ScoreSubmissionApiError(
+      msg,
+      buildEvidence({
+        httpStatus: res.status,
+        responseContentType: contentType,
+        responseSnippet: snippet,
+        errorCategory: isHtml404 ? 'server_unreachable' : 'malformed_response',
+        errorCode: isHtml404 ? 'API_ROUTE_404_NON_JSON' : 'NON_JSON_RESPONSE',
+        message: msg,
+        serverBuildId,
+        serverApiVersion,
+        payloadSnapshot: validation.normalized as unknown as Record<string, unknown>,
+      }),
+      { permanent: false, retryable: true }
+    );
+  }
+
+  if (serverApiVersion) {
+    const compat = isApiVersionCompatible(serverApiVersion, CLIENT_API_VERSION);
+    if (!compat.compatible) {
+      const msg = compat.reason || 'Frontend/backend API version mismatch.';
+      throw new ScoreSubmissionApiError(
+        msg,
+        buildEvidence({
+          httpStatus: res.status,
+          responseContentType: contentType,
+          responseSnippet: snippet,
+          errorCategory: 'version_mismatch',
+          errorCode: 'API_VERSION_MISMATCH',
+          message: msg,
+          serverBuildId: parsed.serverBuildId ?? serverBuildId,
+          serverApiVersion,
+          payloadSnapshot: validation.normalized as unknown as Record<string, unknown>,
+        }),
+        { permanent: true, retryable: false }
+      );
+    }
+  }
+
+  // DEV-081: 4xx/5xx responses MUST NOT be treated as synced success
+  if (!res.ok) {
+    const issues = Array.isArray(parsed.issues) ? parsed.issues : [];
+    const primaryIssue = issues[0];
+    const detailedMsg = primaryIssue
+      ? `${primaryIssue.field}: ${primaryIssue.message} (${primaryIssue.constraint})`
+      : parsed.error ||
+        (Array.isArray(parsed.reasonCodes) && parsed.reasonCodes.length > 0
+          ? `Server rejected submission: ${parsed.reasonCodes.join(', ')}`
+          : `Score submission failed (HTTP ${res.status}).`);
+
+    const isRetryable = res.status === 408 || res.status === 429 || res.status >= 500;
+    let errorCategory: SyncFailureCategory = 'server_error';
+    if (res.status === 400 || res.status === 422) errorCategory = 'validation_schema';
+    else if (res.status === 401 || res.status === 403) errorCategory = 'auth_required';
+    else if (res.status === 404) errorCategory = 'server_unreachable';
+    else if (res.status === 409) errorCategory = 'conflict';
+    else if (res.status === 429) errorCategory = 'rate_limited';
+
+    throw new ScoreSubmissionApiError(
+      detailedMsg,
+      buildEvidence({
+        httpStatus: res.status,
+        responseContentType: contentType,
+        responseSnippet: snippet,
+        errorCategory,
+        errorCode: parsed.code || primaryIssue?.code || `HTTP_${res.status}`,
+        message: detailedMsg,
+        validationIssues: issues,
+        serverBuildId: parsed.serverBuildId ?? serverBuildId,
+        serverApiVersion: parsed.serverApiVersion ?? serverApiVersion,
+        payloadSnapshot: validation.normalized as unknown as Record<string, unknown>,
+      }),
+      { permanent: !isRetryable, retryable: isRetryable }
+    );
+  }
+
+  // DEV-081: Verify durable acceptance and stable score/session reference before returning success
+  if (typeof parsed.accepted !== 'boolean' || !parsed.sessionId) {
+    const msg = 'Backend response missing durable acceptance confirmation or session reference.';
+    throw new ScoreSubmissionApiError(
+      msg,
+      buildEvidence({
+        httpStatus: res.status,
+        responseContentType: contentType,
+        responseSnippet: snippet,
+        errorCategory: 'malformed_response',
+        errorCode: 'MISSING_DURABLE_ACK',
+        message: msg,
+        serverBuildId: parsed.serverBuildId ?? serverBuildId,
+        serverApiVersion: parsed.serverApiVersion ?? serverApiVersion,
+        payloadSnapshot: validation.normalized as unknown as Record<string, unknown>,
+      }),
+      { permanent: false, retryable: true }
+    );
+  }
+
   // DEV-011 / BR-002: Official verified score persistence occurs exclusively on the trusted backend
   // inside POST /api/sessions/verify. The client never writes official verified scores directly to Firestore.
-  return verification;
+  return parsed;
 }
 
 /**
@@ -1560,69 +2019,247 @@ export type ClientClaimLiveOpsResult = import('../server/liveOpsStore').ClaimLiv
   error?: string;
 };
 
+export type LiveOpsLoadState =
+  | 'loading'
+  | 'loaded'
+  | 'already_claimed'
+  | 'not_yet_eligible'
+  | 'configuration_disabled'
+  | 'offline'
+  | 'unauthenticated'
+  | 'version_mismatch'
+  | 'not_found'
+  | 'server_error';
+
 export interface LiveOpsFetchResult {
   ok: boolean;
+  state: LiveOpsLoadState;
   snapshot: ClientLiveOpsSnapshot | null;
   error?: string;
+  reasonCode?: string | null;
   status?: number;
   corrupted?: boolean;
+  correlationId?: string;
+  endpointPath?: string;
+  serverBuildId?: string | null;
+  serverApiVersion?: string | null;
 }
 
 /**
- * FIX-006 / AT-LO-003 / AT-LO-004:
- * Distinguishes API failure, malformed payload, and persisted store corruption from valid
- * zero-progress state so the Progression Hub never silently renders false zero progress.
+ * FIX-006 / AT-LO-003 / AT-LO-004 + v2.6 WS-10 (DEV-090..DEV-095 / AT-API-001..005):
+ * - Fixes prior bug checking `Array.isArray(raw.treasureTrail)` (treasureTrail is `{ nodes: [...] }`).
+ * - Distinguishes offline, unauthenticated, not_yet_eligible, configuration_disabled,
+ *   already_claimed, version_mismatch, HTTP 404 routing error, and server error distinctly.
  */
 export async function fetchLiveOpsSnapshotWithStatus(): Promise<LiveOpsFetchResult> {
+  const correlationId = createCorrelationId('rwd');
+  const clientBuildId = getClientBuildId();
   const endpoint = resolveApiUrl('/api/liveops');
-  if (!endpoint) {
-    return { ok: false, snapshot: null, error: 'Live Ops service is unavailable offline.' };
-  }
+
   const token = await getActiveIdToken();
   if (!token) {
-    return { ok: false, snapshot: null, status: 401, error: 'Sign in required to load Daily Rewards.' };
+    return {
+      ok: false,
+      state: 'unauthenticated',
+      snapshot: null,
+      status: 401,
+      correlationId,
+      endpointPath: endpoint || '/api/liveops',
+      error: 'Sign in with a verified account to access Daily Rewards.',
+    };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      state: 'offline',
+      snapshot: null,
+      correlationId,
+      endpointPath: endpoint || '/api/liveops',
+      error: 'You are offline. Daily Rewards require a live server connection; core gameplay continues offline.',
+    };
+  }
+
+  if (!endpoint) {
+    return {
+      ok: false,
+      state: 'offline',
+      snapshot: null,
+      correlationId,
+      endpointPath: '/api/liveops',
+      error: 'Daily Rewards service is unavailable in offline-only mode.',
+    };
   }
 
   try {
     const res = await fetch(endpoint, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Correlation-Id': correlationId,
+        'X-Blocato-Client-Build': clientBuildId,
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
+      },
+      cache: 'no-store',
     });
-    const raw = (await res.json().catch(() => null)) as
-      | (ClientLiveOpsSnapshot & { error?: string; code?: string })
-      | null;
+
+    const serverBuildId = res.headers.get('x-blocato-build-id');
+    const serverApiVersion = res.headers.get('x-blocato-api-version');
+    const { parsed: raw, contentType } = await parseJsonResponseSafely<
+      Partial<ClientLiveOpsSnapshot> & {
+        ok?: boolean;
+        status?: string;
+        reasonCode?: string | null;
+        error?: string;
+        code?: string;
+        apiVersion?: string;
+        buildId?: string;
+        snapshot?: ClientLiveOpsSnapshot | null;
+      }
+    >(res);
+
+    const reportedApiVersion = raw?.apiVersion || serverApiVersion;
+    if (reportedApiVersion) {
+      const compat = isApiVersionCompatible(reportedApiVersion, CLIENT_API_VERSION);
+      if (!compat.compatible) {
+        return {
+          ok: false,
+          state: 'version_mismatch',
+          snapshot: null,
+          status: res.status,
+          correlationId,
+          endpointPath: endpoint,
+          serverBuildId: raw?.buildId || serverBuildId,
+          serverApiVersion: reportedApiVersion,
+          reasonCode: 'API_VERSION_MISMATCH',
+          error:
+            compat.reason ||
+            `Client v${CLIENT_API_VERSION} is incompatible with backend v${reportedApiVersion}. Please refresh or update.`,
+        };
+      }
+    }
+
     if (!res.ok) {
+      if (res.status === 401) {
+        return {
+          ok: false,
+          state: 'unauthenticated',
+          snapshot: null,
+          status: 401,
+          correlationId,
+          endpointPath: endpoint,
+          serverBuildId,
+          serverApiVersion,
+          error: raw?.error || 'Sign in required to load Daily Rewards.',
+        };
+      }
+      if (res.status === 404) {
+        const isStaticHtml404 = !raw || (contentType && !contentType.includes('application/json'));
+        return {
+          ok: false,
+          state: 'not_found',
+          snapshot: null,
+          status: 404,
+          correlationId,
+          endpointPath: endpoint,
+          serverBuildId,
+          serverApiVersion,
+          reasonCode: isStaticHtml404 ? 'STATIC_HOST_404' : raw?.code || 'API_ROUTE_NOT_FOUND',
+          error: isStaticHtml404
+            ? 'Daily Rewards API route was not forwarded by the host (HTTP 404). Check API deployment routing and tap Retry.'
+            : raw?.error || 'Daily Rewards endpoint returned HTTP 404.',
+        };
+      }
       return {
         ok: false,
+        state: 'server_error',
         snapshot: null,
         status: res.status,
         corrupted: raw?.code === 'STORE_CORRUPTED',
+        correlationId,
+        endpointPath: endpoint,
+        serverBuildId,
+        serverApiVersion,
+        reasonCode: raw?.code || `HTTP_${res.status}`,
         error:
           raw?.error ||
           (res.status === 503
-            ? 'Daily Rewards data is under recovery; progress was not reset.'
+            ? 'Daily Rewards service is temporarily unavailable; your progress was not reset.'
             : `Unable to load Daily Rewards (HTTP ${res.status}).`),
       };
     }
+
+    // DEV-094 / AT-API-002: Explicit application state for ineligible (e.g. unverified) accounts
+    if (raw?.status === 'not_yet_eligible' && !raw.luckyDraw) {
+      return {
+        ok: true,
+        state: 'not_yet_eligible',
+        snapshot: null,
+        status: res.status,
+        correlationId,
+        endpointPath: endpoint,
+        serverBuildId: raw.buildId || serverBuildId,
+        serverApiVersion: reportedApiVersion,
+        reasonCode: raw.reasonCode || 'ACCOUNT_EMAIL_UNVERIFIED',
+        error:
+          raw.reasonCode === 'ACCOUNT_EMAIL_UNVERIFIED'
+            ? 'Verify your email address to unlock Daily Rewards and Gold Coins.'
+            : 'Account is not yet eligible for Daily Rewards.',
+      };
+    }
+
+    // Valid snapshot check (FIXED: treasureTrail is an object containing `nodes: TreasureTrailNodeView[]`)
     if (
       !raw ||
       typeof raw !== 'object' ||
       !raw.luckyDraw ||
       !raw.streak ||
-      !Array.isArray(raw.treasureTrail)
+      !raw.treasureTrail ||
+      !Array.isArray(raw.treasureTrail.nodes)
     ) {
       return {
         ok: false,
+        state: 'server_error',
         snapshot: null,
         status: res.status,
+        correlationId,
+        endpointPath: endpoint,
+        serverBuildId,
+        serverApiVersion,
+        reasonCode: 'MALFORMED_LIVEOPS_RESPONSE',
         error: 'Received malformed Daily Rewards response from server. Tap Retry to refresh.',
       };
     }
-    return { ok: true, snapshot: raw, status: res.status };
+
+    const typedSnapshot = raw as ClientLiveOpsSnapshot;
+    let state: LiveOpsLoadState = 'loaded';
+    if (typedSnapshot.dailyRewardsStatus === 'configuration_disabled' || !typedSnapshot.productionGate?.enabled) {
+      state = 'configuration_disabled';
+    } else if (typedSnapshot.dailyRewardsStatus === 'already_claimed') {
+      state = 'already_claimed';
+    } else if (typedSnapshot.dailyRewardsStatus === 'not_yet_eligible') {
+      state = 'not_yet_eligible';
+    }
+
+    return {
+      ok: true,
+      state,
+      snapshot: typedSnapshot,
+      status: res.status,
+      reasonCode: typedSnapshot.dailyRewardsReasonCode,
+      correlationId,
+      endpointPath: endpoint,
+      serverBuildId: raw.buildId || serverBuildId,
+      serverApiVersion: reportedApiVersion,
+    };
   } catch {
     return {
       ok: false,
+      state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'server_error',
       snapshot: null,
+      correlationId,
+      endpointPath: endpoint,
       error: 'Unable to reach Daily Rewards service right now. Tap Retry once reconnected.',
     };
   }
@@ -1646,11 +2283,22 @@ export async function spinDailyLuckyDrawApi(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${token}`,
+        'X-Correlation-Id': createCorrelationId('spn'),
+        'X-Blocato-Client-Build': getClientBuildId(),
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
       },
       body: JSON.stringify({ idempotencyKey }),
     });
-    return (await res.json()) as ClientSpinLuckyDrawResult;
+    const { parsed } = await parseJsonResponseSafely<ClientSpinLuckyDrawResult>(res);
+    if (!parsed) {
+      return {
+        ok: false,
+        error: `Daily Lucky Draw server returned a non-JSON response (HTTP ${res.status}).`,
+      };
+    }
+    return parsed;
   } catch {
     return { ok: false, error: 'Network error while spinning Daily Lucky Draw.' };
   }
@@ -1670,11 +2318,19 @@ export async function claimStreakDayApi(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${token}`,
+        'X-Correlation-Id': createCorrelationId('stk'),
+        'X-Blocato-Client-Build': getClientBuildId(),
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
       },
       body: JSON.stringify({ day, idempotencyKey }),
     });
-    return (await res.json()) as ClientClaimLiveOpsResult;
+    const { parsed } = await parseJsonResponseSafely<ClientClaimLiveOpsResult>(res);
+    if (!parsed) {
+      return { ok: false, error: `Streak reward service returned HTTP ${res.status}.` };
+    }
+    return parsed;
   } catch {
     return { ok: false, error: 'Network error while claiming streak reward.' };
   }
@@ -1694,11 +2350,19 @@ export async function claimTreasureTrailStepApi(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${token}`,
+        'X-Correlation-Id': createCorrelationId('trl'),
+        'X-Blocato-Client-Build': getClientBuildId(),
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
       },
       body: JSON.stringify({ stepId, idempotencyKey }),
     });
-    return (await res.json()) as ClientClaimLiveOpsResult;
+    const { parsed } = await parseJsonResponseSafely<ClientClaimLiveOpsResult>(res);
+    if (!parsed) {
+      return { ok: false, error: `Treasure Trail service returned HTTP ${res.status}.` };
+    }
+    return parsed;
   } catch {
     return { ok: false, error: 'Network error while claiming Treasure Trail milestone.' };
   }
@@ -1718,11 +2382,19 @@ export async function claimTournamentRewardApi(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${token}`,
+        'X-Correlation-Id': createCorrelationId('trn'),
+        'X-Blocato-Client-Build': getClientBuildId(),
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
       },
       body: JSON.stringify({ tournamentId, idempotencyKey }),
     });
-    return (await res.json()) as ClientClaimLiveOpsResult;
+    const { parsed } = await parseJsonResponseSafely<ClientClaimLiveOpsResult>(res);
+    if (!parsed) {
+      return { ok: false, error: `Tournament reward service returned HTTP ${res.status}.` };
+    }
+    return parsed;
   } catch {
     return { ok: false, error: 'Network error while claiming tournament reward.' };
   }
@@ -1742,11 +2414,19 @@ export async function claimSeasonalEventRewardApi(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${token}`,
+        'X-Correlation-Id': createCorrelationId('evt'),
+        'X-Blocato-Client-Build': getClientBuildId(),
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
       },
       body: JSON.stringify({ eventId, idempotencyKey }),
     });
-    return (await res.json()) as ClientClaimLiveOpsResult;
+    const { parsed } = await parseJsonResponseSafely<ClientClaimLiveOpsResult>(res);
+    if (!parsed) {
+      return { ok: false, error: `Event reward service returned HTTP ${res.status}.` };
+    }
+    return parsed;
   } catch {
     return { ok: false, error: 'Network error while claiming event reward.' };
   }

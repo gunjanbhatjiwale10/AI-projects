@@ -40,6 +40,11 @@ import {
 } from './src/server/observability.ts';
 import { buildGhostCheckpointsFromRun, type LeaderboardCycle } from './src/utils/leaderboardCycles.ts';
 import { COIN_ECONOMY_CONFIG } from './src/config/gameplayConfig.ts';
+import {
+  createCorrelationId,
+  redactSubmissionPayload,
+  validateScoreSubmissionRequest,
+} from './src/contracts/scoreSubmissionContract.ts';
 import type { SlowMotionEvent } from './src/utils/gameplayEnhancements.ts';
 import type { GameMode } from './src/types/tetris.ts';
 
@@ -77,14 +82,54 @@ const EXTRA_CORS_ORIGINS = new Set(
     .filter(Boolean)
 );
 app.use('/api', (req, res, next) => {
+  const startedAtMs = Date.now();
   observability.recordApiRequest();
+
+  // v2.6 OPS-001 / DEV-082 / DEV-093: Propagate correlation ID + non-secret API version/build headers
+  const rawCorrelationHeader = req.headers['x-correlation-id'];
+  const correlationId =
+    typeof rawCorrelationHeader === 'string' && /^[a-zA-Z0-9_\-]{4,64}$/.test(rawCorrelationHeader.trim())
+      ? rawCorrelationHeader.trim()
+      : createCorrelationId('api');
+  const rawClientBuild = req.headers['x-blocato-client-build'];
+  const clientBuildId =
+    typeof rawClientBuild === 'string' && rawClientBuild.trim().length <= 64
+      ? rawClientBuild.trim()
+      : undefined;
+
+  res.locals.correlationId = correlationId;
+  res.locals.clientBuildId = clientBuildId;
+  res.setHeader('X-Correlation-Id', correlationId);
+  res.setHeader('X-Blocato-Api-Version', observability.getApiVersion());
+  res.setHeader('X-Blocato-Build-Id', observability.getBuildId());
+
   const origin = req.headers.origin;
   if (origin && (DEFAULT_MOBILE_ORIGINS.has(origin) || EXTRA_CORS_ORIGINS.has(origin))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Correlation-Id, X-Blocato-Client-Build, X-Blocato-Client-Api-Version'
+    );
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'X-Correlation-Id, X-Blocato-Api-Version, X-Blocato-Build-Id'
+    );
   }
+
+  res.on('finish', () => {
+    observability.recordStructuredRequestLog({
+      correlationId,
+      route: req.originalUrl || req.path,
+      method: req.method,
+      status: res.statusCode,
+      validationCode: typeof res.locals.validationCode === 'string' ? res.locals.validationCode : undefined,
+      clientBuildId,
+      durationMs: Date.now() - startedAtMs,
+    });
+  });
+
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }
@@ -220,9 +265,13 @@ function handleStoreError(
   return res.status(500).json({ ok: false, error: fallbackMessage });
 }
 
-// Structured health endpoint with version, economy gate & alerts (TR-013, FIX-004, Section 41)
+// Structured health & deployment-parity version endpoints (TR-013, FIX-004, v2.6 DEV-093 / AT-API-003)
 app.get('/api/health', (_req, res) => {
   res.json(observability.getHealthSnapshot());
+});
+
+app.get('/api/version', (_req, res) => {
+  res.json(observability.getVersionInfo());
 });
 
 // ============================================================================
@@ -266,72 +315,130 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
   try {
     const uid = req.user?.uid;
     if (!uid) {
-      return res.status(401).json({ error: 'Authentication required.' });
+      return res.status(401).json({
+        ok: false,
+        accepted: false,
+        code: 'AUTH_REQUIRED',
+        error: 'Authentication required.',
+        correlationId: res.locals.correlationId,
+      });
     }
 
-    const body = req.body || {};
-    const mode = body.mode as GameMode;
-    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+    const correlationId = String(res.locals.correlationId || '');
+    const serverBuildId = observability.getBuildId();
+    const serverApiVersion = observability.getApiVersion();
 
-    if (!VALID_MODES.has(mode)) {
-      return res.status(400).json({ error: 'Invalid game mode.' });
-    }
-    if (!idempotencyKey || idempotencyKey.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey)) {
-      return res.status(400).json({ error: 'Valid idempotencyKey is required.' });
-    }
-    if (typeof body.claimedScore !== 'number' || typeof body.claimedLines !== 'number' || typeof body.elapsedMs !== 'number') {
-      return res.status(400).json({ error: 'Numeric score, lines, and elapsedMs are required.' });
+    // v2.6 WS-08 (DEV-077..DEV-080): Canonical request contract validation with field/constraint diagnostics
+    const validation = validateScoreSubmissionRequest(req.body);
+    if (!validation.valid || !validation.normalized) {
+      const primaryIssue = validation.issues[0];
+      res.locals.validationCode = primaryIssue?.code || 'SCHEMA_VALIDATION_FAILED';
+      observability.recordScoreSubmissionOutcome({
+        accepted: false,
+        mode: typeof req.body?.mode === 'string' ? req.body.mode : undefined,
+        validationIssues: validation.issues,
+      });
+      auditSecurityEvent('score_submission_schema_rejected', {
+        uid,
+        correlationId,
+        field: primaryIssue?.field,
+        code: primaryIssue?.code,
+        redactedPayloadSummary: JSON.stringify(redactSubmissionPayload(req.body)).slice(0, 400),
+      });
+      return res.status(400).json({
+        ok: false,
+        accepted: false,
+        durableAccepted: false,
+        code: primaryIssue?.code || 'SCHEMA_VALIDATION_FAILED',
+        field: primaryIssue?.field || 'body',
+        constraint: primaryIssue?.constraint || 'canonical score submission schema',
+        error: primaryIssue?.message || 'Score submission failed schema validation.',
+        issues: validation.issues,
+        correlationId,
+        serverBuildId,
+        serverApiVersion,
+      });
     }
 
-    const events: ClearEvent[] = Array.isArray(body.events) ? body.events : [];
-    const placements: PiecePlacement[] | undefined = Array.isArray(body.placements)
-      ? body.placements
-      : undefined;
-    const slowMotionEvents: SlowMotionEvent[] | undefined = Array.isArray(body.slowMotionEvents)
-      ? body.slowMotionEvents
-      : undefined;
+    const normalized = validation.normalized;
+    const mode = normalized.mode;
+    const idempotencyKey = normalized.idempotencyKey;
+    const events: ClearEvent[] = normalized.events;
+    const placements: PiecePlacement[] | undefined = normalized.placements;
+    const slowMotionEvents: SlowMotionEvent[] | undefined = normalized.slowMotionEvents;
+
     const result = sessionManager.verifySubmission({
       userId: uid,
-      sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
-      nonce: typeof body.nonce === 'string' ? body.nonce : undefined,
+      sessionId: normalized.sessionId,
+      nonce: normalized.nonce,
       idempotencyKey,
       mode,
-      claimedScore: Math.round(body.claimedScore),
-      claimedLines: Math.round(body.claimedLines),
-      claimedLevel: typeof body.claimedLevel === 'number' ? Math.round(body.claimedLevel) : 1,
-      elapsedMs: Math.round(body.elapsedMs),
-      piecesDropped: typeof body.piecesDropped === 'number' ? Math.round(body.piecesDropped) : 0,
+      claimedScore: normalized.claimedScore,
+      claimedLines: normalized.claimedLines,
+      claimedLevel: normalized.claimedLevel,
+      elapsedMs: normalized.elapsedMs,
+      piecesDropped: normalized.piecesDropped,
       events,
       placements,
       slowMotionEvents,
-      claimedRevived: Boolean(body.claimedRevived),
-      isVictory: Boolean(body.isVictory),
-      offlineFallback: Boolean(body.offlineFallback),
+      claimedRevived: Boolean(normalized.claimedRevived),
+      isVictory: Boolean(normalized.isVictory),
+      offlineFallback: Boolean(normalized.offlineFallback),
     });
 
     if (!result.accepted) {
+      res.locals.validationCode = result.reasonCodes[0] || 'REPLAY_REJECTED';
       observability.record('replay_rejected', { mode, code: result.reasonCodes[0] });
+      observability.recordScoreSubmissionOutcome({
+        accepted: false,
+        mode,
+        reasonCode: result.reasonCodes[0] || 'REPLAY_REJECTED',
+      });
       auditSecurityEvent('score_submission_rejected', {
         uid,
         mode,
+        correlationId,
         reason: result.reasonCodes.join(','),
       });
-      return res.status(422).json(result);
+      return res.status(422).json({
+        ...result,
+        ok: false,
+        durableAccepted: false,
+        correlationId,
+        serverBuildId,
+        serverApiVersion,
+      });
     }
 
     if (result.validationStatus === 'flagged') {
+      res.locals.validationCode = result.reasonCodes[0] || 'FLAGGED_SUBMISSION';
       observability.record('replay_rejected', { mode, code: result.reasonCodes[0] || 'flagged' });
+      observability.recordScoreSubmissionOutcome({
+        accepted: false,
+        mode,
+        reasonCode: result.reasonCodes[0] || 'flagged',
+      });
       auditSecurityEvent('score_submission_flagged', {
         uid,
         mode,
+        correlationId,
         score: result.verifiedScore,
         replayVerified: Boolean(result.replayVerified),
         reason: result.reasonCodes.join(','),
       });
-      return res.json(result);
+      return res.json({
+        ...result,
+        ok: true,
+        durableAccepted: true,
+        scoreReference: result.sessionId,
+        correlationId,
+        serverBuildId,
+        serverApiVersion,
+      });
     }
 
     observability.record('replay_verified', { mode });
+    observability.recordScoreSubmissionOutcome({ accepted: true, mode });
 
     // Record server-authoritative progression, achievements, daily missions & PB ghost (FE-009, FE-010, FE-012, FE-014, TR-003)
     if (mode !== 'zen') {
@@ -461,6 +568,12 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
 
       return res.json({
         ...result,
+        ok: true,
+        durableAccepted: true,
+        scoreReference: result.sessionId,
+        correlationId,
+        serverBuildId,
+        serverApiVersion,
         newlyUnlockedAchievements: progOutcome.newlyUnlockedAchievements,
         updatedPersonalBestGhost: progOutcome.updatedPersonalBestGhost,
         playerLevel: liveOpsSnapshot.playerLevel,
@@ -471,6 +584,12 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     // Zen mode explicit non-eligible settlement summary (AT-RWD-020 / AT-UI-003)
     return res.json({
       ...result,
+      ok: true,
+      durableAccepted: true,
+      scoreReference: result.sessionId,
+      correlationId,
+      serverBuildId,
+      serverApiVersion,
       rewardSettlement: {
         intentId: '',
         sessionId: result.sessionId,
@@ -493,6 +612,71 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     });
   } catch (error) {
     return handleStoreError(res, error, 'sessions_verify', 'Unable to verify score submission.');
+  }
+});
+
+// v2.6 WS-09 (DEV-087 / AT-SYNC-007 / AT-SYNC-008): Server-side score reconciliation check
+// Compares client queue items against durable server score/session records BEFORE closing any review item.
+app.post('/api/sessions/reconcile-check', requireAuth, sessionVerifyLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
+    const verifiedScores = officialLeaderboardStore.getUserVerifiedScores(uid);
+    const verifiedBySession = new Map(verifiedScores.map((s) => [s.sessionId, s]));
+
+    const results = rawItems.map((entry: unknown) => {
+      const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+      const idempotencyKey =
+        typeof rec.idempotencyKey === 'string' ? rec.idempotencyKey.trim().slice(0, 128) : '';
+      const sessionId =
+        typeof rec.sessionId === 'string' ? rec.sessionId.trim().slice(0, 128) : undefined;
+
+      const bySession = sessionId ? verifiedBySession.get(sessionId) : undefined;
+      if (bySession) {
+        return {
+          idempotencyKey,
+          sessionId: bySession.sessionId,
+          serverStatus: 'accepted_by_server' as const,
+          verifiedScore: bySession.verifiedScore,
+          mode: bySession.mode,
+          scoreReference: bySession.sessionId,
+        };
+      }
+
+      const cachedByIdem = idempotencyKey
+        ? sessionManager.lookupVerifiedByIdempotencyKey(uid, idempotencyKey)
+        : undefined;
+      if (cachedByIdem && cachedByIdem.accepted) {
+        return {
+          idempotencyKey,
+          sessionId: cachedByIdem.sessionId,
+          serverStatus: 'accepted_by_server' as const,
+          verifiedScore: cachedByIdem.verifiedScore,
+          mode: null,
+          scoreReference: cachedByIdem.sessionId,
+        };
+      }
+
+      return {
+        idempotencyKey,
+        sessionId: sessionId || null,
+        serverStatus: 'not_found_on_server' as const,
+      };
+    });
+
+    observability.record('queue_reconciliation_run');
+    return res.json({
+      ok: true,
+      correlationId: res.locals.correlationId,
+      serverBuildId: observability.getBuildId(),
+      serverApiVersion: observability.getApiVersion(),
+      results,
+    });
+  } catch (error) {
+    return handleStoreError(res, error, 'sessions_reconcile_check', 'Unable to check server score records.');
   }
 });
 
@@ -1062,14 +1246,52 @@ app.get('/api/liveops', requireAuth, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
-      return res.status(401).json({ error: 'Authentication required.' });
+      return res.status(401).json({
+        ok: false,
+        status: 'unauthenticated',
+        error: 'Authentication required.',
+        correlationId: res.locals.correlationId,
+      });
     }
+
+    const accountEligibility = evaluateVerifiedAccountEligibility(req.user);
+    if (!accountEligibility.eligible) {
+      // v2.6 DEV-094 / AT-API-002: Known route with an ineligible account returns a documented
+      // application state (HTTP 200), NEVER a 404.
+      return res.status(200).json({
+        ok: true,
+        status: 'not_yet_eligible',
+        dailyRewardsStatus: 'not_yet_eligible',
+        reasonCode: accountEligibility.reason || 'ACCOUNT_EMAIL_UNVERIFIED',
+        dailyRewardsReasonCode: accountEligibility.reason || 'ACCOUNT_EMAIL_UNVERIFIED',
+        dailyDrawEnabled: false,
+        apiVersion: observability.getApiVersion(),
+        buildId: observability.getBuildId(),
+        correlationId: res.locals.correlationId,
+        snapshot: null,
+      });
+    }
+
     const snapshot = liveOpsStore.getSnapshot(uid);
-    return res.json(snapshot);
+    return res.json({
+      ...snapshot,
+      ok: true,
+      status: snapshot.dailyRewardsStatus,
+      reasonCode: snapshot.dailyRewardsReasonCode,
+      dailyDrawEnabled: snapshot.productionGate.enabled,
+      apiVersion: observability.getApiVersion(),
+      buildId: observability.getBuildId(),
+      correlationId: res.locals.correlationId,
+    });
   } catch (error) {
+    observability.recordDailyRewardsIncident('unavailable', 'LIVEOPS_GET_ERROR');
     return handleStoreError(res, error, 'liveops_get', 'Unable to load daily engagement status.');
   }
 });
+
+function isConfigDisabledReason(reason?: string): boolean {
+  return Boolean(reason && reason.includes('PRODUCTION_REWARD_CONFIG'));
+}
 
 app.post('/api/liveops/lucky-draw/spin', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
@@ -1083,15 +1305,23 @@ app.post('/api/liveops/lucky-draw/spin', requireAuth, requireVerifiedAccount, wa
       return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
     }
 
-    // Security (FE-020): Any client-supplied reward/band field is completely ignored.
+    // Security (FE-020 / DEV-098): Any client-supplied reward/band field is completely ignored.
     const result = liveOpsStore.spinDailyLuckyDraw({
       userId: uid,
       idempotencyKey,
     });
 
     if (!result.ok) {
+      if (isConfigDisabledReason(result.reason)) {
+        return res.status(503).json({
+          ...result,
+          status: 'configuration_disabled',
+          error: 'Daily Lucky Draw is disabled pending approved production configuration.',
+          correlationId: res.locals.correlationId,
+        });
+      }
       const status = result.reason === 'DAILY_ENGAGEMENT_COIN_CAP_REACHED' ? 429 : 409;
-      return res.status(status).json(result);
+      return res.status(status).json({ ...result, correlationId: res.locals.correlationId });
     }
 
     if (!result.duplicate && result.draw) {
@@ -1104,7 +1334,7 @@ app.post('/api/liveops/lucky-draw/spin', requireAuth, requireVerifiedAccount, wa
       });
     }
 
-    return res.json(result);
+    return res.json({ ...result, correlationId: res.locals.correlationId });
   } catch (error) {
     return handleStoreError(res, error, 'lucky_draw_spin', 'Unable to execute daily lucky draw.');
   }
@@ -1133,6 +1363,14 @@ app.post('/api/liveops/streak/claim', requireAuth, requireVerifiedAccount, walle
     });
 
     if (!result.ok) {
+      if (isConfigDisabledReason(result.reason)) {
+        return res.status(503).json({
+          ...result,
+          status: 'configuration_disabled',
+          error: 'Streak rewards are disabled pending approved production configuration.',
+          correlationId: res.locals.correlationId,
+        });
+      }
       return res.status(409).json(result);
     }
 
@@ -1174,6 +1412,14 @@ app.post('/api/liveops/trail/claim', requireAuth, requireVerifiedAccount, wallet
     });
 
     if (!result.ok) {
+      if (isConfigDisabledReason(result.reason)) {
+        return res.status(503).json({
+          ...result,
+          status: 'configuration_disabled',
+          error: 'Treasure Trail rewards are disabled pending approved production configuration.',
+          correlationId: res.locals.correlationId,
+        });
+      }
       const status = result.reason === 'TRAIL_STEP_NOT_FOUND' ? 404 : 409;
       return res.status(status).json(result);
     }
@@ -1217,6 +1463,14 @@ app.post('/api/liveops/tournaments/claim', requireAuth, requireVerifiedAccount, 
     });
 
     if (!result.ok) {
+      if (isConfigDisabledReason(result.reason)) {
+        return res.status(503).json({
+          ...result,
+          status: 'configuration_disabled',
+          error: 'Tournament rewards are disabled pending approved production configuration.',
+          correlationId: res.locals.correlationId,
+        });
+      }
       const status = result.reason === 'TOURNAMENT_NOT_FOUND' ? 404 : 409;
       return res.status(status).json(result);
     }
@@ -1250,6 +1504,14 @@ app.post('/api/liveops/events/claim', requireAuth, requireVerifiedAccount, walle
     });
 
     if (!result.ok) {
+      if (isConfigDisabledReason(result.reason)) {
+        return res.status(503).json({
+          ...result,
+          status: 'configuration_disabled',
+          error: 'Event rewards are disabled pending approved production configuration.',
+          correlationId: res.locals.correlationId,
+        });
+      }
       const status = result.reason === 'EVENT_NOT_FOUND_OR_EXPIRED' ? 404 : 409;
       return res.status(status).json(result);
     }
@@ -1558,6 +1820,15 @@ app.post('/api/liveops/lucky-draw/redeem-offline', requireAuth, requireVerifiedA
     });
 
     if (!spinResult.ok || !spinResult.draw) {
+      if (isConfigDisabledReason(spinResult.reason)) {
+        return res.status(503).json({
+          ok: false,
+          status: 'configuration_disabled',
+          reason: spinResult.reason,
+          error: 'Daily Lucky Draw is disabled pending approved production configuration.',
+          correlationId: res.locals.correlationId,
+        });
+      }
       return res.status(409).json({
         ok: false,
         reason: spinResult.reason || 'ENTITLEMENT_ALREADY_CONSUMED',
@@ -1826,6 +2097,21 @@ Requirements:
   }
 });
 
+// v2.6 WS-10 (DEV-090 / DEV-094 / AT-API-002): Explicit structured JSON 404 for unknown /api/* routes
+// MUST stay registered BEFORE Vite middleware or static SPA catch-all so unknown API routes NEVER return HTML.
+app.all('/api/*', (req, res) => {
+  observability.recordUnknownApiRoute404(req.path);
+  return res.status(404).json({
+    ok: false,
+    code: 'API_ROUTE_NOT_FOUND',
+    error: `API route not found: ${req.method} ${req.path}`,
+    path: req.path,
+    correlationId: res.locals.correlationId,
+    apiVersion: observability.getApiVersion(),
+    buildId: observability.getBuildId(),
+  });
+});
+
 // Setup Vite middleware in dev or static files in production
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {
@@ -1850,4 +2136,8 @@ async function startServer() {
   });
 }
 
-startServer().catch(console.error);
+export { app };
+
+if (!process.env.VITEST) {
+  startServer().catch(console.error);
+}

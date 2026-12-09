@@ -42,6 +42,7 @@ import {
   purchaseCosmeticItem,
   spinDailyLuckyDrawApi,
   type ClientLiveOpsSnapshot,
+  type LiveOpsLoadState,
 } from '../services/cloudService';
 import { computeLocalModeStats } from '../utils/localProgression';
 import {
@@ -87,6 +88,7 @@ interface ProgressionHubModalProps {
   walletStale?: boolean;
   pendingSettlementCount?: number;
   liveOpsError?: string | null;
+  liveOpsState?: LiveOpsLoadState;
   progression: ProgressionSnapshot | null;
   liveOps?: ClientLiveOpsSnapshot | null;
   localScores: ScoreEntry[];
@@ -134,6 +136,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
   walletStale = false,
   pendingSettlementCount = 0,
   liveOpsError = null,
+  liveOpsState,
   progression,
   liveOps = null,
   localScores,
@@ -715,6 +718,9 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
               isAuthenticated={isAuthenticated}
               onOpenAuth={onOpenAuth}
               liveOps={liveOps}
+              liveOpsState={liveOpsState}
+              liveOpsError={liveOpsError}
+              onRetry={onRefreshProgression ? () => void handleRefresh() : undefined}
               busyKey={busyId}
               onSpin={handleSpinLuckyDraw}
             />

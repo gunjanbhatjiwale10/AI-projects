@@ -22,6 +22,8 @@ import {
   Trophy,
 } from 'lucide-react';
 import type { LiveOpsSnapshot } from '../server/liveOpsStore';
+import type { LiveOpsLoadState } from '../services/cloudService';
+import { getClientEnvironment } from '../utils/runtime';
 import {
   COSMETIC_COLLECTION_SETS,
   COSMETIC_UNLOCK_SOURCES,
@@ -59,13 +61,17 @@ function formatSprintMs(ms: number): string {
 }
 
 // ============================================================================
-// FE-020: Daily Lucky Draw Circle Panel
+// FE-020: Daily Lucky Draw Circle Panel (v2.6 DEV-095, DEV-096, DEV-097, UI-003)
 // ============================================================================
 
 interface LuckyDrawPanelProps {
   isAuthenticated: boolean;
   onOpenAuth: () => void;
   liveOps: LiveOpsSnapshot | null;
+  liveOpsState?: LiveOpsLoadState;
+  liveOpsError?: string | null;
+  onRetry?: () => void;
+  isProductionEnv?: boolean;
   busyKey: string | null;
   onSpin: (skipAnimation: boolean) => Promise<void>;
 }
@@ -74,6 +80,10 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
   isAuthenticated,
   onOpenAuth,
   liveOps,
+  liveOpsState,
+  liveOpsError,
+  onRetry,
+  isProductionEnv,
   busyKey,
   onSpin,
 }) => {
@@ -81,9 +91,54 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
   const [spinning, setSpinning] = useState(false);
   const [wheelAngle, setWheelAngle] = useState(0);
 
-  const bands = liveOps?.luckyDraw.bands || DAILY_LUCKY_DRAW_CONFIG.bands;
+  const effectiveIsProduction =
+    typeof isProductionEnv === 'boolean' ? isProductionEnv : getClientEnvironment() === 'production';
+
+  // Derive authoritative UI state (AT-API-005 / DEV-095)
+  const resolvedState: LiveOpsLoadState = (() => {
+    if (!isAuthenticated) return 'unauthenticated';
+    if (liveOpsState) return liveOpsState;
+    if (liveOpsError) return 'server_error';
+    if (!liveOps) return 'loading';
+    if (liveOps.dailyRewardsStatus === 'configuration_disabled' || !liveOps.productionGate?.enabled) {
+      return 'configuration_disabled';
+    }
+    if (liveOps.dailyRewardsStatus === 'not_yet_eligible') return 'not_yet_eligible';
+    if (liveOps.dailyRewardsStatus === 'already_claimed' || liveOps.luckyDraw.todayDraw) {
+      return 'already_claimed';
+    }
+    return 'loaded';
+  })();
+
+  const isApprovedProduction =
+    liveOps?.luckyDraw.approvalStatus === 'approved_production' &&
+    Boolean(liveOps.productionGate?.enabled);
+  const isNonProdDemo =
+    !effectiveIsProduction &&
+    Boolean(liveOps?.luckyDraw.isDemoMode) &&
+    Boolean(liveOps?.productionGate?.enabled);
+
+  // DEV-096 / DEV-097 / AT-RWD-001 / AT-RWD-002:
+  // Never fall back to client-side illustrative bands when server data is missing or gate is disabled.
+  const bands =
+    liveOps && (isApprovedProduction || isNonProdDemo)
+      ? liveOps.luckyDraw.bands
+      : [];
+
   const todayDraw = liveOps?.luckyDraw.todayDraw || null;
-  const canSpin = Boolean(isAuthenticated && liveOps?.luckyDraw.canSpinToday && !spinning);
+  const isDrawOperational =
+    Boolean(liveOps) &&
+    (resolvedState === 'loaded' || resolvedState === 'already_claimed') &&
+    (isApprovedProduction || isNonProdDemo) &&
+    bands.length > 0;
+
+  const canSpin = Boolean(
+    isAuthenticated &&
+      isDrawOperational &&
+      liveOps?.luckyDraw.canSpinToday &&
+      !todayDraw &&
+      !spinning
+  );
   const history = liveOps?.luckyDraw.history || [];
 
   const handleSpinClick = async () => {
@@ -104,8 +159,10 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
     }
   };
 
-  // Build clean conic-gradient slices matching exact probability bands
   const wheelGradient = useMemo(() => {
+    if (bands.length === 0) {
+      return 'conic-gradient(#1e293b 0% 100%)';
+    }
     let cursor = 0;
     const stops = bands.map((b) => {
       const start = cursor;
@@ -116,8 +173,147 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
     return `conic-gradient(${stops.join(', ')})`;
   }, [bands]);
 
+  // UI-003 / DEV-095 / AT-API-005 / AT-RWD-001:
+  // Do NOT render an active/functional spin wheel or illustrative odds when unavailable,
+  // unauthenticated, loading, offline, version-mismatched, errored, or configuration-disabled.
+  if (!isDrawOperational) {
+    const stateCard = (() => {
+      switch (resolvedState) {
+        case 'unauthenticated':
+          return {
+            badge: 'AUTHENTICATION REQUIRED',
+            tone: 'border-amber-500/35 bg-amber-500/10 text-amber-100',
+            title: 'Sign In Required for Daily Rewards',
+            body: 'Only signed-in, verified accounts can load Daily Rewards or earn Gold Coins. Guest players can play all four game modes free without a coin wallet.',
+            showSignIn: true,
+            showRetry: false,
+          };
+        case 'loading':
+          return {
+            badge: 'LOADING',
+            tone: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-100',
+            title: 'Loading Daily Rewards from Server',
+            body: 'Checking server-authoritative eligibility, daily reset boundary, and active reward configuration…',
+            showSignIn: false,
+            showRetry: false,
+          };
+        case 'not_yet_eligible':
+          return {
+            badge: 'NOT YET ELIGIBLE',
+            tone: 'border-amber-500/35 bg-amber-500/10 text-amber-100',
+            title: 'Account Verification Required',
+            body:
+              liveOpsError ||
+              'Verify your account email address to unlock server-authoritative Daily Rewards and Gold Coin wallet access.',
+            showSignIn: false,
+            showRetry: true,
+          };
+        case 'configuration_disabled':
+          return {
+            badge: 'CONFIGURATION DISABLED',
+            tone: 'border-slate-600 bg-slate-900/90 text-slate-200',
+            title: 'Daily Draw Disabled Pending Approved Production Configuration',
+            body:
+              liveOps?.luckyDraw.disabledReason ||
+              liveOps?.productionGate?.reason ||
+              'Daily Draw coin issuance is safely disabled until an approved, versioned production reward configuration is active. Core gameplay and score synchronisation continue normally.',
+            showSignIn: false,
+            showRetry: true,
+          };
+        case 'offline':
+          return {
+            badge: 'OFFLINE',
+            tone: 'border-amber-500/35 bg-amber-950/40 text-amber-100',
+            title: 'Daily Rewards Unavailable Offline',
+            body:
+              liveOpsError ||
+              'Connect to the internet and reach the Blocato API to load Daily Rewards. Core offline gameplay remains fully available.',
+            showSignIn: false,
+            showRetry: true,
+          };
+        case 'version_mismatch':
+          return {
+            badge: 'VERSION MISMATCH',
+            tone: 'border-orange-500/40 bg-orange-950/40 text-orange-100',
+            title: 'App and Server Version Mismatch',
+            body:
+              liveOpsError ||
+              'Your app build does not match the deployed Daily Rewards API version. Reload the app to update before retrying.',
+            showSignIn: false,
+            showRetry: true,
+          };
+        case 'not_found':
+        case 'server_error':
+        default:
+          return {
+            badge: resolvedState === 'not_found' ? 'ROUTE UNAVAILABLE (404)' : 'SERVER ERROR',
+            tone: 'border-rose-500/40 bg-rose-950/45 text-rose-100',
+            title: 'Daily Rewards Temporarily Unavailable',
+            body:
+              liveOpsError ||
+              'The Daily Rewards service could not be reached right now. Spin controls remain disabled until authoritative server state loads.',
+            showSignIn: false,
+            showRetry: true,
+          };
+      }
+    })();
+
+    return (
+      <div className="space-y-4" data-daily-rewards-state={resolvedState}>
+        <div className={`p-5 rounded-2xl border ${stateCard.tone} space-y-3`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-bold flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>{stateCard.title}</span>
+            </h3>
+            <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded border border-current/30 bg-slate-950/40">
+              {stateCard.badge}
+            </span>
+          </div>
+
+          <p className="text-xs leading-relaxed opacity-90">{stateCard.body}</p>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {stateCard.showSignIn && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+              >
+                Sign In
+              </button>
+            )}
+            {stateCard.showRetry && onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 cursor-pointer"
+              >
+                Retry Daily Rewards
+              </button>
+            )}
+            <span className="text-[11px] font-mono opacity-75">
+              Spin control disabled until authoritative server data and approved configuration are active.
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-daily-rewards-state={resolvedState}>
+      {/* DEV-097: Isolated non-production demo banner ONLY outside production */}
+      {isNonProdDemo && (
+        <div
+          role="note"
+          className="p-3 rounded-xl border border-amber-400/50 bg-amber-950/60 text-amber-100 text-xs"
+        >
+          <strong>NON-PRODUCTION DEMO MODE:</strong> Illustrative reward odds are active only in this
+          isolated non-production environment. No real production coin credit is issued.
+        </div>
+      )}
+
       <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 flex flex-col md:flex-row items-center gap-6">
         {/* Visual Lucky Draw Wheel */}
         <div className="flex flex-col items-center shrink-0">
@@ -168,23 +364,11 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
               </p>
             </div>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-              {DAILY_LUCKY_DRAW_CONFIG.version} · {LIVE_OPS_TIMEZONE}
+              {liveOps?.luckyDraw.version || DAILY_LUCKY_DRAW_CONFIG.version} · {LIVE_OPS_TIMEZONE}
             </span>
           </div>
 
-          {!isAuthenticated ? (
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
-              <p className="text-xs text-amber-200">
-                Sign in with a verified account to claim your free daily spin. Guest draws are disabled by policy.
-              </p>
-              <button
-                onClick={onOpenAuth}
-                className="px-3 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0"
-              >
-                Sign In
-              </button>
-            </div>
-          ) : todayDraw ? (
+          {todayDraw ? (
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
@@ -196,12 +380,13 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
                 </p>
               </div>
               <span className="text-[10px] font-mono px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                CREDITED
+                ALREADY CLAIMED
               </span>
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               <button
+                type="button"
                 disabled={!canSpin || busyKey === 'lucky_draw'}
                 onClick={handleSpinClick}
                 className="px-5 py-2.5 rounded-xl font-arcade text-xs font-bold bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:from-amber-300 hover:to-orange-400 disabled:opacity-50 cursor-pointer flex items-center gap-2 shadow-lg shadow-amber-500/20"
@@ -215,10 +400,12 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
             </div>
           )}
 
-          {/* Published Probabilities Table (FE-020 Transparency) */}
+          {/* Odds Table: Strictly labeled by approval status — never illustrative in production (DEV-097) */}
           <div className="pt-1">
             <p className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
-              Published Server Odds (100% Total · Illustrative Config)
+              {isApprovedProduction
+                ? 'Published Server Odds (100% Total · Approved Configuration)'
+                : 'Non-Production Demo Odds (Illustrative Only · Not Production)'}
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
               {bands.map((b) => (

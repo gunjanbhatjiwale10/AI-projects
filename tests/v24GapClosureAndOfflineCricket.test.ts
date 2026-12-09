@@ -427,8 +427,8 @@ describe('WS-03 / FE-030..FE-037: Signed Offline Config, Lucky Draw Entitlements
     expect(deriveSyncUiState({ online: false, apiReachable: false, syncing: false, pendingCount: 2, lastError: null, permanentFailures: [] })).toBe('offline');
     expect(deriveSyncUiState({ online: true, apiReachable: true, syncing: false, pendingCount: 2, lastError: null, permanentFailures: [] })).toBe('pending_sync');
     expect(deriveSyncUiState({ online: true, apiReachable: true, syncing: false, pendingCount: 0, lastError: null, permanentFailures: [] })).toBe('online');
-    expect(deriveSyncUiState({ online: true, apiReachable: true, syncing: false, pendingCount: 0, lastError: 'err', permanentFailures: [{ id: '1', type: 'submit_score', payload: {}, reason: 'denied', failedAt: 1, attempts: 1 }] })).toBe('sync_failed');
-    expect(deriveSyncUiState({ online: true, apiReachable: true, syncing: false, pendingCount: 0, lastError: 'conflict', permanentFailures: [{ id: '1', type: 'redeem_offline_lucky_draw', payload: {}, reason: 'conflict', failedAt: 1, attempts: 1, isConflict: true }] })).toBe('conflict_needs_review');
+    expect(deriveSyncUiState({ online: true, apiReachable: true, syncing: false, pendingCount: 0, lastError: 'err', permanentFailures: [{ id: '1', idempotencyKey: 'idem_1', type: 'submit_score', state: 'needs_review', payload: {}, createdAt: 1, reason: 'denied', failedAt: 1, attempts: 1, errorCategory: 'auth_required', errorCode: 'PERMISSION_DENIED', nextAction: 'Sign in and retry.' }] })).toBe('sync_failed');
+    expect(deriveSyncUiState({ online: true, apiReachable: true, syncing: false, pendingCount: 0, lastError: 'conflict', permanentFailures: [{ id: '1', idempotencyKey: 'idem_2', type: 'redeem_offline_lucky_draw', state: 'needs_review', payload: {}, createdAt: 1, reason: 'conflict', failedAt: 1, attempts: 1, isConflict: true, errorCategory: 'conflict', errorCode: 'CONFLICT', nextAction: 'Run Reconcile All.' }] })).toBe('conflict_needs_review');
 
     // Restore Auto-Sync default ON
     await syncQueue.setAutoSyncEnabled(true);

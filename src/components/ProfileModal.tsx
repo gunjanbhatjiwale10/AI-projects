@@ -1332,17 +1332,30 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     )}
                     {syncStatus && syncStatus.permanentFailures.length > 0 && (
                       <div className="mt-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
-                        <div className="text-amber-300 font-semibold">
-                          Sync Action Needed ({syncStatus.permanentFailures.length})
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-amber-300 font-semibold">
+                            Sync Action Needed ({syncStatus.permanentFailures.length})
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void syncQueue.reconcileReviewItems({ autoEnqueueSafeToRetry: true })}
+                            className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[10px] font-semibold"
+                          >
+                            Reconcile All
+                          </button>
                         </div>
-                        {syncStatus.permanentFailures.slice(0, 3).map((failure) => (
+                        {syncStatus.permanentFailures.slice(0, 5).map((failure) => (
                           <div
                             key={failure.id}
-                            className="flex items-center justify-between gap-2 text-[11px] bg-slate-950/60 px-2.5 py-1.5 rounded-lg border border-slate-800"
+                            className="flex flex-wrap items-start justify-between gap-2 text-[11px] bg-slate-950/60 px-2.5 py-2 rounded-lg border border-slate-800"
                           >
-                            <div className="min-w-0">
-                              <div className="font-mono text-slate-200 truncate">{failure.type}</div>
-                              <div className="text-slate-400 truncate">{failure.reason}</div>
+                            <div className="min-w-0 flex-1">
+                              <div className="font-mono text-slate-200 break-words">
+                                {failure.type} ({failure.errorCode})
+                              </div>
+                              <div className="text-slate-300 break-words whitespace-pre-wrap mt-0.5">
+                                {failure.reason}
+                              </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
@@ -1354,10 +1367,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => syncQueue.dismissPermanentFailure(failure.id)}
+                                onClick={() =>
+                                  void syncQueue.dismissPermanentFailure(failure.id, {
+                                    confirmedByUser: true,
+                                    note: 'Confirmed dismissal from ProfileModal',
+                                  })
+                                }
+                                title="Stops automatic retries and archives a recoverable tombstone"
                                 className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
                               >
-                                Dismiss
+                                Dismiss (Archive)
                               </button>
                             </div>
                           </div>
