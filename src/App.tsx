@@ -61,10 +61,11 @@ import {
 import { syncQueue, type SyncStatusSnapshot } from './sync/syncQueue';
 import {
   claimGameCoinReward,
-  fetchCoinWallet,
-  fetchLiveOpsSnapshot,
+  fetchCoinWalletWithStatus,
+  fetchLiveOpsSnapshotWithStatus,
   fetchProgression,
   loadCricketPreferencesFromCloud,
+  reconcileRewardSettlementApi,
   requestSessionRevive,
   sendTelemetryEvent,
   startCompetitiveSession,
@@ -72,6 +73,7 @@ import {
   type ClientCoinRewardResponse,
   type ClientLiveOpsSnapshot,
   type ClientMilestoneStatus,
+  type ClientRewardSettlementSummary,
 } from './services/cloudService';
 import type { ClearEvent, PiecePlacement } from './server/antiCheat';
 import type {
@@ -278,9 +280,14 @@ export default function App() {
   const [pauseReason, setPauseReason] = useState<'manual' | 'background' | null>(null);
   const [slowMotionRemainingMs, setSlowMotionRemainingMs] = useState<number>(0);
   const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const [walletStale, setWalletStale] = useState<boolean>(false);
   const [walletReviveCost, setWalletReviveCost] = useState<number>(COIN_ECONOMY_CONFIG.reviveCostCoins);
   const [walletMilestones, setWalletMilestones] = useState<ClientMilestoneStatus[]>([]);
   const [lastCoinReward, setLastCoinReward] = useState<ClientCoinRewardResponse | null>(null);
+  const [lastRewardSettlement, setLastRewardSettlement] =
+    useState<ClientRewardSettlementSummary | null>(null);
+  const [pendingSettlementCount, setPendingSettlementCount] = useState<number>(0);
+  const [reconcilingReward, setReconcilingReward] = useState<boolean>(false);
   const [reviveUsed, setReviveUsed] = useState<boolean>(false);
   const [reviveTransactionId, setReviveTransactionId] = useState<string | null>(null);
   const [reviveLoading, setReviveLoading] = useState<boolean>(false);
@@ -289,9 +296,10 @@ export default function App() {
   const [previousBestScore, setPreviousBestScore] = useState<number>(0);
   const [sessionUnlockedBadges, setSessionUnlockedBadges] = useState<Badge[]>([]);
 
-  // v2.0 / v2.1 Engagement, Progression, Live-Ops, Cosmetic Shop & Personal-Best Ghost State
+  // v2.0 / v2.1 / v2.5 Engagement, Progression, Live-Ops, Cosmetic Shop & Personal-Best Ghost State
   const [progressionSnapshot, setProgressionSnapshot] = useState<ProgressionSnapshot | null>(null);
   const [liveOpsSnapshot, setLiveOpsSnapshot] = useState<ClientLiveOpsSnapshot | null>(null);
+  const [liveOpsLoadError, setLiveOpsLoadError] = useState<string | null>(null);
   const [isProgressionOpen, setIsProgressionOpen] = useState(false);
   const [progressionInitialTab, setProgressionInitialTab] = useState<ProgressionTab>('lucky_draw');
   const [newlyUnlockedAchievements, setNewlyUnlockedAchievements] = useState<AchievementProgressView[]>([]);
@@ -369,6 +377,82 @@ export default function App() {
     return localScores.length > 0 || hasCustomProfile;
   }, []);
 
+  /**
+   * FIX-005 / FIX-006 / AT-UI-004 / AT-LO-003:
+   * Refreshes wallet, progression, and Live Ops while strictly preserving the last confirmed
+   * wallet balance with a stale indicator on failure (never resetting to zero) and exposing
+   * recoverable Live Ops API/corruption errors cleanly in the hub.
+   */
+  const refreshAccountEconomySnapshots = useCallback(async () => {
+    if (!currentUserRef.current?.emailVerified) return;
+    const [walletRes, prog, liveOpsRes] = await Promise.all([
+      fetchCoinWalletWithStatus(),
+      fetchProgression(),
+      fetchLiveOpsSnapshotWithStatus(),
+    ]);
+
+    if (walletRes.ok && walletRes.wallet) {
+      setWalletBalance(walletRes.wallet.balance);
+      setWalletReviveCost(walletRes.wallet.reviveCostCoins);
+      setWalletMilestones(walletRes.wallet.milestones || []);
+      setPendingSettlementCount(walletRes.wallet.pendingSettlementCount ?? 0);
+      setWalletStale(false);
+    } else {
+      // AT-UI-004: Keep last confirmed balance visible with stale/offline indicator; never reset to 0
+      setWalletStale(true);
+    }
+
+    if (prog) {
+      setProgressionSnapshot(prog);
+    }
+
+    if (liveOpsRes.ok && liveOpsRes.snapshot) {
+      setLiveOpsSnapshot(liveOpsRes.snapshot);
+      setLiveOpsLoadError(null);
+    } else if (liveOpsRes.error) {
+      // AT-LO-003 / AT-LO-004: Expose recoverable error instead of false zero progress
+      setLiveOpsLoadError(liveOpsRes.error);
+    }
+  }, []);
+
+  /**
+   * FIX-002 / FIX-005: Reconciles pending client outbox & backend settlement intents idempotently
+   * using original idempotency keys without requiring gameplay replay.
+   */
+  const handleReconcilePendingRewards = useCallback(async () => {
+    if (!currentUserRef.current?.emailVerified || reconcilingReward) return;
+    setReconcilingReward(true);
+    try {
+      await syncQueue.syncNow();
+      const targetSessionId = activeSessionRef.current?.sessionId;
+      const targetIdemKey = runIdempotencyKeyRef.current;
+      const res = await reconcileRewardSettlementApi(
+        lastRewardSettlement?.status === 'pending' && targetSessionId
+          ? { sessionId: targetSessionId, idempotencyKey: targetIdemKey }
+          : undefined
+      );
+      if (res.ok) {
+        if (res.settlement) {
+          setLastRewardSettlement(res.settlement);
+        } else if (Array.isArray(res.settlements) && res.settlements.length > 0 && targetSessionId) {
+          const matched = res.settlements.find((s) => s.sessionId === targetSessionId);
+          if (matched) setLastRewardSettlement(matched);
+        }
+        if (res.wallet) {
+          setWalletBalance(res.wallet.balance);
+          setWalletMilestones(res.wallet.milestones || []);
+          setWalletStale(false);
+        }
+        if (typeof res.remainingPendingCount === 'number') {
+          setPendingSettlementCount(res.remainingPendingCount);
+        }
+      }
+      await refreshAccountEconomySnapshots();
+    } finally {
+      setReconcilingReward(false);
+    }
+  }, [lastRewardSettlement?.status, reconcilingReward, refreshAccountEconomySnapshots]);
+
   // Initialize IndexedDB legacy migration, durable sync outbox, cricket preferences, and Firebase Auth observer
   useEffect(() => {
     void migrateLegacyLocalStorageToIndexedDb().then(() =>
@@ -378,6 +462,25 @@ export default function App() {
     );
     syncQueue.init();
     const unsubscribeSync = syncQueue.subscribe(setSyncStatus);
+    const unsubscribeSettlement = syncQueue.subscribeSettlementUpdates(({ settlement, wallet }) => {
+      if (
+        !activeSessionRef.current?.sessionId ||
+        settlement.sessionId === activeSessionRef.current.sessionId ||
+        settlement.idempotencyKey === runIdempotencyKeyRef.current
+      ) {
+        setLastRewardSettlement(settlement);
+      }
+      if (wallet) {
+        setWalletBalance(wallet.balance);
+        setWalletMilestones(wallet.milestones || []);
+        setWalletStale(false);
+      } else if (typeof settlement.authoritativeBalance === 'number') {
+        setWalletBalance(settlement.authoritativeBalance);
+        setWalletStale(false);
+      }
+      // Refresh authoritative wallet, transaction history, and Live Ops after committed settlement (FIX-005, FIX-006)
+      void refreshAccountEconomySnapshots();
+    });
 
     const unsubscribeAuth = subscribeToAuthChanges(({ user, needsGuestMigrationPrompt }) => {
       setCurrentUser(user);
@@ -390,29 +493,10 @@ export default function App() {
         setIsAuthMandatory(false);
         if (user.emailVerified) {
           void syncQueue.flush();
-          void fetchCoinWallet()
-            .then((wallet) => {
-              if (wallet) {
-                setWalletBalance(wallet.balance);
-                setWalletReviveCost(wallet.reviveCostCoins);
-                setWalletMilestones(wallet.milestones || []);
-              }
-            })
-            .catch(() => {});
-          void fetchProgression()
-            .then((prog) => {
-              if (prog) {
-                setProgressionSnapshot(prog);
-              }
-            })
-            .catch(() => {});
-          void fetchLiveOpsSnapshot()
-            .then((liveOps) => {
-              if (liveOps) {
-                setLiveOpsSnapshot(liveOps);
-              }
-            })
-            .catch(() => {});
+          // FIX-002 / AT-RWD-013 / AT-RWD-014: Reconcile any server-pending settlements on launch/sign-in
+          void reconcileRewardSettlementApi()
+            .then(() => refreshAccountEconomySnapshots())
+            .catch(() => refreshAccountEconomySnapshots());
           void loadCricketPreferencesFromCloud()
             .then((cloudPrefs) => {
               if (cloudPrefs) {
@@ -430,20 +514,24 @@ export default function App() {
         migrationPromptShownRef.current = false;
         prefetchedSessionRef.current = null;
         setWalletBalance(null);
+        setWalletStale(false);
         setWalletMilestones([]);
+        setLastRewardSettlement(null);
+        setPendingSettlementCount(0);
         setProgressionSnapshot(null);
         setLiveOpsSnapshot(null);
+        setLiveOpsLoadError(null);
         setNewlyUnlockedAchievements([]);
       }
     });
 
     void initNativeShell();
-
     return () => {
       unsubscribeSync();
+      unsubscribeSettlement();
       unsubscribeAuth();
     };
-  }, [shouldOfferGuestMigration]);
+  }, [refreshAccountEconomySnapshots, shouldOfferGuestMigration]);
 
   // Android hardware Back button: close active modal, pause active game, or return Home before minimizing
   useEffect(() => {
@@ -747,6 +835,7 @@ export default function App() {
         setReviveError(null);
         setReviveLoading(false);
         setLastCoinReward(null);
+        setLastRewardSettlement(null);
         setLastGameOverReason(null);
         setSessionUnlockedBadges([]);
         setNewlyUnlockedAchievements([]);
@@ -1154,8 +1243,8 @@ export default function App() {
           isVictory,
           offlineFallback: !session,
         })
-        .then(() => Promise.all([fetchProgression(), fetchLiveOpsSnapshot()]))
-        .then(([updatedProg, updatedLiveOps]) => {
+        .then(() => Promise.all([fetchProgression(), fetchLiveOpsSnapshotWithStatus(), fetchCoinWalletWithStatus()]))
+        .then(([updatedProg, updatedLiveOpsRes, updatedWalletRes]) => {
           if (updatedProg) {
             setProgressionSnapshot(updatedProg);
             const freshUnlocked = updatedProg.achievements.filter(
@@ -1165,8 +1254,19 @@ export default function App() {
               setNewlyUnlockedAchievements(freshUnlocked);
             }
           }
-          if (updatedLiveOps) {
-            setLiveOpsSnapshot(updatedLiveOps);
+          if (updatedLiveOpsRes.ok && updatedLiveOpsRes.snapshot) {
+            setLiveOpsSnapshot(updatedLiveOpsRes.snapshot);
+            setLiveOpsLoadError(null);
+          } else if (updatedLiveOpsRes.error) {
+            setLiveOpsLoadError(updatedLiveOpsRes.error);
+          }
+          if (updatedWalletRes.ok && updatedWalletRes.wallet) {
+            setWalletBalance(updatedWalletRes.wallet.balance);
+            setWalletMilestones(updatedWalletRes.wallet.milestones || []);
+            setPendingSettlementCount(updatedWalletRes.wallet.pendingSettlementCount ?? 0);
+            setWalletStale(false);
+          } else {
+            setWalletStale(true);
           }
         })
         .catch(() => {});
@@ -2397,17 +2497,7 @@ export default function App() {
             setCurrentUser(nextUser);
             currentUserRef.current = nextUser;
             void syncQueue.flush();
-            void Promise.all([fetchCoinWallet(), fetchProgression(), fetchLiveOpsSnapshot()])
-              .then(([wallet, prog, liveOps]) => {
-                if (wallet) {
-                  setWalletBalance(wallet.balance);
-                  setWalletReviveCost(wallet.reviveCostCoins);
-                  setWalletMilestones(wallet.milestones || []);
-                }
-                if (prog) setProgressionSnapshot(prog);
-                if (liveOps) setLiveOpsSnapshot(liveOps);
-              })
-              .catch(() => {});
+            void refreshAccountEconomySnapshots();
           }
         }}
         onOpenShare={() =>
@@ -2503,9 +2593,14 @@ export default function App() {
         onSaveScoreAndOpenLeaderboard={handleSaveScoreAndOpenLeaderboard}
         isAuthenticated={Boolean(currentUser?.emailVerified)}
         walletBalance={walletBalance}
+        walletStale={walletStale}
         walletMilestones={walletMilestones}
         reviveCostCoins={walletReviveCost}
         coinReward={lastCoinReward}
+        rewardSettlement={lastRewardSettlement}
+        pendingSettlementCount={pendingSettlementCount}
+        reconcilingReward={reconcilingReward}
+        onReconcileReward={() => void handleReconcilePendingRewards()}
         canRevive={
           gameStatus === 'gameover' &&
           lastGameOverReason === 'top_out' &&
@@ -2557,6 +2652,9 @@ export default function App() {
           setIsAuthOpen(true);
         }}
         coinBalance={walletBalance ?? 0}
+        walletStale={walletStale}
+        pendingSettlementCount={pendingSettlementCount}
+        liveOpsError={liveOpsLoadError}
         progression={progressionSnapshot}
         liveOps={liveOpsSnapshot}
         localScores={getScoresByMode()}
@@ -2564,28 +2662,24 @@ export default function App() {
           setProgressionSnapshot(snapshot);
           if (typeof newBalance === 'number') {
             setWalletBalance(newBalance);
+            setWalletStale(false);
           }
+          // FIX-005 / AT-LO-006: Refresh wallet + transaction history after progression claim
+          void refreshAccountEconomySnapshots();
         }}
         onLiveOpsUpdated={(snapshot, newBalance) => {
           setLiveOpsSnapshot(snapshot);
+          setLiveOpsLoadError(null);
           if (typeof newBalance === 'number') {
             setWalletBalance(newBalance);
+            setWalletStale(false);
           }
+          // FIX-005 / AT-LO-006: Refresh wallet + transaction history + snapshot after Live Ops claim
+          void refreshAccountEconomySnapshots();
         }}
         onThemeEquipped={(themeId) => handleUpdateSettings({ theme: themeId })}
-        onRefreshProgression={async () => {
-          const [prog, wallet, liveOps] = await Promise.all([
-            fetchProgression(),
-            fetchCoinWallet(),
-            fetchLiveOpsSnapshot(),
-          ]);
-          if (prog) setProgressionSnapshot(prog);
-          if (liveOps) setLiveOpsSnapshot(liveOps);
-          if (wallet) {
-            setWalletBalance(wallet.balance);
-            setWalletMilestones(wallet.milestones || []);
-          }
-        }}
+        onRefreshProgression={refreshAccountEconomySnapshots}
+        onReconcileSettlements={handleReconcilePendingRewards}
       />
 
       <SettingsModal

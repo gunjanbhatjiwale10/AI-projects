@@ -9,6 +9,28 @@
 import os from 'node:os';
 import path from 'node:path';
 
+/**
+ * Typed persistence corruption error (v2.5 FIX-006 / AT-LO-004).
+ * Thrown whenever persisted JSON storage is malformed/unreadable so callers trigger an
+ * observable health alert and safe recovery flow instead of silently wiping player state.
+ */
+export class StoreCorruptionError extends Error {
+  public readonly storeName: string;
+  public readonly filePath: string;
+  public readonly code = 'STORE_CORRUPTED';
+
+  constructor(storeName: string, filePath: string, detail?: string) {
+    super(
+      `PERSISTENCE CORRUPTION (${storeName}): Stored state at ${filePath} is malformed or unreadable${
+        detail ? ` (${detail})` : ''
+      }. Refusing to silently reset player state.`
+    );
+    this.name = 'StoreCorruptionError';
+    this.storeName = storeName;
+    this.filePath = filePath;
+  }
+}
+
 export interface DurableStorePathOptions {
   /** Specific environment variable for this store (e.g. 'COIN_WALLET_STORE_PATH') */
   envVar: string;

@@ -12,6 +12,7 @@
 import type { GameMode } from '../types/tetris.ts';
 import {
   ACTIVE_COIN_ECONOMY_CONFIG,
+  evaluateProductionCoinIssuanceGate,
   type CoinEconomyConfigBundle,
 } from '../config/coinEconomyConfig.ts';
 import {
@@ -72,6 +73,7 @@ export function verifyAndCreditMilestoneReward(
     sessionManager?: Pick<CompetitiveSessionManager, 'getSession'>;
     walletStore?: DurableCoinWalletStore;
     config?: CoinEconomyConfigBundle;
+    env?: Record<string, string | undefined>;
   }
 ): VerifyMilestoneRewardResult {
   const manager = deps?.sessionManager || defaultSessionManager;
@@ -105,6 +107,28 @@ export function verifyAndCreditMilestoneReward(
       statusCode: 400,
       reason: 'INVALID_IDEMPOTENCY_KEY',
       error: 'Valid idempotencyKey is required.',
+    };
+  }
+
+  // FIX-004: Fail closed in production when coin economy configuration is illustrative/unapproved
+  const prodGate = evaluateProductionCoinIssuanceGate(config, deps?.env);
+  if (!prodGate.issuanceAllowed) {
+    const snapshot = walletStore.getWallet(req.userId, nowMs);
+    return {
+      ok: true,
+      statusCode: 200,
+      balance: snapshot.balance,
+      creditedCoins: 0,
+      awardedMilestones: [],
+      transactions: [],
+      milestones: snapshot.milestones,
+      configVersion: config.configVersion,
+      approvalStatus: config.approvalStatus,
+      duplicate: false,
+      verifiedScore: 0,
+      verifiedLines: 0,
+      replayVerified: false,
+      reason: prodGate.reason || 'COIN_ISSUANCE_DISABLED',
     };
   }
 

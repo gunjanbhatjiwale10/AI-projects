@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { GameMode } from '../types/tetris.ts';
-import { resolveDurableStorePath } from './durableStorageConfig.ts';
+import { StoreCorruptionError, resolveDurableStorePath } from './durableStorageConfig.ts';
 import {
   ACTIVE_COIN_ECONOMY_CONFIG,
   type CoinEconomyConfigBundle,
@@ -31,6 +31,7 @@ import {
 } from '../utils/gameplayEnhancements.ts';
 
 export type CoinTransactionType =
+  | 'retention_reward'
   | 'milestone_reward'
   | 'achievement_reward'
   | 'mission_reward'
@@ -41,7 +42,8 @@ export type CoinTransactionType =
   | 'event_reward'
   | 'revive_spend'
   | 'revive_refund'
-  | 'cosmetic_purchase';
+  | 'cosmetic_purchase'
+  | 'manual_adjustment';
 
 export interface CoinWalletTransaction {
   transactionId: string;
@@ -122,6 +124,68 @@ export interface CreditMilestoneRewardOutcome {
   configVersion: string;
   approvalStatus: 'illustrative_unapproved' | 'approved_production';
   duplicate: boolean;
+}
+
+export interface CreditCombinedSessionRewardsInput {
+  userId: string;
+  sessionId: string;
+  idempotencyKey: string;
+  mode: GameMode;
+  verifiedScore: number;
+  verifiedLines: number;
+  piecesProcessed: number;
+  elapsedMs: number;
+  completedGame: boolean;
+  isSprint40Complete: boolean;
+  isUltra2MComplete: boolean;
+  /** True only when backend confirmed terminal state + anti-abuse thresholds (Section 37.2) */
+  retentionEligible: boolean;
+  retentionIneligibleReason?: string;
+  nowMs?: number;
+}
+
+export interface CreditCombinedSessionRewardsOutcome {
+  ok: boolean;
+  balance: number;
+  creditedCoins: number;
+  retentionCoins: number;
+  milestoneCoins: number;
+  awardedMilestones: AwardedMilestoneRecord[];
+  transactions: CoinWalletTransaction[];
+  milestones: MilestoneStatusSummary[];
+  configVersion: string;
+  approvalStatus: 'illustrative_unapproved' | 'approved_production';
+  duplicate: boolean;
+  reasonCodes: string[];
+  dailyRetentionCountAfter: number;
+  dailyRetentionCoinsAfter: number;
+  dailyCombinedCoinsAfter: number;
+}
+
+export interface LedgerReconciliationResult {
+  ok: boolean;
+  userId: string;
+  balance: number;
+  ledgerSum: number;
+  discrepancy: number;
+  transactionCount: number;
+}
+
+export interface ManualAdjustmentInput {
+  userId: string;
+  operatorId: string;
+  reason: string;
+  amount: number;
+  idempotencyKey: string;
+  nowMs?: number;
+}
+
+export interface ManualAdjustmentOutcome {
+  ok: boolean;
+  balance: number;
+  transaction: CoinWalletTransaction | null;
+  duplicate: boolean;
+  reason?: string;
 }
 
 export interface SpendReviveInput {
@@ -208,6 +272,9 @@ export interface DurableCoinWalletStore {
   creditVerifiedMilestonesAtomically(
     input: CreditVerifiedMilestonesInput
   ): CreditMilestoneRewardOutcome;
+  creditCombinedSessionRewardsAtomically(
+    input: CreditCombinedSessionRewardsInput
+  ): CreditCombinedSessionRewardsOutcome;
   creditProgramRewardAtomically(
     input: CreditProgramRewardInput
   ): CreditProgramRewardOutcome;
@@ -220,10 +287,15 @@ export interface DurableCoinWalletStore {
     costCoins: number;
     nowMs?: number;
   }): { balance: number; transaction: CoinWalletTransaction };
+  recordManualAdjustmentAtomically(input: ManualAdjustmentInput): ManualAdjustmentOutcome;
+  reconcileUserLedger(userId: string): LedgerReconciliationResult;
+  reconcileAllLedgers(): { ok: boolean; checkedUsers: number; mismatches: LedgerReconciliationResult[] };
 }
 
 interface UserWalletRecord {
   balance: number;
+  /** Exact sum of historical ledger transactions trimmed past MAX_TRANSACTIONS_PER_USER (AT-RWD-017) */
+  archivedLedgerSum: number;
   transactions: CoinWalletTransaction[];
   /** Unique one-time account-level milestone claims: milestoneId -> metadata */
   claimedAccountMilestones: Record<
@@ -232,8 +304,14 @@ interface UserWalletRecord {
   >;
   /** Session-level milestone claims: sessionId -> array of claimed milestoneIds */
   sessionClaimedMilestones: Record<string, string[]>;
+  /** Session-level retention claims: sessionId -> transactionId (prevents duplicate retention with different key) */
+  sessionRetentionTx: Record<string, string>;
   /** Periodic daily milestone claims: milestoneId -> { [YYYY-MM-DD]: claimCount } */
   dailyMilestoneClaims: Record<string, Record<string, number>>;
+  /** Daily retention reward counters keyed by IST date string (FIX-003) */
+  dailyRetentionStats: Record<string, { count: number; coins: number }>;
+  /** Combined daily coin issuance across retention + milestones + Live Ops keyed by IST date string */
+  dailyCombinedCoinsIssued: Record<string, number>;
   /** Session IDs that have already completed a revive spend */
   sessionReviveTx: Record<string, string>;
   /** Purchased cosmetic itemIds -> transactionId (prevents double-buy of same cosmetic) */
@@ -253,9 +331,23 @@ function emptyWalletState(): PersistedWalletState {
   return { version: 2, users: {}, idempotency: {} };
 }
 
+function appendWalletTransaction(wallet: UserWalletRecord, tx: CoinWalletTransaction): void {
+  wallet.transactions.unshift(tx);
+  while (wallet.transactions.length > MAX_TRANSACTIONS_PER_USER) {
+    const trimmed = wallet.transactions.pop();
+    if (trimmed) {
+      wallet.archivedLedgerSum += trimmed.amount;
+    }
+  }
+}
+
 function normalizeUserWallet(raw?: Partial<UserWalletRecord>): UserWalletRecord {
   return {
     balance: typeof raw?.balance === 'number' && Number.isFinite(raw.balance) ? raw.balance : 0,
+    archivedLedgerSum:
+      typeof raw?.archivedLedgerSum === 'number' && Number.isFinite(raw.archivedLedgerSum)
+        ? raw.archivedLedgerSum
+        : 0,
     transactions: Array.isArray(raw?.transactions) ? raw.transactions : [],
     claimedAccountMilestones:
       raw?.claimedAccountMilestones && typeof raw.claimedAccountMilestones === 'object'
@@ -265,9 +357,21 @@ function normalizeUserWallet(raw?: Partial<UserWalletRecord>): UserWalletRecord 
       raw?.sessionClaimedMilestones && typeof raw.sessionClaimedMilestones === 'object'
         ? raw.sessionClaimedMilestones
         : {},
+    sessionRetentionTx:
+      raw?.sessionRetentionTx && typeof raw.sessionRetentionTx === 'object'
+        ? raw.sessionRetentionTx
+        : {},
     dailyMilestoneClaims:
       raw?.dailyMilestoneClaims && typeof raw.dailyMilestoneClaims === 'object'
         ? raw.dailyMilestoneClaims
+        : {},
+    dailyRetentionStats:
+      raw?.dailyRetentionStats && typeof raw.dailyRetentionStats === 'object'
+        ? raw.dailyRetentionStats
+        : {},
+    dailyCombinedCoinsIssued:
+      raw?.dailyCombinedCoinsIssued && typeof raw.dailyCombinedCoinsIssued === 'object'
+        ? raw.dailyCombinedCoinsIssued
         : {},
     sessionReviveTx:
       raw?.sessionReviveTx && typeof raw.sessionReviveTx === 'object' ? raw.sessionReviveTx : {},
@@ -498,7 +602,7 @@ function creditVerifiedMilestonesInState(
         (wallet.dailyMilestoneClaims[milestone.id][dailyDateKey] || 0) + 1;
     }
 
-    wallet.transactions.unshift(tx);
+    appendWalletTransaction(wallet, tx);
     newlyCreatedTxs.push(tx);
 
     const postEligibility = describeNextEligibility(milestone, wallet, nowMs);
@@ -513,8 +617,11 @@ function creditVerifiedMilestonesInState(
     });
   }
 
-  if (wallet.transactions.length > MAX_TRANSACTIONS_PER_USER) {
-    wallet.transactions.length = MAX_TRANSACTIONS_PER_USER;
+  if (totalCredited > 0) {
+    const combinedTz = config.retentionPolicy?.resetTimezone || config.defaultResetTimezone || 'Asia/Kolkata';
+    const combinedDayKey = formatDateKeyInTimezone(nowMs, combinedTz);
+    wallet.dailyCombinedCoinsIssued[combinedDayKey] =
+      (wallet.dailyCombinedCoinsIssued[combinedDayKey] || 0) + totalCredited;
   }
 
   wallet.sessionClaimedMilestones[input.sessionId] = Array.from(sessionClaimedSet);
@@ -531,6 +638,294 @@ function creditVerifiedMilestonesInState(
       configVersion: config.configVersion,
       approvalStatus: config.approvalStatus,
       duplicate: false,
+    },
+    dirty: true,
+  };
+}
+
+/**
+ * v2.5 FIX-003 / DEV-056: Atomic combined retention + milestone reward settlement.
+ * Evaluates repeatable gameplay retention and independently satisfied milestones from the same
+ * verified replay facts while atomically enforcing per-session uniqueness, daily retention caps,
+ * milestone frequency caps, and the account-level combined daily coin issuance cap in IST.
+ */
+function creditCombinedSessionRewardsInState(
+  state: PersistedWalletState,
+  input: CreditCombinedSessionRewardsInput,
+  config: CoinEconomyConfigBundle
+): { outcome: CreditCombinedSessionRewardsOutcome; dirty: boolean } {
+  const nowMs = input.nowMs ?? Date.now();
+  const wallet = getOrCreateUserWallet(state, input.userId);
+  const rp = config.retentionPolicy;
+  const resetTz = rp?.resetTimezone || config.defaultResetTimezone || 'Asia/Kolkata';
+  const istDayKey = formatDateKeyInTimezone(nowMs, resetTz);
+  const idemKey = `${input.userId}:session_settlement:${input.idempotencyKey}`;
+
+  const currentRetentionStats = wallet.dailyRetentionStats[istDayKey] || { count: 0, coins: 0 };
+  const currentCombinedIssued = wallet.dailyCombinedCoinsIssued[istDayKey] || 0;
+
+  // 1. Exact idempotency replay -> return original committed settlement without mutating balance (AT-RWD-006)
+  const existingTxIds = state.idempotency[idemKey];
+  if (Array.isArray(existingTxIds)) {
+    const existingTxs = existingTxIds
+      .map((id) => findTxById(wallet, id))
+      .filter((tx): tx is CoinWalletTransaction => Boolean(tx));
+    const retentionCoins = existingTxs
+      .filter((t) => t.type === 'retention_reward')
+      .reduce((sum, t) => sum + t.amount, 0);
+    const milestoneTxs = existingTxs.filter((t) => t.type === 'milestone_reward');
+    const milestoneCoins = milestoneTxs.reduce((sum, t) => sum + t.amount, 0);
+    const awardedMilestones: AwardedMilestoneRecord[] = milestoneTxs.map((tx) => {
+      const def = config.milestones.find((m) => m.id === tx.milestoneId);
+      const elig = def
+        ? describeNextEligibility(def, wallet, nowMs).nextEligibilityLabel
+        : 'Credited';
+      return {
+        milestoneId: tx.milestoneId || 'unknown',
+        name: tx.milestoneName || def?.name || 'Verified Milestone',
+        coins: tx.amount,
+        rewardClass: tx.rewardClass || def?.rewardClass || 'repeatable_gameplay',
+        frequency: tx.frequency || def?.frequency || 'once_per_session',
+        transactionId: tx.transactionId,
+        nextEligibilityLabel: elig,
+      };
+    });
+
+    return {
+      outcome: {
+        ok: true,
+        balance: wallet.balance,
+        creditedCoins: retentionCoins + milestoneCoins,
+        retentionCoins,
+        milestoneCoins,
+        awardedMilestones,
+        transactions: existingTxs.map((t) => ({ ...t })),
+        milestones: buildMilestoneStatuses(wallet, config, nowMs),
+        configVersion: config.configVersion,
+        approvalStatus: config.approvalStatus,
+        duplicate: true,
+        reasonCodes: ['IDEMPOTENT_REPLAY'],
+        dailyRetentionCountAfter: currentRetentionStats.count,
+        dailyRetentionCoinsAfter: currentRetentionStats.coins,
+        dailyCombinedCoinsAfter: currentCombinedIssued,
+      },
+      dirty: false,
+    };
+  }
+
+  const reasonCodes: string[] = [];
+  const newlyCreatedTxs: CoinWalletTransaction[] = [];
+  const awardedMilestones: AwardedMilestoneRecord[] = [];
+  let retentionCoins = 0;
+  let milestoneCoins = 0;
+  let runningCombinedIssued = currentCombinedIssued;
+  let runningRetentionCount = currentRetentionStats.count;
+  let runningRetentionCoins = currentRetentionStats.coins;
+  const combinedCap = Math.max(0, rp?.combinedDailyCoinIssuanceCap ?? 350);
+
+  // 2. Repeatable Gameplay Retention Reward (PO-009, Section 37.1–37.2, AT-RWD-001..010)
+  if (input.mode === 'zen' && !config.zenCoinEligible) {
+    reasonCodes.push('ZEN_NOT_COIN_ELIGIBLE');
+  } else if (!rp || !rp.enabled) {
+    reasonCodes.push('RETENTION_REWARDS_DISABLED');
+  } else if (!rp.eligibleModes.includes(input.mode)) {
+    reasonCodes.push('MODE_NOT_RETENTION_ELIGIBLE');
+  } else if (!input.retentionEligible) {
+    reasonCodes.push(input.retentionIneligibleReason || 'SESSION_DID_NOT_MEET_RETENTION_THRESHOLD');
+  } else if (wallet.sessionRetentionTx[input.sessionId]) {
+    // Session-level uniqueness prevents a second retention reward even with a new idempotencyKey (AT-RWD-007)
+    reasonCodes.push('SESSION_RETENTION_ALREADY_AWARDED');
+  } else if (runningRetentionCount >= rp.dailyRetentionRewardCountCap) {
+    reasonCodes.push('DAILY_RETENTION_COUNT_CAP_REACHED');
+  } else if (runningRetentionCoins >= rp.dailyRetentionCoinCap) {
+    reasonCodes.push('DAILY_RETENTION_COIN_CAP_REACHED');
+  } else if (runningCombinedIssued >= combinedCap) {
+    reasonCodes.push('COMBINED_DAILY_CAP_REACHED');
+  } else {
+    const retentionHeadroom = Math.max(0, rp.dailyRetentionCoinCap - runningRetentionCoins);
+    const combinedHeadroom = Math.max(0, combinedCap - runningCombinedIssued);
+    const awardAmount = Math.min(rp.coinsPerQualifyingSession, retentionHeadroom, combinedHeadroom);
+
+    if (awardAmount <= 0) {
+      reasonCodes.push('COMBINED_DAILY_CAP_REACHED');
+    } else {
+      if (awardAmount < rp.coinsPerQualifyingSession) {
+        reasonCodes.push('RETENTION_PARTIALLY_CAPPED_BY_DAILY_LIMIT');
+      }
+      const nextBalance = wallet.balance + awardAmount;
+      const retTx: CoinWalletTransaction = {
+        transactionId: makeTxId('tx_ret'),
+        userId: input.userId,
+        sessionId: input.sessionId,
+        idempotencyKey: input.idempotencyKey,
+        type: 'retention_reward',
+        amount: awardAmount,
+        balanceAfter: nextBalance,
+        mode: input.mode,
+        milestoneId: 'gameplay_retention',
+        milestoneName: 'Verified Gameplay Retention Reward',
+        configVersion: config.configVersion,
+        approvalStatus: config.approvalStatus,
+        createdAtMs: nowMs,
+        metadata: {
+          verifiedScore: Math.max(0, Math.floor(input.verifiedScore)),
+          verifiedLines: Math.max(0, Math.floor(input.verifiedLines)),
+          piecesProcessed: Math.max(0, Math.floor(input.piecesProcessed)),
+          elapsedMs: Math.max(0, Math.floor(input.elapsedMs)),
+          istDayKey,
+        },
+      };
+
+      wallet.balance = nextBalance;
+      retentionCoins = awardAmount;
+      runningRetentionCount += 1;
+      runningRetentionCoins += awardAmount;
+      runningCombinedIssued += awardAmount;
+      wallet.sessionRetentionTx[input.sessionId] = retTx.transactionId;
+      wallet.dailyRetentionStats[istDayKey] = {
+        count: runningRetentionCount,
+        coins: runningRetentionCoins,
+      };
+      appendWalletTransaction(wallet, retTx);
+      newlyCreatedTxs.push(retTx);
+    }
+  }
+
+  // 3. Independently satisfied Milestone Rewards (evaluated strictly from verified replay facts)
+  const canEvaluateMilestones =
+    !(input.mode === 'zen' && !config.zenCoinEligible) &&
+    (retentionCoins === 0 || rp?.stackWithMilestones !== false);
+
+  if (canEvaluateMilestones) {
+    const satisfied = evaluateVerifiedRunMilestones(
+      {
+        mode: input.mode,
+        verifiedScore: input.verifiedScore,
+        verifiedLines: input.verifiedLines,
+        completedGame: input.completedGame,
+        isSprint40Complete: input.isSprint40Complete,
+        isUltra2MComplete: input.isUltra2MComplete,
+      },
+      config
+    );
+
+    const sessionClaimedSet = new Set(wallet.sessionClaimedMilestones[input.sessionId] || []);
+
+    for (const milestone of satisfied) {
+      if (!Number.isInteger(milestone.coins) || milestone.coins <= 0) continue;
+
+      if (milestone.rewardClass === 'one_time_account' || milestone.frequency === 'once_per_account') {
+        if (wallet.claimedAccountMilestones[milestone.id]) continue;
+      }
+
+      if (sessionClaimedSet.has(milestone.id)) continue;
+
+      let dailyDateKey: string | null = null;
+      if (milestone.frequency === 'once_per_day') {
+        const tz = milestone.resetTimezone || resetTz;
+        dailyDateKey = formatDateKeyInTimezone(nowMs, tz);
+        const countToday = wallet.dailyMilestoneClaims[milestone.id]?.[dailyDateKey] || 0;
+        if (countToday >= Math.max(1, milestone.maxClaimsPerPeriod)) continue;
+      }
+
+      // Atomic combined daily cap check (AT-RWD-010): no transaction may cause account to exceed cap
+      const combinedHeadroom = Math.max(0, combinedCap - runningCombinedIssued);
+      if (combinedHeadroom <= 0) {
+        if (!reasonCodes.includes('COMBINED_DAILY_CAP_REACHED')) {
+          reasonCodes.push('COMBINED_DAILY_CAP_REACHED');
+        }
+        break;
+      }
+      if (milestone.coins > combinedHeadroom) {
+        if (!reasonCodes.includes('COMBINED_DAILY_CAP_REACHED')) {
+          reasonCodes.push('COMBINED_DAILY_CAP_REACHED');
+        }
+        continue;
+      }
+
+      const nextBalance = wallet.balance + milestone.coins;
+      const msTx: CoinWalletTransaction = {
+        transactionId: makeTxId('tx_ms'),
+        userId: input.userId,
+        sessionId: input.sessionId,
+        idempotencyKey: input.idempotencyKey,
+        type: 'milestone_reward',
+        amount: milestone.coins,
+        balanceAfter: nextBalance,
+        mode: input.mode,
+        milestoneId: milestone.id,
+        milestoneName: milestone.name,
+        rewardClass: milestone.rewardClass,
+        frequency: milestone.frequency,
+        configVersion: config.configVersion,
+        approvalStatus: config.approvalStatus,
+        createdAtMs: nowMs,
+        metadata: {
+          verifiedScore: Math.max(0, Math.floor(input.verifiedScore)),
+          verifiedLines: Math.max(0, Math.floor(input.verifiedLines)),
+          istDayKey,
+        },
+      };
+
+      wallet.balance = nextBalance;
+      milestoneCoins += milestone.coins;
+      runningCombinedIssued += milestone.coins;
+      sessionClaimedSet.add(milestone.id);
+
+      if (milestone.rewardClass === 'one_time_account' || milestone.frequency === 'once_per_account') {
+        wallet.claimedAccountMilestones[milestone.id] = {
+          transactionId: msTx.transactionId,
+          claimedAtMs: nowMs,
+          sessionId: input.sessionId,
+        };
+      }
+
+      if (dailyDateKey) {
+        if (!wallet.dailyMilestoneClaims[milestone.id]) {
+          wallet.dailyMilestoneClaims[milestone.id] = {};
+        }
+        wallet.dailyMilestoneClaims[milestone.id][dailyDateKey] =
+          (wallet.dailyMilestoneClaims[milestone.id][dailyDateKey] || 0) + 1;
+      }
+
+      appendWalletTransaction(wallet, msTx);
+      newlyCreatedTxs.push(msTx);
+
+      const postEligibility = describeNextEligibility(milestone, wallet, nowMs);
+      awardedMilestones.push({
+        milestoneId: milestone.id,
+        name: milestone.name,
+        coins: milestone.coins,
+        rewardClass: milestone.rewardClass,
+        frequency: milestone.frequency,
+        transactionId: msTx.transactionId,
+        nextEligibilityLabel: postEligibility.nextEligibilityLabel,
+      });
+    }
+
+    wallet.sessionClaimedMilestones[input.sessionId] = Array.from(sessionClaimedSet);
+  }
+
+  wallet.dailyCombinedCoinsIssued[istDayKey] = runningCombinedIssued;
+  state.idempotency[idemKey] = newlyCreatedTxs.map((t) => t.transactionId);
+
+  return {
+    outcome: {
+      ok: true,
+      balance: wallet.balance,
+      creditedCoins: retentionCoins + milestoneCoins,
+      retentionCoins,
+      milestoneCoins,
+      awardedMilestones,
+      transactions: newlyCreatedTxs.map((t) => ({ ...t })),
+      milestones: buildMilestoneStatuses(wallet, config, nowMs),
+      configVersion: config.configVersion,
+      approvalStatus: config.approvalStatus,
+      duplicate: false,
+      reasonCodes,
+      dailyRetentionCountAfter: runningRetentionCount,
+      dailyRetentionCoinsAfter: runningRetentionCoins,
+      dailyCombinedCoinsAfter: runningCombinedIssued,
     },
     dirty: true,
   };
@@ -616,10 +1011,7 @@ function spendReviveInState(
 
   wallet.balance = nextBalance;
   wallet.sessionReviveTx[input.sessionId] = tx.transactionId;
-  wallet.transactions.unshift(tx);
-  if (wallet.transactions.length > MAX_TRANSACTIONS_PER_USER) {
-    wallet.transactions.length = MAX_TRANSACTIONS_PER_USER;
-  }
+  appendWalletTransaction(wallet, tx);
   state.idempotency[idemKey] = [tx.transactionId];
 
   return {
@@ -666,10 +1058,7 @@ function refundReviveInState(
 
   wallet.balance = nextBalance;
   delete wallet.sessionReviveTx[params.sessionId];
-  wallet.transactions.unshift(tx);
-  if (wallet.transactions.length > MAX_TRANSACTIONS_PER_USER) {
-    wallet.transactions.length = MAX_TRANSACTIONS_PER_USER;
-  }
+  appendWalletTransaction(wallet, tx);
 
   return { balance: wallet.balance, transaction: { ...tx } };
 }
@@ -745,10 +1134,11 @@ function creditProgramRewardInState(
   };
 
   wallet.balance = nextBalance;
-  wallet.transactions.unshift(tx);
-  if (wallet.transactions.length > MAX_TRANSACTIONS_PER_USER) {
-    wallet.transactions.length = MAX_TRANSACTIONS_PER_USER;
-  }
+  const combinedTz = config.retentionPolicy?.resetTimezone || config.defaultResetTimezone || 'Asia/Kolkata';
+  const combinedDayKey = formatDateKeyInTimezone(nowMs, combinedTz);
+  wallet.dailyCombinedCoinsIssued[combinedDayKey] =
+    (wallet.dailyCombinedCoinsIssued[combinedDayKey] || 0) + input.amount;
+  appendWalletTransaction(wallet, tx);
   state.idempotency[idemKey] = [tx.transactionId];
 
   return {
@@ -830,10 +1220,7 @@ function spendCosmeticInState(
 
   wallet.balance = nextBalance;
   wallet.purchasedCosmetics[input.itemId] = tx.transactionId;
-  wallet.transactions.unshift(tx);
-  if (wallet.transactions.length > MAX_TRANSACTIONS_PER_USER) {
-    wallet.transactions.length = MAX_TRANSACTIONS_PER_USER;
-  }
+  appendWalletTransaction(wallet, tx);
   state.idempotency[idemKey] = [tx.transactionId];
 
   return {
@@ -845,6 +1232,112 @@ function spendCosmeticInState(
       duplicate: false,
     },
     dirty: true,
+  };
+}
+
+function recordManualAdjustmentInState(
+  state: PersistedWalletState,
+  input: ManualAdjustmentInput,
+  config: CoinEconomyConfigBundle
+): { outcome: ManualAdjustmentOutcome; dirty: boolean } {
+  const nowMs = input.nowMs ?? Date.now();
+  const wallet = getOrCreateUserWallet(state, input.userId);
+  if (!input.operatorId?.trim() || !input.reason?.trim()) {
+    return {
+      outcome: { ok: false, balance: wallet.balance, transaction: null, duplicate: false, reason: 'OPERATOR_AND_REASON_REQUIRED' },
+      dirty: false,
+    };
+  }
+  if (!Number.isInteger(input.amount) || input.amount === 0) {
+    return {
+      outcome: { ok: false, balance: wallet.balance, transaction: null, duplicate: false, reason: 'INVALID_ADJUSTMENT_AMOUNT' },
+      dirty: false,
+    };
+  }
+
+  const idemKey = `${input.userId}:manual_adjustment:${input.idempotencyKey}`;
+  const existingIds = state.idempotency[idemKey];
+  if (Array.isArray(existingIds) && existingIds[0]) {
+    const existingTx = findTxById(wallet, existingIds[0]);
+    if (existingTx) {
+      return {
+        outcome: { ok: true, balance: wallet.balance, transaction: { ...existingTx }, duplicate: true },
+        dirty: false,
+      };
+    }
+  }
+
+  const nextBalance = wallet.balance + input.amount;
+  if (nextBalance < 0) {
+    return {
+      outcome: { ok: false, balance: wallet.balance, transaction: null, duplicate: false, reason: 'NEGATIVE_BALANCE_FORBIDDEN' },
+      dirty: false,
+    };
+  }
+
+  const tx: CoinWalletTransaction = {
+    transactionId: makeTxId('tx_adj'),
+    userId: input.userId,
+    sessionId: `manual_${input.idempotencyKey}`,
+    idempotencyKey: input.idempotencyKey,
+    type: 'manual_adjustment',
+    amount: input.amount,
+    balanceAfter: nextBalance,
+    milestoneName: `Manual Adjustment: ${input.reason.trim().slice(0, 80)}`,
+    configVersion: config.configVersion,
+    approvalStatus: config.approvalStatus,
+    createdAtMs: nowMs,
+    metadata: {
+      operatorId: input.operatorId.trim().slice(0, 64),
+      reason: input.reason.trim().slice(0, 160),
+    },
+  };
+
+  wallet.balance = nextBalance;
+  appendWalletTransaction(wallet, tx);
+  state.idempotency[idemKey] = [tx.transactionId];
+
+  return {
+    outcome: { ok: true, balance: wallet.balance, transaction: { ...tx }, duplicate: false },
+    dirty: true,
+  };
+}
+
+function reconcileUserLedgerInState(
+  state: PersistedWalletState,
+  userId: string
+): LedgerReconciliationResult {
+  const wallet = normalizeUserWallet(state.users[userId]);
+  const activeSum = wallet.transactions.reduce((sum, tx) => sum + tx.amount, 0);
+  const ledgerSum = wallet.archivedLedgerSum + activeSum;
+  const discrepancy = wallet.balance - ledgerSum;
+  return {
+    ok: discrepancy === 0 && wallet.balance >= 0,
+    userId,
+    balance: wallet.balance,
+    ledgerSum,
+    discrepancy,
+    transactionCount: wallet.transactions.length,
+  };
+}
+
+function reconcileAllLedgersInState(state: PersistedWalletState): {
+  ok: boolean;
+  checkedUsers: number;
+  mismatches: LedgerReconciliationResult[];
+} {
+  const userIds = Object.keys(state.users);
+  const mismatches: LedgerReconciliationResult[] = [];
+  for (const uid of userIds) {
+    const r = reconcileUserLedgerInState(state, uid);
+    if (!r.ok) {
+      mismatches.push(r);
+    }
+  }
+  return {
+    ok: mismatches.length === 0,
+    checkedUsers: userIds.length,
+    mismatches,
   };
 }
 
@@ -889,6 +1382,12 @@ export class MemoryCoinWalletStore implements DurableCoinWalletStore {
     return creditVerifiedMilestonesInState(this.state, input, this.config).outcome;
   }
 
+  creditCombinedSessionRewardsAtomically(
+    input: CreditCombinedSessionRewardsInput
+  ): CreditCombinedSessionRewardsOutcome {
+    return creditCombinedSessionRewardsInState(this.state, input, this.config).outcome;
+  }
+
   creditProgramRewardAtomically(
     input: CreditProgramRewardInput
   ): CreditProgramRewardOutcome {
@@ -911,6 +1410,18 @@ export class MemoryCoinWalletStore implements DurableCoinWalletStore {
     nowMs?: number;
   }): { balance: number; transaction: CoinWalletTransaction } {
     return refundReviveInState(this.state, params, this.config);
+  }
+
+  recordManualAdjustmentAtomically(input: ManualAdjustmentInput): ManualAdjustmentOutcome {
+    return recordManualAdjustmentInState(this.state, input, this.config).outcome;
+  }
+
+  reconcileUserLedger(userId: string): LedgerReconciliationResult {
+    return reconcileUserLedgerInState(this.state, userId);
+  }
+
+  reconcileAllLedgers(): { ok: boolean; checkedUsers: number; mismatches: LedgerReconciliationResult[] } {
+    return reconcileAllLedgersInState(this.state);
   }
 }
 
@@ -1013,8 +1524,9 @@ export class FileBackedCoinWalletStore implements DurableCoinWalletStore {
       }
 
       return { version: 2, users, idempotency };
-    } catch {
-      return emptyWalletState();
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : 'parse_error';
+      throw new StoreCorruptionError('CoinWalletStore', this.filePath, detail);
     }
   }
 
@@ -1057,6 +1569,15 @@ export class FileBackedCoinWalletStore implements DurableCoinWalletStore {
     });
   }
 
+  creditCombinedSessionRewardsAtomically(
+    input: CreditCombinedSessionRewardsInput
+  ): CreditCombinedSessionRewardsOutcome {
+    return this.withExclusiveTransaction((state) => {
+      const { outcome, dirty } = creditCombinedSessionRewardsInState(state, input, this.config);
+      return { result: outcome, dirty };
+    });
+  }
+
   creditProgramRewardAtomically(
     input: CreditProgramRewardInput
   ): CreditProgramRewardOutcome {
@@ -1090,6 +1611,27 @@ export class FileBackedCoinWalletStore implements DurableCoinWalletStore {
     return this.withExclusiveTransaction((state) => ({
       result: refundReviveInState(state, params, this.config),
       dirty: true,
+    }));
+  }
+
+  recordManualAdjustmentAtomically(input: ManualAdjustmentInput): ManualAdjustmentOutcome {
+    return this.withExclusiveTransaction((state) => {
+      const { outcome, dirty } = recordManualAdjustmentInState(state, input, this.config);
+      return { result: outcome, dirty };
+    });
+  }
+
+  reconcileUserLedger(userId: string): LedgerReconciliationResult {
+    return this.withExclusiveTransaction((state) => ({
+      result: reconcileUserLedgerInState(state, userId),
+      dirty: false,
+    }));
+  }
+
+  reconcileAllLedgers(): { ok: boolean; checkedUsers: number; mismatches: LedgerReconciliationResult[] } {
+    return this.withExclusiveTransaction((state) => ({
+      result: reconcileAllLedgersInState(state),
+      dirty: false,
     }));
   }
 }

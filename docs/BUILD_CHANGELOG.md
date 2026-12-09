@@ -207,3 +207,28 @@ Extends the verified v2.0 baseline with server-authoritative daily engagement an
   - Created isolated, ErrorBoundary-wrapped `ActiveGameCricketTicker` mounted in a reserved strip above the gameplay board in `src/App.tsx` (zero overlap, zero game-engine dependency, non-interrupting Series → Match selector, score-only flash with deduplication, provider-confirmed events only, reconnect burst suppression, and strict `OFFLINE`/`LAST UPDATED` labels).
 - **WS-00 / WS-07 Governance, Telemetry & Data Portability (`GOV-001`–`GOV-009`)**:
   - Added `src/config/governanceConfig.ts`, `GET /api/ops/usage` (usage + 1x/5x/10x illustrative cost/free-tier scenarios), `GET /api/account/export` + JSON export UI in `ProfileModal.tsx`, and `docs/V24_TRACEABILITY_AND_GOVERNANCE.md`.
+
+---
+
+## v2.5 Release Notes — Verified-Score Reward Settlement Outbox, Repeatable Retention Rewards & Live Ops Hardening (`2.5.0-rc1`)
+
+- **FIX-001 / DEV-055 — Authoritative Verified-Score Reward Settlement Outbox**:
+  - Created `src/server/rewardSettlementStore.ts` (`MemoryRewardSettlementStore`, `FileBackedRewardSettlementStore`, `RewardSettlementService`) persisting immutable settlement intents keyed by `userId:sessionId:policyVersion` directly inside `POST /api/sessions/verify`.
+  - Extended `src/server/antiCheat.ts` (`replaySeededPlacements` & `VerificationResult`) with backend-verifiable terminal-state detection (`topOutDetected`, `sprintObjectiveCompleted`, `terminalStateVerified`, `terminalReason`, `piecesProcessed`, `wallClockMs`).
+  - Exposed `GET /api/wallet/settlements`, `POST /api/wallet/settlements/reconcile`, `POST /api/wallet/manual-adjustment`, and `GET /api/ops/reconciliation` in `server.ts`.
+- **FIX-002 / DEV-057 — Durable Client Settlement Outbox & Reconciliation**:
+  - Added `reconcile_reward_settlement` job handling and `PendingRewardSettlementRecord` persistence in `src/storage/indexedDb.ts`, `src/sync/syncQueue.ts`, and `src/services/cloudService.ts`, reusing the original `idempotencyKey` and reconciling on launch, foreground (`visibilitychange`), reconnect, and score sync without discarding pending entries until terminal confirmation.
+- **FIX-003 / DEV-056 — Combined Atomic Retention + Milestone Wallet Calculation**:
+  - Added `GameplayRetentionPolicy` & `ILLUSTRATIVE_RETENTION_POLICY` in `src/config/coinEconomyConfig.ts` and `creditCombinedSessionRewardsAtomically`, `recordManualAdjustmentAtomically`, `reconcileUserLedger`, and `reconcileAllLedgers` in `src/server/coinWalletStore.ts`.
+- **FIX-004 / DEV-058 — Fail-Closed Production Configuration Gate**:
+  - Added `evaluateProductionCoinIssuanceGate` so `NODE_ENV=production` refuses illustrative/unapproved coin payouts safely while preserving gameplay and verified score submission; retained `Asia/Kolkata` timezone defaults.
+- **FIX-005 — Wallet UI & Error-State Truthfulness (`AT-UI-001`–`AT-UI-004`)**:
+  - Upgraded `src/components/GameOverModal.tsx`, `src/components/ProgressionHubModal.tsx`, and `src/App.tsx` with explicit `pending`, `credited`, `no_reward_eligible`, and `rejected` states, visible `Reconcile` controls, recoverable Live Ops error banners, and stale-balance preservation (never resetting to zero on fetch failure).
+- **FIX-006 / DEV-059 — Live Ops & Wallet Persistence Corruption Observability**:
+  - Added `StoreCorruptionError` (`src/server/durableStorageConfig.ts`) across `FileBackedLiveOpsStore`, `FileBackedCoinWalletStore`, and `FileBackedRewardSettlementStore` so corrupt persisted JSON returns `503 STORE_CORRUPTED` + triggers an operational health alert rather than silently wiping player state.
+- **FIX-007 / DEV-058 — Guest Exclusion & Verified Account Enforcement (`PO-010`)**:
+  - Added `evaluateVerifiedAccountEligibility`, `requireVerifiedAccount`, and `requireAdminOperator` in `src/server/security.ts`, enforcing signed-in verified non-anonymous accounts on all coin-bearing APIs and blocking guest coin accrual or retroactive guest coin migration.
+- **DEV-075 / DEV-076 / Section 41 — Acceptance Suite, Telemetry & Economy Simulation**:
+  - Added `tests/v25RewardSettlementAndLiveOps.test.ts`, privacy-minimized reward telemetry & health alerts in `src/server/observability.ts`, 1x/5x/10x `simulateDailyCoinEconomy` in `src/config/coinEconomyConfig.ts`, and `docs/V25_REWARD_SETTLEMENT_AND_TRACEABILITY.md`.
+- **Protected Core Gameplay**: `src/utils/tetrisLogic.ts` remains completely untouched.
+

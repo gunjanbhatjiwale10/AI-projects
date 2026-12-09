@@ -384,6 +384,85 @@ export async function requireAuth(
   }
 }
 
+export interface VerifiedAccountCheckResult {
+  eligible: boolean;
+  reason: 'AUTH_REQUIRED' | 'GUEST_NOT_ELIGIBLE' | 'ACCOUNT_EMAIL_UNVERIFIED' | null;
+}
+
+/**
+ * FIX-007 / PO-010 / AT-RWD-018 / AT-RWD-019:
+ * Wallet, reward settlement, and coin-bearing Live Ops endpoints require a verified,
+ * non-anonymous signed-in account. Guests and unverified accounts are explicitly rejected.
+ */
+export function evaluateVerifiedAccountEligibility(
+  user?: DecodedIdToken
+): VerifiedAccountCheckResult {
+  if (!user?.uid) {
+    return { eligible: false, reason: 'AUTH_REQUIRED' };
+  }
+  const provider = user.firebase?.sign_in_provider;
+  if (provider === 'anonymous') {
+    return { eligible: false, reason: 'GUEST_NOT_ELIGIBLE' };
+  }
+  if (user.email_verified !== true) {
+    return { eligible: false, reason: 'ACCOUNT_EMAIL_UNVERIFIED' };
+  }
+  return { eligible: true, reason: null };
+}
+
+export function requireVerifiedAccount(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) {
+  const check = evaluateVerifiedAccountEligibility(req.user);
+  if (!check.eligible) {
+    auditSecurityEvent('verified_account_required_rejected', {
+      uid: req.user?.uid,
+      path: req.path,
+      reason: check.reason || 'UNVERIFIED',
+    });
+    const status = check.reason === 'AUTH_REQUIRED' ? 401 : 403;
+    const message =
+      check.reason === 'GUEST_NOT_ELIGIBLE'
+        ? 'Guest accounts cannot hold a wallet or earn Gold Coins. Sign in with a verified account.'
+        : check.reason === 'ACCOUNT_EMAIL_UNVERIFIED'
+        ? 'Please verify your account email before earning or spending Gold Coins.'
+        : 'Authentication required.';
+    return res.status(status).json({
+      ok: false,
+      reason: check.reason,
+      error: message,
+    });
+  }
+  return next();
+}
+
+/**
+ * TR-006 / Section 41: Privileged operator guard backed by Firebase custom claims
+ * (`admin === true` or `role === 'admin'`). Never uses hard-coded administrator emails.
+ */
+export function requireAdminOperator(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) {
+  const user = req.user as (DecodedIdToken & { admin?: boolean; role?: string }) | undefined;
+  const isAdmin = Boolean(user?.uid && (user.admin === true || user.role === 'admin'));
+  if (!isAdmin) {
+    auditSecurityEvent('admin_operator_denied', {
+      uid: user?.uid,
+      path: req.path,
+    });
+    return res.status(403).json({
+      ok: false,
+      reason: 'ADMIN_ROLE_REQUIRED',
+      error: 'Privileged administrator authorization is required.',
+    });
+  }
+  return next();
+}
+
 /**
  * Structured security audit logger (never logs tokens, passwords, or secrets)
  */

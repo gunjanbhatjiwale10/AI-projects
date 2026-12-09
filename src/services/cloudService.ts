@@ -104,6 +104,29 @@ export interface ClientCoinWallet {
   configVersion: string;
   approvalStatus: 'illustrative_unapproved' | 'approved_production';
   freeToPlayPolicy: FreeToPlayPolicy;
+  pendingSettlementCount?: number;
+}
+
+export type ClientRewardSettlementSummary =
+  import('../server/rewardSettlementStore').RewardSettlementPublicSummary;
+
+export interface WalletFetchResult {
+  ok: boolean;
+  wallet: ClientCoinWallet | null;
+  error?: string;
+  status?: number;
+  corrupted?: boolean;
+}
+
+export interface ReconcileSettlementApiResponse {
+  ok: boolean;
+  settlement?: ClientRewardSettlementSummary;
+  settlements?: ClientRewardSettlementSummary[];
+  reconciledCount?: number;
+  remainingPendingCount?: number;
+  wallet?: ClientCoinWallet;
+  reason?: string;
+  error?: string;
 }
 
 export interface ClientCoinRewardResponse {
@@ -161,6 +184,7 @@ export interface OfficialLeaderboardPage {
 export interface VerifiedScoreSubmissionResponse extends VerificationResult {
   newlyUnlockedAchievements?: AchievementProgressView[];
   updatedPersonalBestGhost?: boolean;
+  rewardSettlement?: ClientRewardSettlementSummary;
 }
 
 export interface ClaimRewardApiResponse {
@@ -1029,11 +1053,15 @@ export async function startCompetitiveSession(
   }
 }
 
-export async function fetchCoinWallet(): Promise<ClientCoinWallet | null> {
+export async function fetchCoinWalletWithStatus(): Promise<WalletFetchResult> {
   const endpoint = resolveApiUrl('/api/wallet');
-  if (!endpoint) return null;
+  if (!endpoint) {
+    return { ok: false, wallet: null, error: 'Wallet service unavailable offline.' };
+  }
   const token = await getActiveIdToken();
-  if (!token) return null;
+  if (!token) {
+    return { ok: false, wallet: null, status: 401, error: 'Verified sign-in required for Gold Coin wallet.' };
+  }
 
   try {
     const res = await fetch(endpoint, {
@@ -1042,10 +1070,110 @@ export async function fetchCoinWallet(): Promise<ClientCoinWallet | null> {
         Authorization: `Bearer ${token}`,
       },
     });
-    if (!res.ok) return null;
-    return (await res.json()) as ClientCoinWallet;
+    const body = (await res.json().catch(() => null)) as
+      | (ClientCoinWallet & { error?: string; code?: string; reason?: string })
+      | null;
+    if (!res.ok || !body || typeof body.balance !== 'number') {
+      return {
+        ok: false,
+        wallet: null,
+        status: res.status,
+        corrupted: body?.code === 'STORE_CORRUPTED',
+        error: body?.error || `Unable to refresh wallet (HTTP ${res.status}).`,
+      };
+    }
+    return { ok: true, wallet: body, status: res.status };
   } catch {
-    return null;
+    return {
+      ok: false,
+      wallet: null,
+      error: 'Network error while refreshing wallet. Showing last confirmed balance.',
+    };
+  }
+}
+
+export async function fetchCoinWallet(): Promise<ClientCoinWallet | null> {
+  const result = await fetchCoinWalletWithStatus();
+  return result.ok ? result.wallet : null;
+}
+
+export async function reconcileRewardSettlementApi(params?: {
+  sessionId?: string;
+  idempotencyKey?: string;
+}): Promise<ReconcileSettlementApiResponse> {
+  const endpoint = resolveApiUrl('/api/wallet/settlements/reconcile');
+  if (!endpoint) {
+    return { ok: false, error: 'Backend server unavailable offline.' };
+  }
+  const token = await getActiveIdToken();
+  if (!token) {
+    return { ok: false, error: 'Verified sign-in required to reconcile pending rewards.' };
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(params || {}),
+    });
+    const data = (await res.json().catch(() => null)) as ReconcileSettlementApiResponse | null;
+    if (!res.ok || !data) {
+      return {
+        ok: false,
+        reason: data?.reason,
+        error: data?.error || `Settlement reconciliation failed (HTTP ${res.status}).`,
+      };
+    }
+    return data;
+  } catch {
+    return { ok: false, error: 'Network error while reconciling pending rewards.' };
+  }
+}
+
+export async function fetchPendingSettlementsApi(): Promise<{
+  ok: boolean;
+  pendingCount: number;
+  settlements: ClientRewardSettlementSummary[];
+  error?: string;
+}> {
+  const endpoint = resolveApiUrl('/api/wallet/settlements');
+  if (!endpoint) {
+    return { ok: false, pendingCount: 0, settlements: [], error: 'Backend unavailable.' };
+  }
+  const token = await getActiveIdToken();
+  if (!token) {
+    return { ok: false, pendingCount: 0, settlements: [], error: 'Sign-in required.' };
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      pendingCount?: number;
+      settlements?: ClientRewardSettlementSummary[];
+      error?: string;
+    } | null;
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        pendingCount: 0,
+        settlements: [],
+        error: data?.error || `Unable to load pending settlements (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      pendingCount: data.pendingCount ?? 0,
+      settlements: Array.isArray(data.settlements) ? data.settlements : [],
+    };
+  } catch {
+    return { ok: false, pendingCount: 0, settlements: [], error: 'Network error loading settlements.' };
   }
 }
 
@@ -1432,22 +1560,77 @@ export type ClientClaimLiveOpsResult = import('../server/liveOpsStore').ClaimLiv
   error?: string;
 };
 
-export async function fetchLiveOpsSnapshot(): Promise<ClientLiveOpsSnapshot | null> {
+export interface LiveOpsFetchResult {
+  ok: boolean;
+  snapshot: ClientLiveOpsSnapshot | null;
+  error?: string;
+  status?: number;
+  corrupted?: boolean;
+}
+
+/**
+ * FIX-006 / AT-LO-003 / AT-LO-004:
+ * Distinguishes API failure, malformed payload, and persisted store corruption from valid
+ * zero-progress state so the Progression Hub never silently renders false zero progress.
+ */
+export async function fetchLiveOpsSnapshotWithStatus(): Promise<LiveOpsFetchResult> {
   const endpoint = resolveApiUrl('/api/liveops');
-  if (!endpoint) return null;
+  if (!endpoint) {
+    return { ok: false, snapshot: null, error: 'Live Ops service is unavailable offline.' };
+  }
   const token = await getActiveIdToken();
-  if (!token) return null;
+  if (!token) {
+    return { ok: false, snapshot: null, status: 401, error: 'Sign in required to load Daily Rewards.' };
+  }
 
   try {
     const res = await fetch(endpoint, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) return null;
-    return (await res.json()) as ClientLiveOpsSnapshot;
+    const raw = (await res.json().catch(() => null)) as
+      | (ClientLiveOpsSnapshot & { error?: string; code?: string })
+      | null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        snapshot: null,
+        status: res.status,
+        corrupted: raw?.code === 'STORE_CORRUPTED',
+        error:
+          raw?.error ||
+          (res.status === 503
+            ? 'Daily Rewards data is under recovery; progress was not reset.'
+            : `Unable to load Daily Rewards (HTTP ${res.status}).`),
+      };
+    }
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      !raw.luckyDraw ||
+      !raw.streak ||
+      !Array.isArray(raw.treasureTrail)
+    ) {
+      return {
+        ok: false,
+        snapshot: null,
+        status: res.status,
+        error: 'Received malformed Daily Rewards response from server. Tap Retry to refresh.',
+      };
+    }
+    return { ok: true, snapshot: raw, status: res.status };
   } catch {
-    return null;
+    return {
+      ok: false,
+      snapshot: null,
+      error: 'Unable to reach Daily Rewards service right now. Tap Retry once reconnected.',
+    };
   }
+}
+
+export async function fetchLiveOpsSnapshot(): Promise<ClientLiveOpsSnapshot | null> {
+  const result = await fetchLiveOpsSnapshotWithStatus();
+  return result.ok ? result.snapshot : null;
 }
 
 export async function spinDailyLuckyDrawApi(

@@ -15,6 +15,7 @@ import {
   clearLinesFromMatrix,
   createEmptyBoard,
   findCompletedLines,
+  getSpawnPosition,
   isTSpinMove,
   isValidPosition,
   lockPieceToMatrix,
@@ -124,6 +125,11 @@ export interface VerificationResult {
   quads?: number;
   tSpins?: number;
   maxCombo?: number;
+  /** v2.5 Section 37.2: Backend-verifiable terminal state & replay facts */
+  piecesProcessed?: number;
+  terminalStateVerified?: boolean;
+  terminalReason?: 'top_out' | 'sprint_complete' | 'ultra_timeout' | 'none';
+  wallClockMs?: number;
 }
 
 export interface ReplaySimulationResult {
@@ -136,6 +142,11 @@ export interface ReplaySimulationResult {
   tSpins?: number;
   maxCombo?: number;
   reviveApplied?: boolean;
+  /** True when the next 7-bag piece cannot spawn on the reconstructed board (genuine top-out) */
+  topOutDetected?: boolean;
+  /** True when Sprint 40L reaches >= 40 verified lines */
+  sprintObjectiveCompleted?: boolean;
+  lastPlacementElapsedMs?: number;
   reasonCodes: string[];
 }
 
@@ -443,13 +454,19 @@ export function replaySeededPlacements(
   }
 
   if (reviveAtSeq !== undefined && reviveAtSeq === placements.length && !reviveApplied) {
-    applyDeterministicReviveRecovery(
+    const recovery = applyDeterministicReviveRecovery(
       board,
       activeType,
       options?.clearTopOccupiedRows ?? COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows
     );
+    board = recovery.board;
     reviveApplied = true;
   }
+
+  // v2.5 Section 37.2: Backend-verifiable terminal state from reconstructed board + next deterministic piece
+  const nextSpawnPos = getSpawnPosition(activeType);
+  const topOutDetected = !isValidPosition(board, activeType, 0, nextSpawnPos);
+  const sprintObjectiveCompleted = mode === 'sprint' && totalLines >= 40;
 
   return {
     valid: true,
@@ -461,6 +478,9 @@ export function replaySeededPlacements(
     tSpins,
     maxCombo,
     reviveApplied,
+    topOutDetected,
+    sprintObjectiveCompleted,
+    lastPlacementElapsedMs: prevElapsed >= 0 ? prevElapsed : 0,
     reasonCodes: [],
   };
 }
@@ -741,6 +761,9 @@ export class CompetitiveSessionManager {
     let authoritativeQuads = 0;
     let authoritativeTSpins = 0;
     let authoritativeMaxCombo = 0;
+    let authoritativePiecesProcessed = 0;
+    let replayTopOutDetected = false;
+    let replaySprintComplete = false;
     let replayVerified = false;
 
     // 2b. Mandatory deterministic seeded board replay for ranked online sessions (BR-004, SEC-A04, SEC-A05)
@@ -786,6 +809,9 @@ export class CompetitiveSessionManager {
       authoritativeQuads = replay.quads ?? 0;
       authoritativeTSpins = replay.tSpins ?? 0;
       authoritativeMaxCombo = replay.maxCombo ?? 0;
+      authoritativePiecesProcessed = replay.piecesProcessed;
+      replayTopOutDetected = Boolean(replay.topOutDetected);
+      replaySprintComplete = Boolean(replay.sprintObjectiveCompleted);
 
       if (input.events.length > 0 && replay.score !== recomputed.score) {
         reasonCodes.push('REPLAY_SCORE_MISMATCH');
@@ -807,6 +833,9 @@ export class CompetitiveSessionManager {
         authoritativeQuads = replay.quads ?? 0;
         authoritativeTSpins = replay.tSpins ?? 0;
         authoritativeMaxCombo = replay.maxCombo ?? 0;
+        authoritativePiecesProcessed = replay.piecesProcessed;
+        replayTopOutDetected = Boolean(replay.topOutDetected);
+        replaySprintComplete = Boolean(replay.sprintObjectiveCompleted);
       } else {
         reasonCodes.push(...replay.reasonCodes);
       }
@@ -884,6 +913,19 @@ export class CompetitiveSessionManager {
         })
       : 'flagged_unverified';
 
+    const serverElapsedMs = activeSession ? Math.max(0, nowMs - activeSession.startedAtMs) : 0;
+    const ultraObjectiveCompleted =
+      input.mode === 'ultra' && safeElapsedMs >= 119_500 && serverElapsedMs >= 115_000;
+    const terminalReason: 'top_out' | 'sprint_complete' | 'ultra_timeout' | 'none' =
+      replaySprintComplete
+        ? 'sprint_complete'
+        : ultraObjectiveCompleted
+        ? 'ultra_timeout'
+        : replayTopOutDetected
+        ? 'top_out'
+        : 'none';
+    const terminalStateVerified = terminalReason !== 'none';
+
     const result: VerificationResult = {
       accepted: true,
       validationStatus,
@@ -903,6 +945,10 @@ export class CompetitiveSessionManager {
       quads: authoritativeQuads,
       tSpins: authoritativeTSpins,
       maxCombo: authoritativeMaxCombo,
+      piecesProcessed: authoritativePiecesProcessed,
+      terminalStateVerified,
+      terminalReason,
+      wallClockMs: serverElapsedMs,
     };
 
     this.store.saveIdempotencyReceipt(idemCompositeKey, result, nowMs);

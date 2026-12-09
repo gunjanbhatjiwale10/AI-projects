@@ -10,7 +10,11 @@ import { GameMode, GameStats, UserProfile } from '../types/tetris';
 import type { Badge } from '../types/challenge';
 import { getSavedPlayerName, setSavedPlayerName, checkIsHighScore } from '../utils/leaderboard';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
-import type { ClientCoinRewardResponse, ClientMilestoneStatus } from '../services/cloudService';
+import type {
+  ClientCoinRewardResponse,
+  ClientMilestoneStatus,
+  ClientRewardSettlementSummary,
+} from '../services/cloudService';
 import type { AchievementProgressView } from '../server/progressionStore';
 import type { ProgressionTab } from './ProgressionHubModal';
 import {
@@ -27,6 +31,7 @@ import {
   Sparkles,
   AlertCircle,
   Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { PixelAvatar } from './PixelAvatar';
@@ -47,9 +52,14 @@ interface GameOverModalProps {
   onSaveScoreAndOpenLeaderboard: (playerName: string) => void;
   isAuthenticated?: boolean;
   walletBalance?: number | null;
+  walletStale?: boolean;
   walletMilestones?: ClientMilestoneStatus[];
   reviveCostCoins?: number;
   coinReward?: ClientCoinRewardResponse | null;
+  rewardSettlement?: ClientRewardSettlementSummary | null;
+  pendingSettlementCount?: number;
+  reconcilingReward?: boolean;
+  onReconcileReward?: () => void;
   canRevive?: boolean;
   reviveUsed?: boolean;
   reviveTransactionId?: string | null;
@@ -79,9 +89,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onSaveScoreAndOpenLeaderboard,
   isAuthenticated = false,
   walletBalance = null,
+  walletStale = false,
   walletMilestones = [],
   reviveCostCoins = COIN_ECONOMY_CONFIG.reviveCostCoins,
   coinReward = null,
+  rewardSettlement = null,
+  pendingSettlementCount = 0,
+  reconcilingReward = false,
+  onReconcileReward,
   canRevive = false,
   reviveUsed = false,
   reviveTransactionId = null,
@@ -270,7 +285,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         </div>
 
-        {/* Free-to-Play Milestone Gold Coin Wallet (v1.6: FE-015..FE-018) */}
+        {/* Free-to-Play Milestone & Gameplay Retention Gold Coin Wallet (v1.6 + v2.5 FIX-005 / AT-UI-001..004) */}
         <div className="w-full p-3 rounded-xl bg-slate-950/70 border border-amber-500/25 my-2 text-left">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
@@ -278,19 +293,116 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               <span>Gold Coin Wallet · Free-to-Play</span>
             </span>
             {isAuthenticated && walletBalance !== null ? (
-              <span className="text-xs font-mono font-bold text-amber-300 tabular-nums">
-                Balance: {walletBalance.toLocaleString()} Coins
+              <span className="text-xs font-mono font-bold text-amber-300 tabular-nums flex items-center gap-1.5">
+                <span>Balance: {walletBalance.toLocaleString()} Coins</span>
+                {walletStale && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200">
+                    Stale / Offline
+                  </span>
+                )}
+              </span>
+            ) : isAuthenticated ? (
+              <span className="text-[10px] font-mono text-amber-200/80">
+                {walletStale ? 'Wallet Offline (Retry)' : 'Syncing Balance...'}
               </span>
             ) : (
-              <span className="text-[10px] font-mono text-slate-400">Account Required</span>
+              <span className="text-[10px] font-mono text-slate-400">Signed-In Only</span>
             )}
           </div>
 
           {isAuthenticated ? (
             mode === 'zen' && !COIN_ECONOMY_CONFIG.zenCoinEligible ? (
               <p className="text-[11px] text-slate-400 mt-1.5 font-mono">
-                Zen practice sessions do not award Gold Coins.
+                Zen practice sessions are unranked and do not award Gold Coins.
               </p>
+            ) : rewardSettlement?.status === 'pending' ? (
+              /* AT-UI-001: Pending state never claims coins are credited yet */
+              <div className="mt-2 p-2 rounded-lg bg-amber-500/10 border border-amber-400/30 space-y-1.5 text-[11px] font-mono">
+                <div className="flex items-center justify-between gap-2 text-amber-300 font-bold">
+                  <span className="flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Reward Settlement Pending</span>
+                  </span>
+                  {onReconcileReward && (
+                    <button
+                      type="button"
+                      disabled={reconcilingReward}
+                      onClick={onReconcileReward}
+                      className="px-2 py-0.5 rounded bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${reconcilingReward ? 'animate-spin' : ''}`} />
+                      <span>Retry / Reconcile</span>
+                    </button>
+                  )}
+                </div>
+                <p className="text-[10px] text-amber-100/85">
+                  Your verified run is saved safely. Coins will appear here once the server wallet confirms the transaction.
+                </p>
+              </div>
+            ) : rewardSettlement?.status === 'credited' ? (
+              /* AT-UI-002: Confirmed credit with retention + milestone breakdown and authoritative balance */
+              <div className="mt-2 space-y-1.5 text-[11px] font-mono">
+                <div className="flex items-center justify-between text-emerald-400 font-bold">
+                  <span>
+                    Verified Rewards {rewardSettlement.duplicate ? '(Already Credited)' : 'Credited'}
+                  </span>
+                  <span>+{rewardSettlement.creditedCoins} Coins</span>
+                </div>
+                <div className="divide-y divide-slate-800/80 border-t border-slate-800/80 pt-1">
+                  {rewardSettlement.retentionCoins > 0 && (
+                    <div className="py-1 flex items-center justify-between gap-2 text-slate-100">
+                      <span className="font-semibold">Verified Gameplay Retention Reward</span>
+                      <span className="text-amber-300 font-bold shrink-0">
+                        +{rewardSettlement.retentionCoins} Coins
+                      </span>
+                    </div>
+                  )}
+                  {rewardSettlement.awardedMilestones.map((ms) => (
+                    <div key={ms.transactionId} className="py-1 flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between gap-2 text-slate-100">
+                        <span className="font-semibold">{ms.name}</span>
+                        <span className="text-amber-300 font-bold shrink-0">+{ms.coins} Coins</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {ms.rewardClass === 'one_time_account' ? 'One-time account' : 'Repeatable'}
+                        {' · '}
+                        {ms.nextEligibilityLabel}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : rewardSettlement &&
+              (rewardSettlement.status === 'no_reward_eligible' ||
+                rewardSettlement.status === 'rejected') ? (
+              /* AT-UI-003: Ineligible/rejected state shows explicit actionable reason without false success */
+              <div className="mt-2 space-y-1 text-[11px] font-mono">
+                <div className="flex items-center justify-between text-slate-300 font-semibold">
+                  <span>
+                    {rewardSettlement.status === 'rejected'
+                      ? 'Reward Verification Rejected'
+                      : 'No Coin Reward Earned This Run'}
+                  </span>
+                  <span className="text-slate-400">+0 Coins</span>
+                </div>
+                <p className="text-[10px] text-amber-200/90">
+                  {rewardSettlement.reasonCodes.includes('ACCOUNT_EMAIL_UNVERIFIED')
+                    ? 'Verify your account email before earning Gold Coins.'
+                    : rewardSettlement.reasonCodes.includes('UNAPPROVED_PRODUCTION_ECONOMY_CONFIG')
+                    ? 'Coin issuance is currently disabled pending approved production economy settings.'
+                    : rewardSettlement.reasonCodes.includes('DAILY_RETENTION_COUNT_CAP_REACHED') ||
+                      rewardSettlement.reasonCodes.includes('DAILY_RETENTION_COIN_CAP_REACHED') ||
+                      rewardSettlement.reasonCodes.includes('COMBINED_DAILY_CAP_REACHED')
+                    ? 'Daily coin earning cap reached for today (resets at 00:00 IST).'
+                    : rewardSettlement.reasonCodes.includes('BELOW_MIN_VERIFIED_PLACEMENTS') ||
+                      rewardSettlement.reasonCodes.includes('BELOW_MIN_VERIFIED_DURATION') ||
+                      rewardSettlement.reasonCodes.includes('TERMINAL_STATE_NOT_VERIFIED')
+                    ? 'Complete a qualifying ranked session meeting minimum verified moves and active play time to earn retention coins.'
+                    : rewardSettlement.reasonCodes.includes('ZEN_NOT_COIN_ELIGIBLE')
+                    ? 'Zen mode is unranked and does not award Gold Coins.'
+                    : 'No retention or new milestone reward qualified for this session.'}
+                </p>
+              </div>
             ) : coinReward?.ok ? (
               <div className="mt-2 space-y-1.5 text-[11px] font-mono">
                 {awardedMilestones.length > 0 ? (
@@ -339,12 +451,26 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               </div>
             ) : coinReward && !coinReward.ok ? (
               <p className="text-[11px] text-amber-300/90 mt-1.5 font-mono">
-                {coinReward.error || 'Verified seeded replay is required to earn milestone coins.'}
+                {coinReward.error || 'Verified seeded replay is required to earn Gold Coins.'}
               </p>
             ) : (
-              <p className="text-[11px] text-slate-400 mt-1.5 font-mono">
-                Play an online verified session to earn Gold Coins via gameplay milestones.
-              </p>
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
+                <span>
+                  {pendingSettlementCount > 0
+                    ? `${pendingSettlementCount} pending reward settlement(s) queued for verification.`
+                    : 'Submitting verified run for retention & milestone reward settlement...'}
+                </span>
+                {pendingSettlementCount > 0 && onReconcileReward && (
+                  <button
+                    type="button"
+                    disabled={reconcilingReward}
+                    onClick={onReconcileReward}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[10px] font-bold shrink-0 cursor-pointer"
+                  >
+                    Reconcile
+                  </button>
+                )}
+              </div>
             )
           ) : (
             <p className="text-[11px] text-slate-400 mt-1.5 leading-snug">
@@ -352,7 +478,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             </p>
           )}
           <p className="text-[10px] font-mono text-slate-500 mt-1.5 pt-1 border-t border-slate-800/70">
-            Free-to-play policy: Gold Coins are earned strictly from server-verified milestones and are never sold.
+            Free-to-play policy: Gold Coins are earned strictly from verified gameplay &amp; milestones for signed-in accounts — never purchased.
           </p>
         </div>
 

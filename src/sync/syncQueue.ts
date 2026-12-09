@@ -20,7 +20,9 @@ import {
   idbGetAllSyncItems,
   idbGetKv,
   idbPutScore,
+  idbRemovePendingSettlement,
   idbRemoveSyncItem,
+  idbSavePendingSettlement,
   idbSetKv,
   idbUpdateSessionStatus,
   type QueuedScorePayload,
@@ -29,10 +31,13 @@ import {
   type SyncOutboxItem,
 } from '../storage/indexedDb';
 import {
+  reconcileRewardSettlementApi,
   syncCricketPreferencesToCloud,
   syncProfileToCloud,
   syncSettingsToCloud,
   verifyAndPersistCompetitiveScore,
+  type ClientCoinWallet,
+  type ClientRewardSettlementSummary,
 } from '../services/cloudService';
 import {
   refreshSignedOfflineBootstrap,
@@ -98,9 +103,17 @@ const MAX_PERMANENT_FAILURES = 25;
  * Dependency-ordered flush priority (FE-031):
  * Lower numbers flush first so signed config and competitive scores reconcile before profile/prefs.
  */
+export interface SettlementUpdateEvent {
+  settlement: ClientRewardSettlementSummary;
+  wallet?: ClientCoinWallet;
+}
+
+type SettlementListener = (event: SettlementUpdateEvent) => void;
+
 export const SYNC_JOB_PRIORITY: Record<SyncJobType, number> = {
   sync_config_bootstrap: 10,
   submit_score: 20,
+  reconcile_reward_settlement: 25,
   redeem_offline_lucky_draw: 30,
   sync_daily_challenge: 40,
   sync_profile: 50,
@@ -243,6 +256,7 @@ export async function checkApiReachability(timeoutMs = 3000): Promise<boolean> {
 
 class SyncQueueManager {
   private listeners = new Set<SyncListener>();
+  private settlementListeners = new Set<SettlementListener>();
   private isProcessing = false;
   private retryTimer: number | null = null;
   private initialized = false;
@@ -273,6 +287,15 @@ class SyncQueueManager {
       this.updateStatus({ online: false, apiReachable: false });
     });
 
+    // FIX-002: Reconcile pending score/reward settlements when returning to foreground
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.status.online) {
+          void this.probeAndMaybeAutoFlush();
+        }
+      });
+    }
+
     void Promise.all([
       idbGetKv<boolean>(KV_AUTO_SYNC_KEY),
       this.refreshPendingCount(),
@@ -300,6 +323,23 @@ class SyncQueueManager {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  subscribeSettlementUpdates(listener: SettlementListener): () => void {
+    this.settlementListeners.add(listener);
+    return () => {
+      this.settlementListeners.delete(listener);
+    };
+  }
+
+  private notifySettlementUpdate(event: SettlementUpdateEvent): void {
+    for (const listener of this.settlementListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber errors from sync queue processing
+      }
+    }
   }
 
   getStatus(): SyncStatusSnapshot {
@@ -435,11 +475,58 @@ class SyncQueueManager {
   }
 
   async enqueueScoreSubmission(scorePayload: QueuedScorePayload): Promise<string> {
+    const uid = auth.currentUser?.uid;
+    if (uid && auth.currentUser?.emailVerified && scorePayload.mode !== 'zen') {
+      await idbSavePendingSettlement(uid, {
+        idempotencyKey: scorePayload.idempotencyKey,
+        sessionId: scorePayload.sessionId,
+        localScoreId: scorePayload.localScoreId,
+        mode: scorePayload.mode,
+        status: 'pending',
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      });
+    }
     return this.enqueue(
       'submit_score',
       scorePayload as unknown as Record<string, unknown>,
       scorePayload.idempotencyKey,
       { sessionId: scorePayload.localScoreId }
+    );
+  }
+
+  /**
+   * FIX-002: Enqueues a durable settlement reconciliation job using the ORIGINAL idempotencyKey.
+   * Never creates a new idempotencyKey for retries of the same session reward.
+   */
+  async enqueueRewardSettlementReconcile(params: {
+    sessionId?: string;
+    idempotencyKey: string;
+    localScoreId?: string;
+    mode: QueuedScorePayload['mode'];
+  }): Promise<string> {
+    const uid = auth.currentUser?.uid;
+    if (uid && auth.currentUser?.emailVerified) {
+      await idbSavePendingSettlement(uid, {
+        idempotencyKey: params.idempotencyKey,
+        sessionId: params.sessionId,
+        localScoreId: params.localScoreId,
+        mode: params.mode,
+        status: 'pending',
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      });
+    }
+    return this.enqueue(
+      'reconcile_reward_settlement',
+      {
+        sessionId: params.sessionId,
+        idempotencyKey: params.idempotencyKey,
+        localScoreId: params.localScoreId,
+        mode: params.mode,
+      },
+      `reconcile_${params.idempotencyKey}`,
+      { sessionId: params.localScoreId }
     );
   }
 
@@ -654,6 +741,52 @@ class SyncQueueManager {
           revived: Boolean(result.revived),
           reviveCount: result.reviveCount ?? 0,
           reviveTransactionId: result.reviveTransactionId,
+        });
+
+        // FIX-001 / FIX-002: Propagate verified-score reward settlement or schedule durable retry
+        const uid = auth.currentUser?.uid;
+        if (result.rewardSettlement) {
+          if (result.rewardSettlement.status === 'pending') {
+            await this.enqueueRewardSettlementReconcile({
+              sessionId: result.sessionId || payload.sessionId,
+              idempotencyKey: payload.idempotencyKey,
+              localScoreId: payload.localScoreId,
+              mode: payload.mode,
+            });
+          } else if (uid) {
+            await idbRemovePendingSettlement(uid, payload.idempotencyKey);
+          }
+          this.notifySettlementUpdate({ settlement: result.rewardSettlement });
+        } else if (uid && nextStatus !== 'verified') {
+          await idbRemovePendingSettlement(uid, payload.idempotencyKey);
+        }
+        break;
+      }
+      case 'reconcile_reward_settlement': {
+        const sessionId =
+          typeof item.payload.sessionId === 'string' ? item.payload.sessionId : undefined;
+        const originalIdempotencyKey =
+          typeof item.payload.idempotencyKey === 'string'
+            ? item.payload.idempotencyKey
+            : item.id.replace(/^reconcile_/, '');
+        const response = await reconcileRewardSettlementApi({
+          sessionId,
+          idempotencyKey: originalIdempotencyKey,
+        });
+        if (!response.ok || !response.settlement) {
+          throw new Error(response.error || 'Pending reward settlement not yet confirmed.');
+        }
+        // FIX-002: Never discard pending record until backend confirms a terminal settlement state
+        if (response.settlement.status === 'pending') {
+          throw new Error('Reward settlement is still pending backend wallet commit.');
+        }
+        const uid = auth.currentUser?.uid;
+        if (uid) {
+          await idbRemovePendingSettlement(uid, originalIdempotencyKey);
+        }
+        this.notifySettlementUpdate({
+          settlement: response.settlement,
+          wallet: response.wallet,
         });
         break;
       }

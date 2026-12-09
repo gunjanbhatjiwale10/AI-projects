@@ -28,6 +28,7 @@ export const STORE_PROVISIONAL_WALLET = 'provisionalWallet';
 export type SyncJobType =
   | 'sync_config_bootstrap'
   | 'submit_score'
+  | 'reconcile_reward_settlement'
   | 'redeem_offline_lucky_draw'
   | 'sync_profile'
   | 'sync_settings'
@@ -651,6 +652,57 @@ export async function migrateLegacyLocalStorageToIndexedDb(): Promise<{
     console.warn('Legacy storage migration encountered an issue:', err);
     return { migrated: false, scoreCount };
   }
+}
+
+export interface PendingRewardSettlementRecord {
+  idempotencyKey: string;
+  sessionId?: string;
+  localScoreId?: string;
+  mode: ScoreEntry['mode'];
+  status: 'pending' | 'credited' | 'no_reward_eligible' | 'rejected';
+  createdAtMs: number;
+  updatedAtMs: number;
+  creditedCoins?: number;
+  retentionCoins?: number;
+  milestoneCoins?: number;
+  reasonCodes?: string[];
+}
+
+function pendingSettlementKvKey(accountScope: string): string {
+  return `pending_reward_settlements_v25:${accountScope}`;
+}
+
+export async function idbGetPendingSettlements(
+  accountScope: string
+): Promise<PendingRewardSettlementRecord[]> {
+  if (!accountScope || accountScope === 'guest') return [];
+  const stored = await idbGetKv<PendingRewardSettlementRecord[]>(
+    pendingSettlementKvKey(accountScope)
+  );
+  return Array.isArray(stored) ? stored : [];
+}
+
+export async function idbSavePendingSettlement(
+  accountScope: string,
+  record: PendingRewardSettlementRecord
+): Promise<PendingRewardSettlementRecord[]> {
+  if (!accountScope || accountScope === 'guest') return [];
+  const existing = await idbGetPendingSettlements(accountScope);
+  const filtered = existing.filter((item) => item.idempotencyKey !== record.idempotencyKey);
+  const next = [record, ...filtered].slice(0, 50);
+  await idbSetKv(pendingSettlementKvKey(accountScope), next);
+  return next;
+}
+
+export async function idbRemovePendingSettlement(
+  accountScope: string,
+  idempotencyKey: string
+): Promise<PendingRewardSettlementRecord[]> {
+  if (!accountScope || accountScope === 'guest') return [];
+  const existing = await idbGetPendingSettlements(accountScope);
+  const next = existing.filter((item) => item.idempotencyKey !== idempotencyKey);
+  await idbSetKv(pendingSettlementKvKey(accountScope), next);
+  return next;
 }
 
 export function generateIdempotencyKey(prefix = 'op'): string {

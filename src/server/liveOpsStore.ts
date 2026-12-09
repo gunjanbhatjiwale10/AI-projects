@@ -16,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { resolveDurableStorePath } from './durableStorageConfig.ts';
+import { StoreCorruptionError, resolveDurableStorePath } from './durableStorageConfig.ts';
 import type { GameMode } from '../types/tetris.ts';
 import {
   COSMETIC_SHOP_CATALOGUE,
@@ -1841,19 +1841,37 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
     if (!fs.existsSync(this.filePath)) {
       return { version: 1, users: {}, tournaments: {} };
     }
+    const raw = fs.readFileSync(this.filePath, 'utf8');
+    if (!raw.trim()) return { version: 1, users: {}, tournaments: {} };
+    let parsed: unknown;
     try {
-      const raw = fs.readFileSync(this.filePath, 'utf8');
-      if (!raw.trim()) return { version: 1, users: {}, tournaments: {} };
-      const parsed = JSON.parse(raw) as PersistedLiveOpsState;
-      return {
-        version: 1,
-        users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
-        tournaments:
-          parsed.tournaments && typeof parsed.tournaments === 'object' ? parsed.tournaments : {},
-      };
-    } catch {
-      return { version: 1, users: {}, tournaments: {} };
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new StoreCorruptionError(
+        'LiveOpsStore',
+        this.filePath,
+        err instanceof Error ? err.message : 'Malformed JSON'
+      );
     }
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof (parsed as PersistedLiveOpsState).users !== 'object' ||
+      (parsed as PersistedLiveOpsState).users === null
+    ) {
+      throw new StoreCorruptionError(
+        'LiveOpsStore',
+        this.filePath,
+        'Persisted Live Ops state missing required users map'
+      );
+    }
+    const typed = parsed as PersistedLiveOpsState;
+    return {
+      version: 1,
+      users: typed.users,
+      tournaments:
+        typed.tournaments && typeof typed.tournaments === 'object' ? typed.tournaments : {},
+    };
   }
 
   private writeStateAtomicUnsafe(state: PersistedLiveOpsState): void {

@@ -8,7 +8,10 @@ import {
   BoundedTtlCache,
   auditSecurityEvent,
   createRateLimiter,
+  evaluateVerifiedAccountEligibility,
+  requireAdminOperator,
   requireAuth,
+  requireVerifiedAccount,
 } from './src/server/security.ts';
 import {
   ClearEvent,
@@ -17,6 +20,8 @@ import {
 } from './src/server/antiCheat.ts';
 import { cricketFeedService } from './src/server/cricketService.ts';
 import { coinWalletStore } from './src/server/coinWalletStore.ts';
+import { rewardSettlementService } from './src/server/rewardSettlementStore.ts';
+import { StoreCorruptionError } from './src/server/durableStorageConfig.ts';
 import { verifyAndCreditMilestoneReward } from './src/server/milestoneRewardService.ts';
 import { progressionStore } from './src/server/progressionStore.ts';
 import { liveOpsStore } from './src/server/liveOpsStore.ts';
@@ -190,7 +195,32 @@ const telemetryLimiter = createRateLimiter({
   label: 'telemetry_events',
 });
 
-// Structured health endpoint with version & uptime (TR-013)
+// Helper to expose StoreCorruptionError observably without silently resetting player state (FIX-006 / AT-LO-004)
+function handleStoreError(
+  res: express.Response,
+  error: unknown,
+  code: string,
+  fallbackMessage: string
+) {
+  if (error instanceof StoreCorruptionError) {
+    observability.recordStoreCorruption(error.storeName);
+    auditSecurityEvent('durable_store_corruption_detected', {
+      store: error.storeName,
+      code,
+    });
+    return res.status(503).json({
+      ok: false,
+      code: 'STORE_CORRUPTED',
+      store: error.storeName,
+      error: 'Persisted service data requires recovery. Your progress was not reset; please try again shortly.',
+    });
+  }
+  observability.record('api_error', { code });
+  console.error(`Error in ${code}:`, error);
+  return res.status(500).json({ ok: false, error: fallbackMessage });
+}
+
+// Structured health endpoint with version, economy gate & alerts (TR-013, FIX-004, Section 41)
 app.get('/api/health', (_req, res) => {
   res.json(observability.getHealthSnapshot());
 });
@@ -391,41 +421,237 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
         revived: Boolean(result.revived),
       });
 
+      // v2.5 FIX-001 / FIX-007: Settle gameplay retention + milestone rewards from verified score flow
+      const accountEligibility = evaluateVerifiedAccountEligibility(req.user);
+      const rewardSettlement = accountEligibility.eligible
+        ? rewardSettlementService.createAndSettleFromVerifiedSession({
+            userId: uid,
+            sessionId: result.sessionId,
+            idempotencyKey,
+            mode,
+            verifiedScore: result.verifiedScore,
+            verifiedLines: result.lines,
+            piecesProcessed: result.piecesProcessed ?? 0,
+            elapsedMs: result.elapsedMs,
+            wallClockMs: result.wallClockMs ?? result.elapsedMs,
+            terminalStateVerified: Boolean(result.terminalStateVerified),
+            terminalReason: result.terminalReason ?? 'none',
+            isSprint40Complete: mode === 'sprint' && result.lines >= 40,
+            isUltra2MComplete: result.terminalReason === 'ultra_timeout',
+          })
+        : {
+            intentId: '',
+            sessionId: result.sessionId,
+            idempotencyKey,
+            policyVersion: COIN_ECONOMY_CONFIG.configVersion,
+            approvalStatus: COIN_ECONOMY_CONFIG.approvalStatus,
+            status: 'rejected' as const,
+            creditedCoins: 0,
+            retentionCoins: 0,
+            milestoneCoins: 0,
+            awardedMilestones: [],
+            transactionIds: [],
+            authoritativeBalance: null,
+            reasonCodes: [accountEligibility.reason || 'ACCOUNT_EMAIL_UNVERIFIED'],
+            retryCount: 0,
+            createdAtMs: Date.now(),
+            settledAtMs: Date.now(),
+            duplicate: false,
+          };
+
       return res.json({
         ...result,
         newlyUnlockedAchievements: progOutcome.newlyUnlockedAchievements,
         updatedPersonalBestGhost: progOutcome.updatedPersonalBestGhost,
         playerLevel: liveOpsSnapshot.playerLevel,
+        rewardSettlement,
       });
     }
 
-    return res.json(result);
+    // Zen mode explicit non-eligible settlement summary (AT-RWD-020 / AT-UI-003)
+    return res.json({
+      ...result,
+      rewardSettlement: {
+        intentId: '',
+        sessionId: result.sessionId,
+        idempotencyKey,
+        policyVersion: COIN_ECONOMY_CONFIG.configVersion,
+        approvalStatus: COIN_ECONOMY_CONFIG.approvalStatus,
+        status: 'no_reward_eligible' as const,
+        creditedCoins: 0,
+        retentionCoins: 0,
+        milestoneCoins: 0,
+        awardedMilestones: [],
+        transactionIds: [],
+        authoritativeBalance: null,
+        reasonCodes: ['ZEN_NOT_COIN_ELIGIBLE'],
+        retryCount: 0,
+        createdAtMs: Date.now(),
+        settledAtMs: Date.now(),
+        duplicate: false,
+      },
+    });
   } catch (error) {
-    observability.record('api_error', { code: 'sessions_verify' });
-    console.error('Error verifying session submission:', error);
-    return res.status(500).json({ error: 'Unable to verify score submission.' });
+    return handleStoreError(res, error, 'sessions_verify', 'Unable to verify score submission.');
   }
 });
 
 // ============================================================================
-// Gold Coin Wallet & One-Revive-Per-Session Ranked Continue API
-// (v1.6: FE-015..FE-019 Free-to-Play Milestone Economy + Section 5.2 Ranked Revive)
+// Gold Coin Wallet, Durable Reward Settlement Outbox & One-Revive-Per-Session API
+// (v1.6 FE-015..FE-019 + v2.5 PO-009..PO-012, FIX-001..FIX-007, Section 41)
 // ============================================================================
-app.get('/api/wallet', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.get('/api/wallet', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
     const snapshot = coinWalletStore.getWallet(uid);
-    return res.json(snapshot);
+    const pendingSettlements = rewardSettlementService
+      .listUserSettlements(uid)
+      .filter((s) => s.status === 'pending');
+    return res.json({
+      ...snapshot,
+      pendingSettlementCount: pendingSettlements.length,
+    });
   } catch (error) {
-    console.error('Error reading coin wallet:', error);
-    return res.status(500).json({ error: 'Unable to load coin wallet.' });
+    return handleStoreError(res, error, 'wallet_get', 'Unable to load coin wallet.');
   }
 });
 
-app.post('/api/wallet/reward', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.get('/api/wallet/settlements', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const settlements = rewardSettlementService.listUserSettlements(uid);
+    const pendingCount = settlements.filter((s) => s.status === 'pending').length;
+    return res.json({
+      ok: true,
+      pendingCount,
+      settlements: settlements.slice(0, 50),
+    });
+  } catch (error) {
+    return handleStoreError(res, error, 'wallet_settlements_list', 'Unable to load reward settlements.');
+  }
+});
+
+app.post('/api/wallet/settlements/reconcile', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : undefined;
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : undefined;
+
+    if (sessionId && (!/^[a-zA-Z0-9_\-]+$/.test(sessionId) || sessionId.length > 128)) {
+      return res.status(400).json({ ok: false, error: 'Invalid sessionId.' });
+    }
+    if (idempotencyKey && (!/^[a-zA-Z0-9_\-]+$/.test(idempotencyKey) || idempotencyKey.length > 128)) {
+      return res.status(400).json({ ok: false, error: 'Invalid idempotencyKey.' });
+    }
+
+    if (sessionId || idempotencyKey) {
+      const reconciled = rewardSettlementService.reconcileForUser({
+        userId: uid,
+        sessionId,
+        idempotencyKey,
+      });
+      if (!reconciled) {
+        return res.status(404).json({
+          ok: false,
+          reason: 'SETTLEMENT_NOT_FOUND',
+          error: 'No verified settlement intent exists yet for this session.',
+        });
+      }
+      const wallet = coinWalletStore.getWallet(uid);
+      return res.json({
+        ok: true,
+        settlement: reconciled,
+        wallet,
+      });
+    }
+
+    const reconciledList = rewardSettlementService.processPendingForUser(uid);
+    const wallet = coinWalletStore.getWallet(uid);
+    const remainingPending = rewardSettlementService
+      .listUserSettlements(uid)
+      .filter((s) => s.status === 'pending').length;
+
+    return res.json({
+      ok: true,
+      reconciledCount: reconciledList.length,
+      remainingPendingCount: remainingPending,
+      settlements: reconciledList,
+      wallet,
+    });
+  } catch (error) {
+    return handleStoreError(res, error, 'wallet_settlements_reconcile', 'Unable to reconcile pending rewards.');
+  }
+});
+
+// Section 41: Privileged admin manual adjustment — always appends an audited compensating ledger entry
+app.post(
+  '/api/wallet/manual-adjustment',
+  requireAuth,
+  requireAdminOperator,
+  walletLimiter,
+  (req: AuthRequest, res) => {
+    try {
+      const operatorId = req.user?.uid;
+      if (!operatorId) {
+        return res.status(401).json({ ok: false, error: 'Authentication required.' });
+      }
+      const targetUserId = typeof req.body?.targetUserId === 'string' ? req.body.targetUserId.trim() : '';
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+      const idempotencyKey =
+        typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+      const amount = typeof req.body?.amount === 'number' ? Math.trunc(req.body.amount) : 0;
+
+      if (!targetUserId || targetUserId.length > 128) {
+        return res.status(400).json({ ok: false, error: 'Valid targetUserId is required.' });
+      }
+      if (!reason || reason.length < 4 || reason.length > 160) {
+        return res.status(400).json({ ok: false, error: 'Audit reason (4–160 chars) is required.' });
+      }
+      if (!idempotencyKey || !/^[a-zA-Z0-9_\-]{4,128}$/.test(idempotencyKey)) {
+        return res.status(400).json({ ok: false, error: 'Valid idempotencyKey is required.' });
+      }
+      if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 10000) {
+        return res.status(400).json({ ok: false, error: 'Adjustment amount must be non-zero within bounds.' });
+      }
+
+      const outcome = coinWalletStore.recordManualAdjustmentAtomically({
+        userId: targetUserId,
+        operatorId,
+        reason,
+        amount,
+        idempotencyKey,
+      });
+
+      if (!outcome.ok) {
+        return res.status(409).json(outcome);
+      }
+
+      auditSecurityEvent('wallet_manual_adjustment_committed', {
+        operatorId,
+        targetUserId,
+        amount,
+        transactionId: outcome.transaction?.transactionId,
+        duplicate: outcome.duplicate,
+      });
+
+      return res.json(outcome);
+    } catch (error) {
+      return handleStoreError(res, error, 'wallet_manual_adjustment', 'Unable to record manual adjustment.');
+    }
+  }
+);
+
+app.post('/api/wallet/reward', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -475,13 +701,11 @@ app.post('/api/wallet/reward', requireAuth, walletLimiter, (req: AuthRequest, re
 
     return res.json(result);
   } catch (error) {
-    observability.record('api_error', { code: 'wallet_reward' });
-    console.error('Error crediting milestone coin reward:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to verify milestone coin reward.' });
+    return handleStoreError(res, error, 'wallet_reward', 'Unable to verify milestone coin reward.');
   }
 });
 
-app.post('/api/sessions/revive', requireAuth, sessionReviveLimiter, (req: AuthRequest, res) => {
+app.post('/api/sessions/revive', requireAuth, requireVerifiedAccount, sessionReviveLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -635,7 +859,7 @@ app.get('/api/progression', requireAuth, walletLimiter, (req: AuthRequest, res) 
   }
 });
 
-app.post('/api/progression/achievements/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/progression/achievements/claim', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -676,13 +900,11 @@ app.post('/api/progression/achievements/claim', requireAuth, walletLimiter, (req
 
     return res.json(result);
   } catch (error) {
-    observability.record('api_error', { code: 'achievement_claim' });
-    console.error('Error claiming achievement:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to claim achievement reward.' });
+    return handleStoreError(res, error, 'achievement_claim', 'Unable to claim achievement reward.');
   }
 });
 
-app.post('/api/progression/missions/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/progression/missions/claim', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -723,13 +945,11 @@ app.post('/api/progression/missions/claim', requireAuth, walletLimiter, (req: Au
 
     return res.json(result);
   } catch (error) {
-    observability.record('api_error', { code: 'mission_claim' });
-    console.error('Error claiming daily mission:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to claim daily mission reward.' });
+    return handleStoreError(res, error, 'mission_claim', 'Unable to claim daily mission reward.');
   }
 });
 
-app.post('/api/shop/purchase', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/shop/purchase', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -847,13 +1067,11 @@ app.get('/api/liveops', requireAuth, walletLimiter, (req: AuthRequest, res) => {
     const snapshot = liveOpsStore.getSnapshot(uid);
     return res.json(snapshot);
   } catch (error) {
-    observability.record('api_error', { code: 'liveops_get' });
-    console.error('Error loading live-ops snapshot:', error);
-    return res.status(500).json({ error: 'Unable to load daily engagement status.' });
+    return handleStoreError(res, error, 'liveops_get', 'Unable to load daily engagement status.');
   }
 });
 
-app.post('/api/liveops/lucky-draw/spin', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/liveops/lucky-draw/spin', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -888,13 +1106,11 @@ app.post('/api/liveops/lucky-draw/spin', requireAuth, walletLimiter, (req: AuthR
 
     return res.json(result);
   } catch (error) {
-    observability.record('api_error', { code: 'lucky_draw_spin' });
-    console.error('Error executing daily lucky draw:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to execute daily lucky draw.' });
+    return handleStoreError(res, error, 'lucky_draw_spin', 'Unable to execute daily lucky draw.');
   }
 });
 
-app.post('/api/liveops/streak/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/liveops/streak/claim', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -931,13 +1147,11 @@ app.post('/api/liveops/streak/claim', requireAuth, walletLimiter, (req: AuthRequ
 
     return res.json(result);
   } catch (error) {
-    observability.record('api_error', { code: 'streak_claim' });
-    console.error('Error claiming streak reward:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to claim streak reward.' });
+    return handleStoreError(res, error, 'streak_claim', 'Unable to claim streak reward.');
   }
 });
 
-app.post('/api/liveops/trail/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/liveops/trail/claim', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -975,13 +1189,11 @@ app.post('/api/liveops/trail/claim', requireAuth, walletLimiter, (req: AuthReque
 
     return res.json(result);
   } catch (error) {
-    observability.record('api_error', { code: 'trail_claim' });
-    console.error('Error claiming treasure trail step:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to claim treasure trail step.' });
+    return handleStoreError(res, error, 'trail_claim', 'Unable to claim treasure trail step.');
   }
 });
 
-app.post('/api/liveops/tournaments/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/liveops/tournaments/claim', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -1011,13 +1223,11 @@ app.post('/api/liveops/tournaments/claim', requireAuth, walletLimiter, (req: Aut
 
     return res.json(result);
   } catch (error) {
-    observability.record('api_error', { code: 'tournament_claim' });
-    console.error('Error claiming tournament reward:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to claim tournament reward.' });
+    return handleStoreError(res, error, 'tournament_claim', 'Unable to claim tournament reward.');
   }
 });
 
-app.post('/api/liveops/events/claim', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/liveops/events/claim', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -1046,9 +1256,7 @@ app.post('/api/liveops/events/claim', requireAuth, walletLimiter, (req: AuthRequ
 
     return res.json(result);
   } catch (error) {
-    observability.record('api_error', { code: 'event_claim' });
-    console.error('Error claiming seasonal event reward:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to claim event reward.' });
+    return handleStoreError(res, error, 'event_claim', 'Unable to claim event reward.');
   }
 });
 
@@ -1072,9 +1280,7 @@ app.post('/api/liveops/profile-privacy', requireAuth, walletLimiter, (req: AuthR
     });
     return res.json({ ok: true, snapshot });
   } catch (error) {
-    observability.record('api_error', { code: 'profile_privacy' });
-    console.error('Error updating profile privacy:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to update profile privacy settings.' });
+    return handleStoreError(res, error, 'profile_privacy', 'Unable to update profile privacy settings.');
   }
 });
 
@@ -1312,7 +1518,7 @@ app.get('/api/offline/bootstrap', walletLimiter, async (req, res) => {
   }
 });
 
-app.post('/api/liveops/lucky-draw/redeem-offline', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+app.post('/api/liveops/lucky-draw/redeem-offline', requireAuth, requireVerifiedAccount, walletLimiter, (req: AuthRequest, res) => {
   try {
     const uid = req.user?.uid;
     if (!uid) {
@@ -1388,15 +1594,26 @@ app.post('/api/liveops/lucky-draw/redeem-offline', requireAuth, walletLimiter, (
       snapshot: spinResult.snapshot,
     });
   } catch (error) {
-    observability.record('api_error', { code: 'lucky_draw_offline_redeem' });
-    console.error('Error redeeming offline Lucky Draw entitlement:', error);
-    return res.status(500).json({ ok: false, error: 'Unable to redeem offline Lucky Draw entitlement.' });
+    return handleStoreError(res, error, 'lucky_draw_offline_redeem', 'Unable to redeem offline Lucky Draw entitlement.');
   }
 });
 
-// GOV-003: Operational Usage & Illustrative 1x/5x/10x Cost Scenario Report
+// GOV-003 / DEV-076: Operational Usage, Economy Gate & 1x/5x/10x Cost/Issuance Scenario Report
 app.get('/api/ops/usage', walletLimiter, (_req, res) => {
   res.json(observability.getUsageAndCostReport());
+});
+
+// Section 41: Privileged Reconciliation Report (missing settlements, pending ledger txs, ledger invariants)
+app.get('/api/ops/reconciliation', requireAuth, requireAdminOperator, walletLimiter, (_req: AuthRequest, res) => {
+  try {
+    return res.json({
+      ok: true,
+      report: rewardSettlementService.getReconciliationReport(),
+      health: observability.getHealthSnapshot(),
+    });
+  } catch (error) {
+    return handleStoreError(res, error, 'ops_reconciliation', 'Unable to build reconciliation report.');
+  }
 });
 
 // GOV-008: Authenticated Portable User Data Export (JSON)
