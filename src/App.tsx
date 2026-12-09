@@ -128,6 +128,8 @@ import { DailyChallengeModal } from './components/DailyChallengeModal';
 import { TermsModal } from './components/TermsModal';
 import { GameDetailsModal } from './components/GameDetailsModal';
 import { CricketMatchSummaryModal } from './components/CricketMatchSummaryModal';
+import { ActiveGameCricketTicker } from './components/ActiveGameCricketTicker';
+import { refreshSignedOfflineBootstrap } from './services/offlineConfigService';
 import {
   ProgressionHubModal,
   type ProgressionTab,
@@ -564,6 +566,11 @@ export default function App() {
       window.clearInterval(interval);
     };
   }, [currentView, cricketPreferences, syncStatus.online]);
+
+  // v2.4 FE-037: Fetch & cache signed offline configuration package (+ pre-issued Lucky Draw entitlement if authenticated)
+  useEffect(() => {
+    void refreshSignedOfflineBootstrap();
+  }, [currentUser?.id, syncStatus.online]);
 
   // Initialize & Synchronize Audio State
   useEffect(() => {
@@ -2141,6 +2148,18 @@ export default function App() {
               </button>
             </div>
           </header>
+
+          {/* v2.4 FE-038 (Decision B): Isolated, selectable Live Cricket Score Ticker in reserved strip ABOVE gameplay board */}
+          <ActiveGameCricketTicker
+            preferences={cricketPreferences}
+            onUpdatePreferences={(updates) => {
+              const updated = saveCricketPreferences(updates);
+              setCricketPreferences(updated);
+              if (currentUser?.emailVerified) {
+                void syncQueue.enqueueCricketPreferencesSync(updated);
+              }
+            }}
+          />
 
           {/* Center Playfield: Responsive Hold, Matrix Grid, Next Queue */}
           <main className="flex-1 flex items-center justify-center p-1 sm:p-2 w-full overflow-hidden">

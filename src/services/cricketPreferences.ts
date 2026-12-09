@@ -30,6 +30,9 @@ export function normalizeCricketPreferences(
         .slice(0, 12)
     : [...DEFAULT_CRICKET_PREFERENCES.followedTeams];
 
+  const rawFlash = typeof raw?.flashDurationMs === 'number' ? raw.flashDurationMs : DEFAULT_CRICKET_PREFERENCES.flashDurationMs ?? 1500;
+  const flashDurationMs = Math.max(1000, Math.min(2000, Math.round(rawFlash)));
+
   return {
     countryCode: country.code,
     countryName: country.name,
@@ -39,6 +42,19 @@ export function normalizeCricketPreferences(
       typeof raw?.showLiveTicker === 'boolean'
         ? raw.showLiveTicker
         : DEFAULT_CRICKET_PREFERENCES.showLiveTicker,
+    showActiveGameTicker:
+      typeof raw?.showActiveGameTicker === 'boolean'
+        ? raw.showActiveGameTicker
+        : DEFAULT_CRICKET_PREFERENCES.showActiveGameTicker ?? true,
+    selectedSeriesId:
+      typeof raw?.selectedSeriesId === 'string' && raw.selectedSeriesId.trim()
+        ? raw.selectedSeriesId.trim().slice(0, 80)
+        : null,
+    selectedMatchId:
+      typeof raw?.selectedMatchId === 'string' && raw.selectedMatchId.trim()
+        ? raw.selectedMatchId.trim().slice(0, 80)
+        : null,
+    flashDurationMs,
     tickerMode: raw?.tickerMode === 'live_and_recent' ? 'live_and_recent' : 'live_only',
     showCachedOfflineScores:
       typeof raw?.showCachedOfflineScores === 'boolean'

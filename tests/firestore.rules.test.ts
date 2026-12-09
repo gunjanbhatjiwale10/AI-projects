@@ -67,4 +67,23 @@ describe('Firestore Security Rules Hardening & Dirty Dozen Audit', () => {
     expect(rulesText).toContain("existing().accountStatus != 'deleted'");
     expect(rulesText).toMatch(/match \/migrations\/\{migrationId\}[\s\S]*?allow update, delete: if false;/);
   });
+
+  it('DEV-014 / BR-007: removes hard-coded administrator email checks in favor of managed /admins/{uid}', () => {
+    expect(rulesText).not.toContain('gunjan.bhatjiwale@gmail.com');
+    expect(rulesText).not.toContain('isBootstrappedAdmin');
+    expect(rulesText).toContain('exists(/databases/$(database)/documents/admins/$(request.auth.uid))');
+  });
+
+  it('DEV-011 / BR-002: denies direct client creation of official verified or flagged competitive scores', () => {
+    expect(rulesText).toContain("incoming().validationStatus == 'local_migrated'");
+    expect(rulesText).toContain("incoming().verificationSignature == 'guest_migrated'");
+  });
+
+  it('DEV-013 / BR-003: denies direct client XP and badge manipulation on /profiles/{userId}', () => {
+    expect(rulesText).toContain('incoming().xp == 0');
+    expect(rulesText).toContain('incoming().badges.size() == 0');
+    expect(rulesText).toContain('incoming().xp == existing().xp');
+    expect(rulesText).toContain('incoming().badges == existing().badges');
+    expect(rulesText).not.toContain('incoming().xp >= existing().xp');
+  });
 });

@@ -33,12 +33,51 @@ export interface CricketCompetitionOption {
   description: string;
 }
 
+export type CricketScoreEventType =
+  | 'none'
+  | 'runs'
+  | 'four'
+  | 'six'
+  | 'wicket'
+  | 'over_complete';
+
+export type CricketTickerFreshness =
+  | 'LIVE'
+  | 'UPCOMING'
+  | 'COMPLETED'
+  | 'OFFLINE'
+  | 'LAST_UPDATED'
+  | 'UNAVAILABLE';
+
+export interface CricketMatchEvent {
+  id: string;
+  type: CricketScoreEventType;
+  label?: string;
+  confirmedByProvider: boolean;
+  timestamp: string;
+}
+
+export interface CricketSeries {
+  id: string;
+  name: string;
+  shortName: string;
+  competitionId: CricketCompetitionId;
+  status: CricketMatchStatus;
+  matchCount: number;
+  startDate?: string;
+  endDate?: string;
+}
+
 export interface CricketPreferences {
   countryCode: string;
   countryName: string;
   followedTeams: string[];
   followedCompetitions: ('ipl' | 'icc_events')[];
   showLiveTicker: boolean;
+  showActiveGameTicker?: boolean;
+  selectedSeriesId?: string | null;
+  selectedMatchId?: string | null;
+  flashDurationMs?: number; // Configurable 1000–2000ms (FE-038)
   tickerMode: CricketTickerMode;
   showCachedOfflineScores: boolean;
   matchDetailMode: CricketMatchDetailMode;
@@ -51,6 +90,8 @@ export interface CricketPreferences {
 
 export interface CricketMatch {
   id: string;
+  seriesId?: string;
+  seriesName?: string;
   competitionId: CricketCompetitionId;
   competitionName: string;
   competitionShortName: string;
@@ -68,11 +109,13 @@ export interface CricketMatch {
     score?: string;
     overs?: string;
   };
+  battingTeamId?: string;
   status: CricketMatchStatus;
   statusText: string;
   venue?: string;
   lastUpdatedAt: string;
   sourceProvider: string;
+  lastEvent?: CricketMatchEvent;
 }
 
 export interface CricketFeaturedResponse {
@@ -90,6 +133,33 @@ export interface CricketMatchSummaryResponse {
   lastUpdatedAt: string | null;
   match: CricketMatch | null;
   providerConfigured: boolean;
+}
+
+export interface CricketSeriesListResponse {
+  success: boolean;
+  featureEnabled: boolean;
+  providerConfigured: boolean;
+  dataFreshness: CricketDataFreshness;
+  lastUpdatedAt: string | null;
+  series: CricketSeries[];
+}
+
+export interface CricketSeriesMatchesResponse {
+  success: boolean;
+  featureEnabled: boolean;
+  providerConfigured: boolean;
+  seriesId: string;
+  dataFreshness: CricketDataFreshness;
+  lastUpdatedAt: string | null;
+  matches: CricketMatch[];
+}
+
+export interface CricketStatusResponse {
+  featureEnabled: boolean;
+  providerConfigured: boolean;
+  providerName: string;
+  mode: 'active_game_selectable_decision_b';
+  note: string;
 }
 
 export const SUPPORTED_COUNTRIES: CountryOption[] = [
@@ -150,6 +220,10 @@ export const DEFAULT_CRICKET_PREFERENCES: CricketPreferences = {
   followedTeams: ['india'],
   followedCompetitions: ['ipl', 'icc_events'],
   showLiveTicker: true,
+  showActiveGameTicker: true,
+  selectedSeriesId: null,
+  selectedMatchId: null,
+  flashDurationMs: 1500,
   tickerMode: 'live_only',
   showCachedOfflineScores: true,
   matchDetailMode: 'summary',

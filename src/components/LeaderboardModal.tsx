@@ -84,6 +84,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   const [officialHasMore, setOfficialHasMore] = useState(false);
   const [officialLoading, setOfficialLoading] = useState(false);
   const [officialError, setOfficialError] = useState<string | null>(null);
+  const [officialFromCache, setOfficialFromCache] = useState(false);
+  const [officialCachedAtMs, setOfficialCachedAtMs] = useState<number | undefined>(undefined);
 
   const isGameboy = themeConfig.id === 'gameboy';
   const activeCycleWindow = useMemo(
@@ -100,6 +102,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
         setOfficialEntries(result.entries);
         setOfficialTotal(result.totalCount);
         setOfficialHasMore(result.hasMore);
+        setOfficialFromCache(Boolean(result.fromCache));
+        setOfficialCachedAtMs(result.cachedAtMs);
       } catch {
         setOfficialError(
           typeof navigator !== 'undefined' && !navigator.onLine
@@ -107,6 +111,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             : 'Unable to load official rankings right now. Try refreshing in a moment.'
         );
         setOfficialEntries([]);
+        setOfficialFromCache(true);
       } finally {
         setOfficialLoading(false);
       }
@@ -183,8 +188,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
       );
     }
     return (
-      <span className="text-[10px] font-mono text-slate-400">
-        Local / Unverified
+      <span className="text-[10px] font-mono text-amber-300/90">
+        Pending Verification
       </span>
     );
   };
@@ -237,7 +242,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               <p className="text-[11px] text-slate-400 font-mono">
                 {sourceTab === 'official'
                   ? 'Official Global · Server-verified Marathon, Sprint 40L & Ultra 2M · Revived runs marked'
-                  : 'Local & Legacy History · Device runs & Sample Hall of Fame'}
+                  : 'Local & Legacy History · Device runs (Pending Verification until synced) & Sample Hall of Fame'}
               </p>
             </div>
           </div>
@@ -287,15 +292,30 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
           </div>
 
           {sourceTab === 'official' && (
-            <button
-              type="button"
-              onClick={() => void loadOfficialScores(officialMode, officialPage, officialCycle)}
-              disabled={officialLoading}
-              className="px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:text-cyan-300 hover:bg-slate-800 flex items-center gap-1.5 font-mono transition-colors"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${officialLoading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <span
+                className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  officialFromCache
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                    : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200'
+                }`}
+              >
+                {officialFromCache
+                  ? officialCachedAtMs
+                    ? `CACHED / OFFLINE · ${new Date(officialCachedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                    : 'CACHED / OFFLINE'
+                  : 'LIVE'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadOfficialScores(officialMode, officialPage, officialCycle)}
+                disabled={officialLoading}
+                className="px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:text-cyan-300 hover:bg-slate-800 flex items-center gap-1.5 font-mono transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${officialLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
           )}
         </div>
 

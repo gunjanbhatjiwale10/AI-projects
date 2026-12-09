@@ -188,3 +188,188 @@ export async function fetchCricketMatchSummary(
     };
   }
 }
+
+// ============================================================================
+// v2.4 FE-038: Independent Selectable Active-Game Live Cricket Score Ticker
+// ============================================================================
+const SELECTED_MATCH_CACHE_PREFIX = 'cricket_selected_match_v24:';
+
+export interface CachedSelectedMatchSnapshot {
+  schemaVersion: 1;
+  match: CricketMatch;
+  providerUpdatedAt: string;
+  receivedAtMs: number;
+}
+
+export async function saveCachedSelectedMatch(match: CricketMatch): Promise<void> {
+  if (!match?.id) return;
+  await idbSetKv<CachedSelectedMatchSnapshot>(`${SELECTED_MATCH_CACHE_PREFIX}${match.id}`, {
+    schemaVersion: 1,
+    match,
+    providerUpdatedAt: match.lastUpdatedAt,
+    receivedAtMs: Date.now(),
+  });
+}
+
+export async function getCachedSelectedMatch(
+  matchId: string
+): Promise<CachedSelectedMatchSnapshot | null> {
+  if (!matchId) return null;
+  return idbGetKv<CachedSelectedMatchSnapshot>(`${SELECTED_MATCH_CACHE_PREFIX}${matchId}`);
+}
+
+export async function fetchCricketSeries(
+  options?: { fetchImpl?: typeof fetch }
+): Promise<import('../types/cricket').CricketSeriesListResponse> {
+  const endpoint = resolveApiUrl('/api/cricket/series');
+  if (!endpoint) {
+    return {
+      success: true,
+      featureEnabled: true,
+      providerConfigured: false,
+      dataFreshness: 'unavailable',
+      lastUpdatedAt: null,
+      series: [],
+    };
+  }
+  const fetchFn = options?.fetchImpl ?? fetch;
+  try {
+    const res = await fetchFn(endpoint, { method: 'GET', headers: { Accept: 'application/json' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as import('../types/cricket').CricketSeriesListResponse;
+  } catch {
+    return {
+      success: true,
+      featureEnabled: true,
+      providerConfigured: false,
+      dataFreshness: 'unavailable',
+      lastUpdatedAt: null,
+      series: [],
+    };
+  }
+}
+
+export async function fetchCricketSeriesMatches(
+  seriesId: string,
+  options?: { fetchImpl?: typeof fetch }
+): Promise<import('../types/cricket').CricketSeriesMatchesResponse> {
+  const endpoint = resolveApiUrl(`/api/cricket/series/${encodeURIComponent(seriesId)}/matches`);
+  if (!endpoint) {
+    return {
+      success: true,
+      featureEnabled: true,
+      providerConfigured: false,
+      seriesId,
+      dataFreshness: 'unavailable',
+      lastUpdatedAt: null,
+      matches: [],
+    };
+  }
+  const fetchFn = options?.fetchImpl ?? fetch;
+  try {
+    const res = await fetchFn(endpoint, { method: 'GET', headers: { Accept: 'application/json' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as import('../types/cricket').CricketSeriesMatchesResponse;
+  } catch {
+    return {
+      success: true,
+      featureEnabled: true,
+      providerConfigured: false,
+      seriesId,
+      dataFreshness: 'unavailable',
+      lastUpdatedAt: null,
+      matches: [],
+    };
+  }
+}
+
+/**
+ * Resolves the strict FE-038 freshness label for display.
+ * Offline, cached, or stale data is NEVER labelled LIVE.
+ */
+export function resolveTickerFreshnessBadge(params: {
+  match: CricketMatch | null;
+  dataFreshness: import('../types/cricket').CricketDataFreshness;
+  isOnline: boolean;
+}): import('../types/cricket').CricketTickerFreshness {
+  if (!params.match) return 'UNAVAILABLE';
+  if (!params.isOnline) return 'OFFLINE';
+  if (params.dataFreshness === 'cached' || params.dataFreshness === 'stale') {
+    return 'LAST_UPDATED';
+  }
+  if (params.dataFreshness === 'unavailable') {
+    return 'UNAVAILABLE';
+  }
+  if (params.match.status === 'live') return 'LIVE';
+  if (params.match.status === 'upcoming') return 'UPCOMING';
+  return 'COMPLETED';
+}
+
+export interface ScoreFlashDecision {
+  shouldFlash: boolean;
+  eventType: import('../types/cricket').CricketScoreEventType;
+  fingerprint: string;
+}
+
+export function buildMatchScoreFingerprint(match: CricketMatch | null): string {
+  if (!match) return '';
+  return [
+    match.id,
+    match.teamA.score ?? '',
+    match.teamA.overs ?? '',
+    match.teamB.score ?? '',
+    match.teamB.overs ?? '',
+    match.lastEvent?.id ?? '',
+  ].join('|');
+}
+
+/**
+ * FE-038 score-change flash evaluator:
+ * - Duplicate / unchanged payloads NEVER flash.
+ * - Initial load or reconnect from offline suppresses historical flash bursts.
+ * - Event-specific accents (`four`, `six`, `wicket`, `over_complete`) are emitted ONLY
+ *   when explicitly confirmed by the provider (`lastEvent.confirmedByProvider === true`),
+ *   NEVER inferred from a numeric score delta.
+ */
+export function evaluateScoreFlashTransition(params: {
+  previousMatch: CricketMatch | null;
+  nextMatch: CricketMatch | null;
+  wasOfflineOrInitial: boolean;
+  lastFlashedEventId?: string | null;
+}): ScoreFlashDecision {
+  const nextFingerprint = buildMatchScoreFingerprint(params.nextMatch);
+  if (!params.nextMatch || !params.previousMatch || params.wasOfflineOrInitial) {
+    return { shouldFlash: false, eventType: 'none', fingerprint: nextFingerprint };
+  }
+  if (params.previousMatch.id !== params.nextMatch.id) {
+    return { shouldFlash: false, eventType: 'none', fingerprint: nextFingerprint };
+  }
+
+  const prevFingerprint = buildMatchScoreFingerprint(params.previousMatch);
+  if (prevFingerprint === nextFingerprint) {
+    return { shouldFlash: false, eventType: 'none', fingerprint: nextFingerprint };
+  }
+
+  const confirmedEvent =
+    params.nextMatch.lastEvent &&
+    params.nextMatch.lastEvent.confirmedByProvider &&
+    params.nextMatch.lastEvent.id !== params.lastFlashedEventId
+      ? params.nextMatch.lastEvent.type
+      : null;
+
+  const scoreChanged =
+    params.previousMatch.teamA.score !== params.nextMatch.teamA.score ||
+    params.previousMatch.teamA.overs !== params.nextMatch.teamA.overs ||
+    params.previousMatch.teamB.score !== params.nextMatch.teamB.score ||
+    params.previousMatch.teamB.overs !== params.nextMatch.teamB.overs;
+
+  if (!scoreChanged && !confirmedEvent) {
+    return { shouldFlash: false, eventType: 'none', fingerprint: nextFingerprint };
+  }
+
+  return {
+    shouldFlash: true,
+    eventType: confirmedEvent || 'runs',
+    fingerprint: nextFingerprint,
+  };
+}

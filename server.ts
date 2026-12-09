@@ -20,15 +20,25 @@ import { coinWalletStore } from './src/server/coinWalletStore.ts';
 import { verifyAndCreditMilestoneReward } from './src/server/milestoneRewardService.ts';
 import { progressionStore } from './src/server/progressionStore.ts';
 import { liveOpsStore } from './src/server/liveOpsStore.ts';
+import { officialLeaderboardStore } from './src/server/officialLeaderboardStore.ts';
+import {
+  FileBackedOfflineEntitlementStore,
+  createSignedOfflineBootstrap,
+  verifySignedLuckyDrawEntitlement,
+  type SignedLuckyDrawEntitlement,
+} from './src/server/offlineSignedConfig.ts';
+import { verifyFirebaseIdToken } from './src/lib/firebase-admin.ts';
 import {
   ALLOWED_TELEMETRY_EVENTS,
   observability,
   type AllowedTelemetryEvent,
 } from './src/server/observability.ts';
-import { buildGhostCheckpointsFromRun } from './src/utils/leaderboardCycles.ts';
+import { buildGhostCheckpointsFromRun, type LeaderboardCycle } from './src/utils/leaderboardCycles.ts';
 import { COIN_ECONOMY_CONFIG } from './src/config/gameplayConfig.ts';
 import type { SlowMotionEvent } from './src/utils/gameplayEnhancements.ts';
 import type { GameMode } from './src/types/tetris.ts';
+
+const offlineEntitlementStore = new FileBackedOfflineEntitlementStore();
 
 dotenv.config();
 process.env.DISABLE_HMR = 'true';
@@ -62,6 +72,7 @@ const EXTRA_CORS_ORIGINS = new Set(
     .filter(Boolean)
 );
 app.use('/api', (req, res, next) => {
+  observability.recordApiRequest();
   const origin = req.headers.origin;
   if (origin && (DEFAULT_MOBILE_ORIGINS.has(origin) || EXTRA_CORS_ORIGINS.has(origin))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -335,9 +346,39 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
 
       // v2.1 Live-Ops: advance 6-Day Verified Play Streak, Weekly Tournament & Seasonal Events
       const verifiedDisplayName =
-        (typeof req.body?.playerName === 'string' && req.body.playerName.trim().slice(0, 28)) ||
+        (typeof req.body?.playerName === 'string' && req.body.playerName.trim().slice(0, 30)) ||
         req.user?.email?.split('@')[0] ||
         'Arcade Player';
+      const verifiedAvatar =
+        typeof req.body?.avatar === 'string' && req.body.avatar.trim()
+          ? req.body.avatar.trim().slice(0, 2500)
+          : 'preset:ninja';
+      const verifiedDate =
+        typeof req.body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date)
+          ? req.body.date
+          : new Date().toISOString().slice(0, 10);
+
+      // DEV-011 / BR-002: Persist verified official score exclusively in trusted backend store
+      if (result.validationStatus === 'verified') {
+        officialLeaderboardStore.recordVerifiedScore({
+          sessionId: result.sessionId,
+          userId: uid,
+          playerName: verifiedDisplayName,
+          avatar: verifiedAvatar,
+          mode,
+          verifiedScore: result.verifiedScore,
+          lines: result.lines,
+          level: result.level,
+          elapsedMs: result.elapsedMs,
+          verificationSignature: result.verificationSignature,
+          rulesetVersion: result.rulesetVersion,
+          date: verifiedDate,
+          revived: Boolean(result.revived),
+          reviveCount: result.reviveCount ?? 0,
+          reviveTransactionId: result.reviveTransactionId,
+        });
+      }
+
       const liveOpsSnapshot = liveOpsStore.recordQualifyingVerifiedRun({
         userId: uid,
         playerName: verifiedDisplayName,
@@ -1117,6 +1158,275 @@ app.get('/api/cricket/competitions', cricketFeedLimiter, (_req, res) => {
     success: true,
     competitions: cricketFeedService.getSupportedCompetitions(),
   });
+});
+
+// ============================================================================
+// v2.4 FE-038 (Decision B): Independent Selectable Live Cricket Score Ticker APIs
+// ============================================================================
+app.get('/api/cricket/status', cricketFeedLimiter, (_req, res) => {
+  res.json(cricketFeedService.getTickerStatus());
+});
+
+app.get('/api/cricket/series', cricketFeedLimiter, async (_req, res) => {
+  try {
+    const response = await cricketFeedService.getSeriesList();
+    return res.json(response);
+  } catch (error) {
+    observability.record('api_error', { code: 'cricket_series' });
+    console.error('Error fetching cricket series:', error);
+    return res.status(500).json({
+      success: false,
+      featureEnabled: cricketFeedService.isFeatureEnabled(),
+      providerConfigured: cricketFeedService.isConfigured(),
+      dataFreshness: 'unavailable',
+      lastUpdatedAt: null,
+      series: [],
+    });
+  }
+});
+
+app.get('/api/cricket/series/:seriesId/matches', cricketFeedLimiter, async (req, res) => {
+  try {
+    const seriesId = typeof req.params.seriesId === 'string' ? req.params.seriesId : '';
+    const response = await cricketFeedService.getSeriesMatches(seriesId);
+    if (!response.success) {
+      return res.status(400).json(response);
+    }
+    return res.json(response);
+  } catch (error) {
+    observability.record('api_error', { code: 'cricket_series_matches' });
+    console.error('Error fetching cricket series matches:', error);
+    return res.status(500).json({
+      success: false,
+      featureEnabled: cricketFeedService.isFeatureEnabled(),
+      providerConfigured: cricketFeedService.isConfigured(),
+      seriesId: '',
+      dataFreshness: 'unavailable',
+      lastUpdatedAt: null,
+      matches: [],
+    });
+  }
+});
+
+let activeCricketSseClients = 0;
+const MAX_CRICKET_SSE_CLIENTS = 100;
+
+app.get('/api/cricket/stream', cricketFeedLimiter, async (req, res) => {
+  const matchId = typeof req.query.matchId === 'string' ? req.query.matchId.trim() : '';
+  if (!matchId || matchId.length > 80 || !/^[a-zA-Z0-9_\-]+$/.test(matchId)) {
+    return res.status(400).json({ error: 'Valid matchId query parameter is required.' });
+  }
+  if (activeCricketSseClients >= MAX_CRICKET_SSE_CLIENTS) {
+    return res.status(503).json({ error: 'Cricket live stream capacity reached; retry with polling.' });
+  }
+
+  activeCricketSseClients += 1;
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const sendUpdate = async () => {
+    try {
+      const summary = await cricketFeedService.getMatchSummary(matchId);
+      res.write(`event: score_update\ndata: ${JSON.stringify(summary)}\n\n`);
+    } catch {
+      res.write(`event: heartbeat\ndata: ${JSON.stringify({ ok: true, at: Date.now() })}\n\n`);
+    }
+  };
+
+  void sendUpdate();
+  const interval = setInterval(() => {
+    void sendUpdate();
+  }, 20000);
+
+  req.on('close', () => {
+    clearInterval(interval);
+    activeCricketSseClients = Math.max(0, activeCricketSseClients - 1);
+    res.end();
+  });
+});
+
+// ============================================================================
+// v2.4 Backend-Authoritative Official Leaderboard, Signed Offline Bootstrap,
+// Offline Lucky Draw Redemption, Governance Usage & Portable Data Export
+// ============================================================================
+app.get('/api/leaderboards/official', walletLimiter, (req, res) => {
+  try {
+    const rawMode = typeof req.query.mode === 'string' ? req.query.mode.trim().toLowerCase() : 'marathon';
+    if (rawMode !== 'marathon' && rawMode !== 'sprint' && rawMode !== 'ultra') {
+      return res.status(400).json({ error: 'Mode must be marathon, sprint, or ultra (Zen is unranked).' });
+    }
+    const rawCycle = typeof req.query.cycle === 'string' ? req.query.cycle.trim().toLowerCase() : 'all_time';
+    const cycle: LeaderboardCycle =
+      rawCycle === 'weekly' || rawCycle === 'monthly' ? rawCycle : 'all_time';
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.max(1, Math.min(50, parseInt(String(req.query.pageSize || '20'), 10) || 20));
+
+    const result = officialLeaderboardStore.queryLeaderboard({
+      mode: rawMode,
+      cycle,
+      page,
+      pageSize,
+    });
+    return res.json(result);
+  } catch (error) {
+    observability.record('api_error', { code: 'official_leaderboard' });
+    console.error('Error serving official leaderboard:', error);
+    return res.status(500).json({ error: 'Unable to load official leaderboard.' });
+  }
+});
+
+app.get('/api/offline/bootstrap', walletLimiter, async (req, res) => {
+  try {
+    let uid: string | null = null;
+    let luckyDrawAlreadyClaimedToday = false;
+
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token) {
+        try {
+          const decoded = await verifyFirebaseIdToken(token);
+          if (decoded?.uid) {
+            uid = decoded.uid;
+            const liveOps = liveOpsStore.getSnapshot(uid);
+            luckyDrawAlreadyClaimedToday = !liveOps.luckyDraw.canSpinToday;
+          }
+        } catch {
+          // Invalid optional token — serve anonymous signed config without entitlement
+        }
+      }
+    }
+
+    const pkg = createSignedOfflineBootstrap({
+      userId: uid,
+      luckyDrawAlreadyClaimedToday,
+    });
+    observability.record('offline_config_fetched');
+    return res.json(pkg);
+  } catch (error) {
+    observability.record('api_error', { code: 'offline_bootstrap' });
+    console.error('Error creating signed offline bootstrap:', error);
+    return res.status(500).json({ error: 'Unable to generate signed offline configuration.' });
+  }
+});
+
+app.post('/api/liveops/lucky-draw/redeem-offline', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const entitlement = req.body?.entitlement as SignedLuckyDrawEntitlement | undefined;
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' && /^[a-zA-Z0-9_\-]{4,128}$/.test(req.body.idempotencyKey)
+        ? req.body.idempotencyKey
+        : entitlement?.entitlementId
+        ? `offline_${entitlement.entitlementId}`
+        : '';
+
+    const verification = verifySignedLuckyDrawEntitlement(entitlement, { expectedUserId: uid });
+    if (!verification.valid || !entitlement) {
+      return res.status(409).json({
+        ok: false,
+        reason: verification.reason || 'INVALID_ENTITLEMENT',
+        error: 'Offline Lucky Draw entitlement could not be verified.',
+      });
+    }
+
+    const alreadyConsumed = offlineEntitlementStore.getConsumed(entitlement.entitlementId);
+    if (alreadyConsumed) {
+      return res.json({
+        ok: true,
+        duplicate: true,
+        entitlementId: entitlement.entitlementId,
+        rewardSummary: alreadyConsumed.rewardSummary,
+      });
+    }
+
+    // Authoritative server-side spin resolution (client never selects outcome)
+    const spinResult = liveOpsStore.spinDailyLuckyDraw({
+      userId: uid,
+      idempotencyKey,
+    });
+
+    if (!spinResult.ok || !spinResult.draw) {
+      return res.status(409).json({
+        ok: false,
+        reason: spinResult.reason || 'ENTITLEMENT_ALREADY_CONSUMED',
+        error: 'Daily Lucky Draw was already claimed for this IST day.',
+      });
+    }
+
+    const rewardSummary: Record<string, unknown> = {
+      drawId: spinResult.draw.drawId,
+      bandId: spinResult.draw.bandId,
+      label: spinResult.draw.label,
+      coinsAwarded: spinResult.draw.coins,
+      balance: spinResult.balance,
+      transactionId: spinResult.draw.transactionId,
+      istDateKey: entitlement.istDateKey,
+    };
+
+    offlineEntitlementStore.markConsumed({
+      entitlementId: entitlement.entitlementId,
+      userId: uid,
+      istDateKey: entitlement.istDateKey,
+      consumedAtMs: Date.now(),
+      rewardSummary,
+    });
+
+    observability.record('lucky_draw_offline_redeemed', { code: spinResult.draw.bandId });
+    return res.json({
+      ok: true,
+      duplicate: Boolean(spinResult.duplicate),
+      entitlementId: entitlement.entitlementId,
+      rewardSummary,
+      draw: spinResult.draw,
+      balance: spinResult.balance,
+      snapshot: spinResult.snapshot,
+    });
+  } catch (error) {
+    observability.record('api_error', { code: 'lucky_draw_offline_redeem' });
+    console.error('Error redeeming offline Lucky Draw entitlement:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to redeem offline Lucky Draw entitlement.' });
+  }
+});
+
+// GOV-003: Operational Usage & Illustrative 1x/5x/10x Cost Scenario Report
+app.get('/api/ops/usage', walletLimiter, (_req, res) => {
+  res.json(observability.getUsageAndCostReport());
+});
+
+// GOV-008: Authenticated Portable User Data Export (JSON)
+app.get('/api/account/export', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const exportBundle = {
+      schemaVersion: 'blocato-account-export-v2.4',
+      exportedAt: new Date().toISOString(),
+      account: {
+        uid,
+        email: req.user?.email || null,
+        emailVerified: Boolean(req.user?.emailVerified),
+      },
+      wallet: coinWalletStore.getWallet(uid),
+      progression: progressionStore.getProgression(uid),
+      liveOps: liveOpsStore.getSnapshot(uid),
+      verifiedOfficialScores: officialLeaderboardStore.getUserVerifiedScores(uid),
+    };
+    observability.record('account_data_exported');
+    auditSecurityEvent('account_data_exported', { uid });
+    return res.json(exportBundle);
+  } catch (error) {
+    observability.record('api_error', { code: 'account_export' });
+    console.error('Error exporting user account data:', error);
+    return res.status(500).json({ error: 'Unable to export account data.' });
+  }
 });
 
 // ============================================================================

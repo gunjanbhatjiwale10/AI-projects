@@ -12,11 +12,11 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { CompetitiveSession, VerificationResult } from './antiCheat.ts';
 import type { GameMode } from '../types/tetris.ts';
+import { resolveDurableStorePath } from './durableStorageConfig.ts';
 
 export const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const CONSUMED_SESSION_RETENTION_MS = 60 * 60 * 1000; // Keep consumed marker 1h for replay rejection
@@ -303,10 +303,11 @@ export class FileBackedDurableSessionStore implements DurableSessionStore {
     maxSessions?: number;
     maxIdempotency?: number;
   }) {
-    this.filePath =
-      options?.filePath ||
-      process.env.SESSION_STORE_PATH ||
-      path.join(os.tmpdir(), 'blocato-arcade-session-store.json');
+    this.filePath = resolveDurableStorePath({
+      envVar: 'SESSION_STORE_PATH',
+      defaultFileName: 'blocato-arcade-session-store.json',
+      explicitPath: options?.filePath,
+    });
     this.lockPath = `${this.filePath}.lock`;
     this.maxSessions = options?.maxSessions ?? DEFAULT_MAX_SESSIONS;
     this.maxIdempotency = options?.maxIdempotency ?? DEFAULT_MAX_IDEMPOTENCY;

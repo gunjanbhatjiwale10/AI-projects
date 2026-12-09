@@ -14,9 +14,9 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { resolveDurableStorePath } from './durableStorageConfig.ts';
 import type { GameMode } from '../types/tetris.ts';
 import {
   COSMETIC_SHOP_CATALOGUE,
@@ -1775,10 +1775,11 @@ export class FileBackedLiveOpsStore implements DurableLiveOpsStore {
   ) {
     const resolvedPath =
       typeof optionsOrPath === 'string' ? optionsOrPath : optionsOrPath?.filePath;
-    this.filePath =
-      resolvedPath ||
-      process.env.LIVE_OPS_STORE_PATH ||
-      path.join(os.tmpdir(), 'blocato-arcade-liveops-store.json');
+    this.filePath = resolveDurableStorePath({
+      envVar: 'LIVE_OPS_STORE_PATH',
+      defaultFileName: 'blocato-arcade-liveops-store.json',
+      explicitPath: resolvedPath,
+    });
     this.lockPath = `${this.filePath}.lock`;
     this.walletStore =
       walletStoreArg ||

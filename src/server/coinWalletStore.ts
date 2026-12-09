@@ -13,10 +13,10 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { GameMode } from '../types/tetris.ts';
+import { resolveDurableStorePath } from './durableStorageConfig.ts';
 import {
   ACTIVE_COIN_ECONOMY_CONFIG,
   type CoinEconomyConfigBundle,
@@ -925,10 +925,11 @@ export class FileBackedCoinWalletStore implements DurableCoinWalletStore {
   private readonly config: CoinEconomyConfigBundle;
 
   constructor(options?: { filePath?: string; config?: CoinEconomyConfigBundle }) {
-    this.filePath =
-      options?.filePath ||
-      process.env.COIN_WALLET_STORE_PATH ||
-      path.join(os.tmpdir(), 'blocato-arcade-coin-wallet-store.json');
+    this.filePath = resolveDurableStorePath({
+      envVar: 'COIN_WALLET_STORE_PATH',
+      defaultFileName: 'blocato-arcade-coin-wallet-store.json',
+      explicitPath: options?.filePath,
+    });
     this.lockPath = `${this.filePath}.lock`;
     this.config = options?.config || ACTIVE_COIN_ECONOMY_CONFIG;
   }

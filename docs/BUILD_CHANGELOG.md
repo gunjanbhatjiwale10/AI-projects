@@ -186,3 +186,24 @@ Extends the verified v2.0 baseline with server-authoritative daily engagement an
 
 
 
+
+---
+
+## v2.4 Release Notes — Security Authority Hardening, Offline-First Sync & Independent Active-Game Cricket Ticker (`2.4.0-rc1`)
+
+- **WS-01 Security & Authority Hardening (`DEV-011`, `DEV-013`, `DEV-014`, `DEV-015`)**:
+  - Removed hard-coded administrator email (`gunjan.bhatjiwale@gmail.com`) from `firestore.rules` (managed `/admins/{uid}` only).
+  - Locked `/profiles/{userId}` so client creates initialize `xp: 0, badges: []` and client updates only mutate editable display fields; blocked deleted accounts from recreating profiles.
+  - Locked `/scores/{scoreId}` so client creates only permit `'local_migrated'` guest history; official verified leaderboards now persist exclusively on the backend in `src/server/officialLeaderboardStore.ts` (`GET /api/leaderboards/official`).
+  - Added fail-closed production storage validation (`src/server/durableStorageConfig.ts`) across all 6 backend durable stores (`NODE_ENV=production` rejects unset paths or `os.tmpdir()`).
+  - Validated `firestore.rules` with ESLint (`bun run lint:rules`) and deployed rules via `DeployRules`.
+- **WS-03 Offline-First Gameplay & Synchronization (`FE-029`–`FE-037`)**:
+  - Upgraded IndexedDB to `DB_VERSION = 2` with immutable `sessions` records, atomic session+outbox commit, `provisionalWallet` same-device revive reservations, and non-destructive `checkStorageQuota()`.
+  - Added signed offline bootstrap config (`GET /api/offline/bootstrap`) and pre-issued single-use signed Lucky Draw entitlements (`POST /api/liveops/lucky-draw/redeem-offline`) with zero client-invented randomness.
+  - Upgraded `SyncQueueManager` + added `SyncStatusBar` (Auto-Sync ON by default, toggleable without deleting queue, `/api/health` reachability check, dependency-ordered flush, 6-state UI, `Sync Now`, and destructive-action warning in `ProfileModal`).
+  - Added IndexedDB cached snapshots (`CACHED / OFFLINE`, never `LIVE`) and `Pending Verification` labels to `LeaderboardModal`.
+- **WS-06 Independent Selectable Active-Game Live Cricket Score Ticker (`FE-038`, `PO-006` Decision B)**:
+  - Added `GET /api/cricket/status`, `/api/cricket/series`, `/api/cricket/series/:seriesId/matches`, and bounded SSE push channel `GET /api/cricket/stream` (zero fabricated live scores when unconfigured).
+  - Created isolated, ErrorBoundary-wrapped `ActiveGameCricketTicker` mounted in a reserved strip above the gameplay board in `src/App.tsx` (zero overlap, zero game-engine dependency, non-interrupting Series → Match selector, score-only flash with deduplication, provider-confirmed events only, reconnect burst suppression, and strict `OFFLINE`/`LAST UPDATED` labels).
+- **WS-00 / WS-07 Governance, Telemetry & Data Portability (`GOV-001`–`GOV-009`)**:
+  - Added `src/config/governanceConfig.ts`, `GET /api/ops/usage` (usage + 1x/5x/10x illustrative cost/free-tier scenarios), `GET /api/account/export` + JSON export UI in `ProfileModal.tsx`, and `docs/V24_TRACEABILITY_AND_GOVERNANCE.md`.

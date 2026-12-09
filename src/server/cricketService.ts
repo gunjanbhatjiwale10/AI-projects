@@ -12,6 +12,10 @@ import {
   type CricketFeaturedResponse,
   type CricketMatch,
   type CricketMatchSummaryResponse,
+  type CricketSeries,
+  type CricketSeriesListResponse,
+  type CricketSeriesMatchesResponse,
+  type CricketStatusResponse,
 } from '../types/cricket.ts';
 
 export interface CricketFilterOptions {
@@ -26,11 +30,13 @@ export interface CricketProviderAdapter {
   isConfigured(): boolean;
   fetchLiveMatches(): Promise<CricketMatch[]>;
   fetchMatchSummary(matchId: string): Promise<CricketMatch | null>;
+  fetchSeries?(): Promise<CricketSeries[]>;
+  fetchSeriesMatches?(seriesId: string): Promise<CricketMatch[]>;
 }
 
 /**
  * Default safe adapter when no approved commercial cricket feed provider is configured.
- * Strictly NEVER fabricates or mocks live match scores (PRS v1.2 Section 4.3 & OD-04).
+ * Strictly NEVER fabricates or mocks live match scores (PRS v1.2 Section 4.3, v2.4 DEV-061).
  */
 export class UnconfiguredCricketAdapter implements CricketProviderAdapter {
   public readonly name = 'unconfigured';
@@ -45,6 +51,14 @@ export class UnconfiguredCricketAdapter implements CricketProviderAdapter {
 
   async fetchMatchSummary(_matchId: string): Promise<CricketMatch | null> {
     return null;
+  }
+
+  async fetchSeries(): Promise<CricketSeries[]> {
+    return [];
+  }
+
+  async fetchSeriesMatches(_seriesId: string): Promise<CricketMatch[]> {
+    return [];
   }
 }
 
@@ -299,6 +313,161 @@ export class CricketFeedService {
         lastUpdatedAt: null,
         match: null,
         providerConfigured: true,
+      };
+    }
+  }
+
+  isFeatureEnabled(): boolean {
+    return process.env.CRICKET_TICKER_ENABLED !== 'false';
+  }
+
+  getTickerStatus(): CricketStatusResponse {
+    const providerConfigured = this.adapter.isConfigured();
+    const featureEnabled = this.isFeatureEnabled();
+    return {
+      featureEnabled,
+      providerConfigured,
+      providerName: this.adapter.name,
+      mode: 'active_game_selectable_decision_b',
+      note: providerConfigured
+        ? `Live provider '${this.adapter.name}' active.`
+        : 'No commercial cricket data provider configured yet (PO-006 / DEV-061). Zero fabricated scores returned.',
+    };
+  }
+
+  async getSeriesList(): Promise<CricketSeriesListResponse> {
+    const featureEnabled = this.isFeatureEnabled();
+    const providerConfigured = this.adapter.isConfigured();
+    if (!featureEnabled || !providerConfigured) {
+      return {
+        success: true,
+        featureEnabled,
+        providerConfigured,
+        dataFreshness: 'unavailable',
+        lastUpdatedAt: null,
+        series: [],
+      };
+    }
+
+    try {
+      if (typeof this.adapter.fetchSeries === 'function') {
+        const series = await this.adapter.fetchSeries();
+        return {
+          success: true,
+          featureEnabled: true,
+          providerConfigured: true,
+          dataFreshness: series.length > 0 ? 'fresh' : 'unavailable',
+          lastUpdatedAt: new Date().toISOString(),
+          series: Array.isArray(series) ? series : [],
+        };
+      }
+
+      // Derive series list deterministically from live matches if adapter doesn't implement fetchSeries
+      const { snapshot, freshness } = await this.getUpstreamLiveSnapshot();
+      const map = new Map<string, CricketSeries>();
+      for (const m of snapshot?.matches ?? []) {
+        const sid = m.seriesId || m.competitionId;
+        const existing = map.get(sid);
+        if (existing) {
+          existing.matchCount += 1;
+        } else {
+          map.set(sid, {
+            id: sid,
+            name: m.seriesName || m.competitionName,
+            shortName: m.competitionShortName,
+            competitionId: m.competitionId,
+            status: m.status,
+            matchCount: 1,
+          });
+        }
+      }
+      const series = Array.from(map.values());
+      return {
+        success: true,
+        featureEnabled: true,
+        providerConfigured: true,
+        dataFreshness: series.length > 0 ? freshness : 'unavailable',
+        lastUpdatedAt: snapshot?.lastUpdatedAt ?? null,
+        series,
+      };
+    } catch {
+      return {
+        success: true,
+        featureEnabled: true,
+        providerConfigured: true,
+        dataFreshness: 'unavailable',
+        lastUpdatedAt: null,
+        series: [],
+      };
+    }
+  }
+
+  async getSeriesMatches(seriesId: string): Promise<CricketSeriesMatchesResponse> {
+    const cleanId = seriesId.trim();
+    const featureEnabled = this.isFeatureEnabled();
+    const providerConfigured = this.adapter.isConfigured();
+
+    if (!cleanId || cleanId.length > 80 || !/^[a-zA-Z0-9_\-]+$/.test(cleanId)) {
+      return {
+        success: false,
+        featureEnabled,
+        providerConfigured,
+        seriesId: cleanId,
+        dataFreshness: 'unavailable',
+        lastUpdatedAt: null,
+        matches: [],
+      };
+    }
+
+    if (!featureEnabled || !providerConfigured) {
+      return {
+        success: true,
+        featureEnabled,
+        providerConfigured,
+        seriesId: cleanId,
+        dataFreshness: 'unavailable',
+        lastUpdatedAt: null,
+        matches: [],
+      };
+    }
+
+    try {
+      if (typeof this.adapter.fetchSeriesMatches === 'function') {
+        const matches = await this.adapter.fetchSeriesMatches(cleanId);
+        const list = Array.isArray(matches) ? matches : [];
+        return {
+          success: true,
+          featureEnabled: true,
+          providerConfigured: true,
+          seriesId: cleanId,
+          dataFreshness: list.length > 0 ? 'fresh' : 'unavailable',
+          lastUpdatedAt: list[0]?.lastUpdatedAt ?? new Date().toISOString(),
+          matches: list,
+        };
+      }
+
+      const { snapshot, freshness } = await this.getUpstreamLiveSnapshot();
+      const filtered = (snapshot?.matches ?? []).filter(
+        (m) => (m.seriesId || m.competitionId) === cleanId
+      );
+      return {
+        success: true,
+        featureEnabled: true,
+        providerConfigured: true,
+        seriesId: cleanId,
+        dataFreshness: filtered.length > 0 ? freshness : 'unavailable',
+        lastUpdatedAt: snapshot?.lastUpdatedAt ?? null,
+        matches: filtered,
+      };
+    } catch {
+      return {
+        success: true,
+        featureEnabled: true,
+        providerConfigured: true,
+        seriesId: cleanId,
+        dataFreshness: 'unavailable',
+        lastUpdatedAt: null,
+        matches: [],
       };
     }
   }

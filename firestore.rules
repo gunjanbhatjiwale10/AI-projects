@@ -26,15 +26,9 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
-    function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'gunjan.bhatjiwale@gmail.com';
-    }
-
+    // DEV-014 / BR-007: Managed server-side admin role only (no hard-coded admin email)
     function isAdmin() {
-      return isVerifiedUser() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'gunjan.bhatjiwale@gmail.com'
-      );
+      return isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
     function isValidId(id) {
@@ -268,15 +262,21 @@ service cloud.firestore {
       allow get: if isValidId(userId);
       allow list: if false;
 
+      // DEV-013 / BR-003: Client creates profile with xp == 0 and empty badges only; deleted accounts locked out
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
         && isValidPlayerProfile(incoming())
         && incoming().userId == request.auth.uid
+        && incoming().xp == 0
+        && incoming().badges.size() == 0
         && incoming().version == 1
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/users/$(userId));
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.accountStatus != 'deleted';
 
+      // DEV-013 / BR-003: Client profile updates are restricted strictly to editable display fields;
+      // XP and badges are immutable from client code and authoritative on the backend.
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isValidPlayerProfile(incoming())
@@ -288,27 +288,11 @@ service cloud.firestore {
           || (
             isVerifiedOwner(userId)
             && incoming().version >= existing().version
-            && (
-              // Action: Update display profile, avatar, & country selection
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'displayName', 'avatar', 'title', 'countryCode', 'countryName', 'version', 'updatedAt'
-              ])
-              ||
-              // Action: Append earned daily challenge badges/XP (monotonic)
-              (
-                incoming().xp >= existing().xp
-                && incoming().badges.size() >= existing().badges.size()
-                && incoming().diff(existing()).affectedKeys().hasOnly(['badges', 'xp', 'version', 'updatedAt'])
-              )
-              ||
-              // Action: Combined profile, country & badge sync (monotonic XP)
-              (
-                incoming().xp >= existing().xp
-                && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'displayName', 'avatar', 'title', 'countryCode', 'countryName', 'badges', 'xp', 'version', 'updatedAt'
-                ])
-              )
-            )
+            && incoming().xp == existing().xp
+            && incoming().badges == existing().badges
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'avatar', 'title', 'countryCode', 'countryName', 'version', 'updatedAt'
+            ])
           )
         );
 
@@ -329,13 +313,17 @@ service cloud.firestore {
       // Secure list query: strictly enforced via resource.data without get()/exists()
       allow list: if
         (resource.data.validationStatus == 'verified' && resource.data.mode in ['marathon', 'sprint', 'ultra'])
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || isBootstrappedAdmin();
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
 
+      // DEV-011 / BR-002: Clients may NEVER create official 'verified' or 'flagged' competitive scores directly.
+      // Only legacy guest migration history ('local_migrated') is client-writable; official verified scores
+      // are persisted exclusively by trusted backend services.
       allow create: if isVerifiedUser()
         && isValidId(scoreId)
         && isValidScoreSubmission(incoming())
         && incoming().userId == request.auth.uid
+        && incoming().validationStatus == 'local_migrated'
+        && incoming().verificationSignature == 'guest_migrated'
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
 

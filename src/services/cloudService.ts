@@ -41,9 +41,9 @@ import {
   type CricketPreferences,
 } from '../types/cricket';
 import { resolveApiUrl } from '../utils/runtime';
+import { idbGetKv, idbSetKv } from '../storage/indexedDb';
 import {
   getLeaderboardCycleWindow,
-  isTimestampInCycle,
   type LeaderboardCycle,
   type LeaderboardCycleWindow,
 } from '../utils/leaderboardCycles';
@@ -154,6 +154,8 @@ export interface OfficialLeaderboardPage {
   hasMore: boolean;
   cycle: LeaderboardCycle;
   cycleWindow: LeaderboardCycleWindow;
+  fromCache?: boolean;
+  cachedAtMs?: number;
 }
 
 export interface VerifiedScoreSubmissionResponse extends VerificationResult {
@@ -392,13 +394,15 @@ async function runEnsureUserAccountAndProfile(
 
     if (!profileSnap.exists()) {
       const country = findCountryByCode(localProfile.countryCode);
+      // DEV-013 / BR-003: Client profile creation initializes authoritative xp=0, badges=[]
+      // Server progression store remains the sole authority for earned XP and badges.
       const initialProfile = {
         userId: uid,
         displayName: displayNameFallback,
         avatar: clampAvatar(localProfile.avatar),
         title: clampString(localProfile.title, 40, 'Arcade Novice'),
-        badges: localBadgeIds,
-        xp: Math.max(0, Math.min(1000000, Math.round(localProfile.xp || 0))),
+        badges: [] as string[],
+        xp: 0,
         countryCode: country.code,
         countryName: country.name,
         version: 1,
@@ -413,7 +417,7 @@ async function runEnsureUserAccountAndProfile(
         countryCode: initialProfile.countryCode,
         countryName: initialProfile.countryName,
         badges: localProfile.badges || [],
-        xp: initialProfile.xp,
+        xp: Math.max(0, Math.round(localProfile.xp || 0)),
         version: 1,
         updatedAt: new Date().toISOString(),
       };
@@ -521,13 +525,14 @@ export async function syncProfileToCloud(profile: UserProfile): Promise<UserProf
     const country = findCountryByCode(profile.countryCode);
 
     if (!snap.exists()) {
+      // DEV-013 / BR-003: Client creates display profile only; xp=0 & badges=[]
       await setDoc(profileDocRef, {
         userId: uid,
         displayName: localSnapshot.displayName,
         avatar: localSnapshot.avatar,
         title: localSnapshot.title,
-        badges: localSnapshot.badges,
-        xp: localSnapshot.xp,
+        badges: [],
+        xp: 0,
         countryCode: country.code,
         countryName: country.name,
         version: 1,
@@ -554,18 +559,17 @@ export async function syncProfileToCloud(profile: UserProfile): Promise<UserProf
       updatedAtMs: timestampToMs(remoteData.updatedAt),
     };
 
-    // Ensure local explicit save bumps version above remote for editable fields while preserving monotonic XP/badges
+    // Ensure local explicit save bumps version above remote for editable display fields only.
     const { merged } = resolveProfileConflict(
       { ...localSnapshot, version: Math.max(localSnapshot.version, remoteSnapshot.version + 1) },
       remoteSnapshot
     );
 
+    // DEV-013 / BR-003: Never write xp or badges from client; only editable display fields.
     await updateDoc(profileDocRef, {
       displayName: merged.displayName,
       avatar: merged.avatar,
       title: merged.title,
-      badges: merged.badges,
-      xp: merged.xp,
       countryCode: country.code,
       countryName: country.name,
       version: merged.version,
@@ -579,7 +583,7 @@ export async function syncProfileToCloud(profile: UserProfile): Promise<UserProf
       title: merged.title,
       countryCode: country.code,
       countryName: country.name,
-      xp: merged.xp,
+      xp: profile.xp,
       version: merged.version,
       updatedAt: new Date().toISOString(),
     };
@@ -1168,6 +1172,9 @@ export async function verifyAndPersistCompetitiveScore(params: {
       claimedLevel: params.claimedLevel,
       elapsedMs: params.elapsedMs,
       piecesDropped: params.piecesDropped,
+      playerName: clampString(params.playerName, 30, 'Arcade Player'),
+      avatar: clampAvatar(params.avatar),
+      date: toIsoDate(params.date),
       events: params.events,
       placements: params.placements,
       slowMotionEvents: params.slowMotionEvents,
@@ -1178,58 +1185,17 @@ export async function verifyAndPersistCompetitiveScore(params: {
   });
 
   const verification = (await res.json()) as VerifiedScoreSubmissionResponse;
-  if (!res.ok || !verification.accepted) {
-    return verification;
-  }
-
-  // Persist verified or flagged record to Firestore if user email is verified
-  if (fbUser.emailVerified) {
-    const scoreDocId = sanitizeDocId(verification.sessionId, 'score');
-    const scoreRef = doc(db, 'scores', scoreDocId);
-    try {
-      const existing = await getDoc(scoreRef);
-      if (!existing.exists()) {
-        const docPayload: Record<string, unknown> = {
-          userId: fbUser.uid,
-          playerName: clampString(params.playerName, 30, 'Arcade Player'),
-          avatar: clampAvatar(params.avatar),
-          mode: params.mode,
-          verifiedScore: verification.verifiedScore,
-          lines: verification.lines,
-          level: verification.level,
-          elapsedMs: verification.elapsedMs,
-          validationStatus: verification.validationStatus,
-          reasonCodes: verification.reasonCodes.slice(0, 10),
-          sessionId: scoreDocId,
-          verificationSignature: verification.verificationSignature,
-          rulesetVersion: verification.rulesetVersion,
-          date: toIsoDate(params.date),
-          createdAt: serverTimestamp(),
-        };
-        if (verification.revived) {
-          docPayload.revived = true;
-          docPayload.reviveCount = verification.reviveCount ?? 1;
-          if (verification.reviveTransactionId) {
-            docPayload.reviveTransactionId = verification.reviveTransactionId.slice(0, 64);
-          }
-        }
-        await setDoc(scoreRef, docPayload);
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `scores/${scoreDocId}`);
-    }
-  }
-
+  // DEV-011 / BR-002: Official verified score persistence occurs exclusively on the trusted backend
+  // inside POST /api/sessions/verify. The client never writes official verified scores directly to Firestore.
   return verification;
 }
 
 /**
- * Fetch Official Global Leaderboard (US-015 + v2.0 Phase 5 Weekly/Monthly UTC Cycles)
- * - Strictly verified runs only (validationStatus == 'verified').
- * - Excludes Zen mode.
- * - Filters timestamps against deterministic UTC cycle boundaries (All-Time, Weekly, Monthly).
- * - Marathon & Ultra ranked by highest verifiedScore (deterministic tie-breaker: earliest createdAt).
- * - Sprint (40L) ranked by fastest elapsedMs for 40+ line completions.
+ * Fetch Official Global Leaderboard (DEV-011 / BR-002 + FE-034 Offline Snapshot Cache)
+ * - Reads exclusively from backend-authoritative GET /api/leaderboards/official.
+ * - Strictly verified runs only (validationStatus == 'verified'); excludes Zen mode.
+ * - Caches the latest fetched page in IndexedDB so offline play displays a clearly labelled
+ *   CACHED / OFFLINE snapshot with last-updated timestamp (never labelled LIVE).
  */
 export async function fetchOfficialLeaderboard(
   mode: 'marathon' | 'sprint' | 'ultra',
@@ -1238,75 +1204,83 @@ export async function fetchOfficialLeaderboard(
   cycle: LeaderboardCycle = 'all_time'
 ): Promise<OfficialLeaderboardPage> {
   const cycleWindow = getLeaderboardCycleWindow(cycle);
-  const scoresCol = collection(db, 'scores');
-  const q = query(
-    scoresCol,
-    where('validationStatus', '==', 'verified'),
-    where('mode', '==', mode),
-    limit(200)
+  const cacheKey = `official_leaderboard_cache_v2:${mode}:${cycle}:${page}:${pageSize}`;
+  const currentUid = auth.currentUser?.uid;
+  const endpoint = resolveApiUrl(
+    `/api/leaderboards/official?mode=${encodeURIComponent(mode)}&cycle=${encodeURIComponent(cycle)}&page=${page}&pageSize=${pageSize}`
   );
 
-  try {
-    const snapshot = await getDocs(q);
-    const currentUid = auth.currentUser?.uid;
-
-    const rawEntries: (ScoreEntry & { _createdAtMs: number })[] = [];
-    snapshot.forEach((docSnap) => {
-      const d = docSnap.data();
-      // For official Sprint rankings, require full 40-line completion
-      if (mode === 'sprint' && (d.lines || 0) < 40) return;
-
-      const createdAtMs = timestampToMs(d.createdAt);
-      if (!isTimestampInCycle(createdAtMs, cycleWindow)) return;
-
-      rawEntries.push({
-        id: docSnap.id,
-        userId: d.userId,
-        playerName: d.playerName || 'Arcade Player',
-        avatar: d.avatar || 'preset:ninja',
-        mode: d.mode,
-        score: d.verifiedScore || 0,
-        lines: d.lines || 0,
-        level: d.level || 1,
-        timeMs: d.elapsedMs || 0,
-        date: d.date || '',
-        isLocalPlayer: Boolean(currentUid && d.userId === currentUid),
-        validationStatus: 'verified',
-        sessionId: d.sessionId,
-        rulesetVersion: d.rulesetVersion,
-        revived: Boolean(d.revived),
-        reviveCount: typeof d.reviveCount === 'number' ? d.reviveCount : d.revived ? 1 : 0,
-        reviveTransactionId: typeof d.reviveTransactionId === 'string' ? d.reviveTransactionId : undefined,
-        _createdAtMs: createdAtMs,
+  if (endpoint) {
+    try {
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
       });
-    });
-
-    rawEntries.sort((a, b) => {
-      if (mode === 'sprint') {
-        if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
-        if (b.score !== a.score) return b.score - a.score;
-        return a._createdAtMs - b._createdAtMs;
+      if (res.ok) {
+        const data = (await res.json()) as {
+          entries?: ScoreEntry[];
+          totalCount?: number;
+          page?: number;
+          pageSize?: number;
+          hasMore?: boolean;
+          cycle?: LeaderboardCycle;
+          cycleWindow?: LeaderboardCycleWindow;
+        };
+        const entries: ScoreEntry[] = Array.isArray(data.entries)
+          ? data.entries.map((entry) => ({
+              ...entry,
+              isLocalPlayer: Boolean(currentUid && entry.userId === currentUid),
+              validationStatus: 'verified',
+            }))
+          : [];
+        const result: OfficialLeaderboardPage = {
+          entries,
+          totalCount: typeof data.totalCount === 'number' ? data.totalCount : entries.length,
+          page: typeof data.page === 'number' ? data.page : page,
+          pageSize: typeof data.pageSize === 'number' ? data.pageSize : pageSize,
+          hasMore: Boolean(data.hasMore),
+          cycle: data.cycle || cycle,
+          cycleWindow: data.cycleWindow || cycleWindow,
+          fromCache: false,
+          cachedAtMs: Date.now(),
+        };
+        await idbSetKv(cacheKey, result).catch(() => {});
+        return result;
       }
-      if (b.score !== a.score) return b.score - a.score;
-      return a._createdAtMs - b._createdAtMs;
-    });
-
-    const totalCount = rawEntries.length;
-    const startIdx = Math.max(0, (page - 1) * pageSize);
-    const pageSlice = rawEntries.slice(startIdx, startIdx + pageSize).map(({ _createdAtMs: _ts, ...entry }) => entry);
-
-    return {
-      entries: pageSlice,
-      totalCount,
-      page,
-      pageSize,
-      hasMore: startIdx + pageSize < totalCount,
-      cycle,
-      cycleWindow,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `scores?mode=${mode}&cycle=${cycle}`);
+    } catch {
+      // Fall through to cached offline snapshot
+    }
   }
+
+  // FE-034: Return cached leaderboard snapshot clearly marked fromCache=true when offline/unreachable
+  try {
+    const cached = await idbGetKv<OfficialLeaderboardPage>(cacheKey);
+    if (cached && Array.isArray(cached.entries)) {
+      return {
+        ...cached,
+        entries: cached.entries.map((entry) => ({
+          ...entry,
+          isLocalPlayer: Boolean(currentUid && entry.userId === currentUid),
+        })),
+        fromCache: true,
+        cachedAtMs: cached.cachedAtMs || Date.now(),
+      };
+    }
+  } catch {
+    // Ignore IDB errors and return empty offline snapshot
+  }
+
+  return {
+    entries: [],
+    totalCount: 0,
+    page,
+    pageSize,
+    hasMore: false,
+    cycle,
+    cycleWindow,
+    fromCache: true,
+    cachedAtMs: undefined,
+  };
 }
 
 // ============================================================================

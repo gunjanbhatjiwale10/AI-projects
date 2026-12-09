@@ -327,4 +327,111 @@ describe.skipIf(!hasEmulator)('BR-009: Live Firebase Firestore Emulator Security
     );
     await assertFails(deleteDoc(doc(userScore, 'scores', 'score_existing')));
   });
+
+  it('SEC-A01 (DEV-011): denies direct client creation of official verified score even with a fabricated 64-hex signature', async () => {
+    await seedUserDoc('user_forger');
+    const userForger = verifiedContext('user_forger', 'forger@example.com').firestore();
+
+    await assertFails(
+      setDoc(doc(userForger, 'scores', 'score_forged_verified'), {
+        userId: 'user_forger',
+        playerName: 'Forger',
+        avatar: 'preset:ninja',
+        mode: 'marathon',
+        verifiedScore: 99999,
+        lines: 40,
+        level: 5,
+        elapsedMs: 60000,
+        validationStatus: 'verified',
+        reasonCodes: [],
+        sessionId: 'score_forged_verified',
+        verificationSignature: 'c'.repeat(64),
+        rulesetVersion: 'line-wipe-v1',
+        date: '2026-04-01',
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // Legacy local_migrated guest history remains explicitly permitted for owner migration only
+    await assertSucceeds(
+      setDoc(doc(userForger, 'scores', 'score_guest_mig'), {
+        userId: 'user_forger',
+        playerName: 'Forger',
+        avatar: 'preset:ninja',
+        mode: 'marathon',
+        verifiedScore: 1200,
+        lines: 10,
+        level: 2,
+        elapsedMs: 45000,
+        validationStatus: 'local_migrated',
+        reasonCodes: ['GUEST_LOCAL_MIGRATION'],
+        sessionId: 'score_guest_mig',
+        verificationSignature: 'guest_migrated',
+        rulesetVersion: 'line-wipe-v1',
+        date: '2026-04-01',
+        createdAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('SEC-A03 (DEV-013): denies direct client XP increase or badge append on /profiles/{uid}', async () => {
+    await seedUserDoc('user_prog');
+    const userProg = verifiedContext('user_prog', 'prog@example.com').firestore();
+
+    // Creating a profile with non-zero client XP is denied
+    await assertFails(
+      setDoc(doc(userProg, 'profiles', 'user_prog'), {
+        userId: 'user_prog',
+        displayName: 'PlayerProg',
+        avatar: 'preset:ninja',
+        title: 'Novice',
+        badges: [],
+        xp: 5000,
+        version: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Creating a clean profile with xp: 0 and empty badges succeeds
+    await assertSucceeds(
+      setDoc(doc(userProg, 'profiles', 'user_prog'), {
+        userId: 'user_prog',
+        displayName: 'PlayerProg',
+        avatar: 'preset:ninja',
+        title: 'Novice',
+        badges: [],
+        xp: 0,
+        version: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Updating editable display fields succeeds
+    await assertSucceeds(
+      updateDoc(doc(userProg, 'profiles', 'user_prog'), {
+        displayName: 'PlayerProgRenamed',
+        title: 'Block Tactician',
+        version: 2,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Directly increasing XP or appending badges is denied
+    await assertFails(
+      updateDoc(doc(userProg, 'profiles', 'user_prog'), {
+        xp: 9999,
+        version: 3,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(userProg, 'profiles', 'user_prog'), {
+        badges: ['forged_badge'],
+        version: 3,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
 });

@@ -1,10 +1,15 @@
 /**
- * Blocato® Arcade - Structured Observability & Engagement Analytics Module
- * (v2.0 TR-013 + v2.1 Section 19 Engagement Monitoring)
+ * Blocato® Arcade - Structured Observability, Usage & Governance Telemetry Module
+ * (v2.0 TR-013 + v2.1 Section 19 + v2.4 Section 25.8 Cricket & Offline Sync + GOV-003 Cost/Usage)
  *
  * Captures privacy-safe, allowlisted operational and engagement events without logging
  * secrets, tokens, or personal identifiable information (PII).
  */
+
+import {
+  FREE_ACCESS_BINDING_POLICY,
+  ILLUSTRATIVE_COST_SCENARIOS,
+} from '../config/governanceConfig.ts';
 
 export type AllowedTelemetryEvent =
   | 'game_started'
@@ -20,6 +25,7 @@ export type AllowedTelemetryEvent =
   | 'pb_ghost_updated'
   | 'lucky_draw_spin'
   | 'lucky_draw_duplicate_blocked'
+  | 'lucky_draw_offline_redeemed'
   | 'streak_day_qualified'
   | 'streak_day_claimed'
   | 'streak_cycle_completed'
@@ -31,6 +37,14 @@ export type AllowedTelemetryEvent =
   | 'collection_album_viewed'
   | 'player_level_up'
   | 'engagement_cap_triggered'
+  | 'offline_config_fetched'
+  | 'offline_sync_completed'
+  | 'cricket_ticker_toggled'
+  | 'cricket_series_selected'
+  | 'cricket_match_selected'
+  | 'cricket_score_flashed'
+  | 'cricket_offline_fallback'
+  | 'account_data_exported'
   | 'client_error'
   | 'api_error';
 
@@ -48,6 +62,7 @@ export const ALLOWED_TELEMETRY_EVENTS = new Set<AllowedTelemetryEvent>([
   'pb_ghost_updated',
   'lucky_draw_spin',
   'lucky_draw_duplicate_blocked',
+  'lucky_draw_offline_redeemed',
   'streak_day_qualified',
   'streak_day_claimed',
   'streak_cycle_completed',
@@ -59,6 +74,14 @@ export const ALLOWED_TELEMETRY_EVENTS = new Set<AllowedTelemetryEvent>([
   'collection_album_viewed',
   'player_level_up',
   'engagement_cap_triggered',
+  'offline_config_fetched',
+  'offline_sync_completed',
+  'cricket_ticker_toggled',
+  'cricket_series_selected',
+  'cricket_match_selected',
+  'cricket_score_flashed',
+  'cricket_offline_fallback',
+  'account_data_exported',
   'client_error',
   'api_error',
 ]);
@@ -74,8 +97,9 @@ const MAX_RECENT_EVENTS = 250;
 
 class ObservabilityService {
   private readonly startedAtMs = Date.now();
-  private readonly buildVersion = process.env.APP_BUILD_VERSION || '2.1.0-rc1';
+  private readonly buildVersion = process.env.APP_BUILD_VERSION || '2.4.0-rc1';
   private readonly environment = process.env.VITE_APP_ENV || process.env.NODE_ENV || 'development';
+  private apiRequestCount = 0;
   private readonly counters: Record<AllowedTelemetryEvent, number> = {
     game_started: 0,
     game_completed: 0,
@@ -90,6 +114,7 @@ class ObservabilityService {
     pb_ghost_updated: 0,
     lucky_draw_spin: 0,
     lucky_draw_duplicate_blocked: 0,
+    lucky_draw_offline_redeemed: 0,
     streak_day_qualified: 0,
     streak_day_claimed: 0,
     streak_cycle_completed: 0,
@@ -101,12 +126,24 @@ class ObservabilityService {
     collection_album_viewed: 0,
     player_level_up: 0,
     engagement_cap_triggered: 0,
+    offline_config_fetched: 0,
+    offline_sync_completed: 0,
+    cricket_ticker_toggled: 0,
+    cricket_series_selected: 0,
+    cricket_match_selected: 0,
+    cricket_score_flashed: 0,
+    cricket_offline_fallback: 0,
+    account_data_exported: 0,
     client_error: 0,
     api_error: 0,
   };
   /** Section 19: Lucky Draw reward band distribution monitoring vs configured odds */
   private readonly luckyDrawDistribution: Record<string, number> = {};
   private readonly recent: RecordedTelemetryEntry[] = [];
+
+  recordApiRequest(): void {
+    this.apiRequestCount += 1;
+  }
 
   record(event: AllowedTelemetryEvent, meta?: { mode?: string; code?: string }): void {
     if (!ALLOWED_TELEMETRY_EVENTS.has(event)) return;
@@ -145,6 +182,25 @@ class ObservabilityService {
       counters: { ...this.counters },
       luckyDrawDistribution: { ...this.luckyDrawDistribution },
       recentCount: this.recent.length,
+    };
+  }
+
+  getUsageAndCostReport() {
+    return {
+      version: this.buildVersion,
+      environment: this.environment,
+      uptimeSec: Math.floor((Date.now() - this.startedAtMs) / 1000),
+      policy: FREE_ACCESS_BINDING_POLICY,
+      runtimeUsage: {
+        apiRequestsSinceStart: this.apiRequestCount,
+        verifiedReplays: this.counters.replay_verified,
+        rejectedReplays: this.counters.replay_rejected,
+        offlineConfigBootstraps: this.counters.offline_config_fetched,
+        offlineLuckyDrawRedemptions: this.counters.lucky_draw_offline_redeemed,
+        accountDataExports: this.counters.account_data_exported,
+        apiErrors: this.counters.api_error,
+      },
+      illustrativeScenarios: ILLUSTRATIVE_COST_SCENARIOS,
     };
   }
 }

@@ -12,9 +12,9 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { resolveDurableStorePath } from './durableStorageConfig.ts';
 import type { GameMode, ThemeId } from '../types/tetris.ts';
 import {
   ACHIEVEMENT_CATALOGUE,
@@ -1095,10 +1095,11 @@ export class FileBackedProgressionStore implements DurableProgressionStore {
   ) {
     const resolvedPath =
       typeof optionsOrPath === 'string' ? optionsOrPath : optionsOrPath?.filePath;
-    this.filePath =
-      resolvedPath ||
-      process.env.PROGRESSION_STORE_PATH ||
-      path.join(os.tmpdir(), 'blocato-arcade-progression-store.json');
+    this.filePath = resolveDurableStorePath({
+      envVar: 'PROGRESSION_STORE_PATH',
+      defaultFileName: 'blocato-arcade-progression-store.json',
+      explicitPath: resolvedPath,
+    });
     this.lockPath = `${this.filePath}.lock`;
     this.walletStore =
       walletStoreArg ||

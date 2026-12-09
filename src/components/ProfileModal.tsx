@@ -394,6 +394,46 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
   };
 
+  const handleExportAccountData = async () => {
+    setAccountBusy(true);
+    setAccountError(null);
+    setAccountMessage(null);
+    try {
+      const endpoint = resolveApiUrl('/api/account/export');
+      if (!endpoint) {
+        throw new Error('Data export requires an active backend connection.');
+      }
+      const { auth } = await import('../lib/firebase');
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) {
+        throw new Error('Sign in required to export your account data.');
+      }
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Unable to export account data.');
+      }
+      const exportPayload = await res.json();
+      const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `blocato-account-export-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      setAccountMessage('Account data exported as JSON (wallet, progression, live-ops, and verified scores).');
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Unable to export account data.');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
   const handleConfirmDeleteAccount = async () => {
     if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') return;
     setAccountBusy(true);
@@ -1423,6 +1463,24 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     </div>
                   )}
 
+                  {/* Portable User Data Export (GOV-008) */}
+                  <div className="flex items-center justify-between gap-3 py-2 border-b border-slate-800">
+                    <div>
+                      <div className="font-semibold text-slate-200">Export My Data (JSON)</div>
+                      <div className="text-[11px] text-slate-400">
+                        Download your verified scores, wallet ledger, achievements, and live-ops records.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={accountBusy}
+                      onClick={() => void handleExportAccountData()}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500/15 border border-cyan-500/35 hover:bg-cyan-500/25 text-cyan-200 font-semibold shrink-0"
+                    >
+                      Export JSON
+                    </button>
+                  </div>
+
                   {/* Two-Step Confirmed Account Deletion */}
                   <div className="pt-2 space-y-2.5">
                     <div>
@@ -1442,6 +1500,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       </button>
                     ) : (
                       <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/40 space-y-2.5">
+                        {syncStatus && (syncStatus.pendingCount > 0 || syncStatus.permanentFailures.length > 0) && (
+                          <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] leading-relaxed">
+                            <strong>Warning (FE-036):</strong> You have{' '}
+                            {syncStatus.pendingCount + syncStatus.permanentFailures.length} unsynced local item(s) waiting to upload. Deleting your account now will permanently discard pending offline progress.
+                          </div>
+                        )}
                         <p className="text-rose-200">
                           Type <strong className="font-mono text-rose-300">DELETE</strong> below to confirm permanent account deletion:
                         </p>

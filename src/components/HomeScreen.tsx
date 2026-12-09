@@ -40,6 +40,7 @@ import { AuthUser } from '../types/auth';
 import type { CricketFeaturedResponse, CricketMatch } from '../types/cricket';
 import type { ClientMilestoneStatus } from '../services/cloudService';
 import { CricketTicker } from './CricketTicker';
+import { SyncStatusBar } from './SyncStatusBar';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
 import type { ProgressionTab } from './ProgressionHubModal';
 
@@ -144,6 +145,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   return (
     <div className="w-full max-w-5xl mx-auto px-4 py-4 sm:py-6 flex flex-col gap-6 animate-fade-in">
+      {/* v2.4 FE-031 / FE-036: Unobtrusive 6-State Offline Sync & Auto-Sync Control Bar */}
+      <SyncStatusBar isSignedIn={Boolean(currentUser)} />
+
       {/* 1. Hero Arcade Marquee Banner */}
       <div
         className={`p-6 sm:p-8 rounded-3xl border text-center relative overflow-hidden shadow-2xl flex flex-col items-center justify-center ${
