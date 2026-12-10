@@ -797,18 +797,138 @@ export class SyncQueueManager {
     if (!target) return false;
 
     const preservedIdempotencyKey = target.idempotencyKey || target.id;
+    let payloadToEnqueue = target.payload;
+    if (target.type === 'submit_score') {
+      const { adapted, validation } = adaptLegacyScoreSubmissionPayload(
+        target.payload,
+        preservedIdempotencyKey
+      );
+      if (validation.valid) {
+        payloadToEnqueue = adapted;
+      }
+    }
+
     const nextFailures = this.status.permanentFailures.filter((f) => f.id !== id);
     savePermanentFailures(nextFailures);
     this.updateStatus({ permanentFailures: nextFailures });
 
-    await this.enqueue(target.type, target.payload, preservedIdempotencyKey, {
+    await this.enqueue(target.type, payloadToEnqueue, preservedIdempotencyKey, {
       sessionId:
-        typeof target.payload?.localScoreId === 'string'
-          ? target.payload.localScoreId
+        typeof payloadToEnqueue?.localScoreId === 'string'
+          ? payloadToEnqueue.localScoreId
           : undefined,
       originalCreatedAt: target.createdAt,
     });
     return true;
+  }
+
+  /**
+   * One-tap batch recovery for Needs Review items (DEV-085 / DEV-087):
+   * - Safely adapts legacy `submit_score` payloads via `adaptLegacyScoreSubmissionPayload` without
+   *   changing scores or generating new sessions.
+   * - Re-enqueues every valid/retryable review item preserving its EXACT original `idempotencyKey`.
+   * - Leaves permanently invalid items visible in Needs Review with their exact diagnostic reason
+   *   (never silently drops or auto-dismisses any item).
+   * - Triggers a single clean sync flush (`syncNow()`) unless `autoFlush: false` is passed.
+   */
+  async retryAllValidPermanentFailures(options?: {
+    autoFlush?: boolean;
+  }): Promise<{
+    retriedCount: number;
+    skippedInvalidCount: number;
+    message: string;
+  }> {
+    const current = [...this.status.permanentFailures];
+    if (current.length === 0) {
+      return {
+        retriedCount: 0,
+        skippedInvalidCount: 0,
+        message: 'No review items waiting to retry.',
+      };
+    }
+
+    const toRetry: Array<{
+      item: PermanentSyncFailure;
+      payload: Record<string, unknown>;
+      idempotencyKey: string;
+    }> = [];
+    const remaining: PermanentSyncFailure[] = [];
+
+    for (const item of current) {
+      const preservedKey = item.idempotencyKey || item.id;
+      if (item.type === 'submit_score') {
+        const { adapted, validation } = adaptLegacyScoreSubmissionPayload(
+          item.payload,
+          preservedKey
+        );
+        if (validation.valid) {
+          toRetry.push({
+            item,
+            payload: adapted,
+            idempotencyKey: preservedKey,
+          });
+        } else {
+          const primary = validation.issues[0];
+          remaining.push({
+            ...item,
+            state: 'failed_permanent',
+            errorCategory: 'validation_schema',
+            errorCode: primary?.code || item.errorCode || 'PERMANENTLY_INVALID',
+            errorField: primary?.field ?? item.errorField,
+            errorConstraint: primary?.constraint ?? item.errorConstraint,
+            validationIssues: validation.issues,
+            reconciliationDisposition: 'permanently_invalid',
+            nextAction:
+              'Export diagnostics for support or confirm deliberate dismissal (preserves tombstone).',
+          });
+        }
+      } else {
+        toRetry.push({
+          item,
+          payload: item.payload,
+          idempotencyKey: preservedKey,
+        });
+      }
+    }
+
+    if (toRetry.length === 0) {
+      savePermanentFailures(remaining);
+      this.updateStatus({ permanentFailures: remaining });
+      return {
+        retriedCount: 0,
+        skippedInvalidCount: remaining.length,
+        message: `All ${remaining.length} item${remaining.length === 1 ? '' : 's'} have invalid fields and remain in Needs Review.`,
+      };
+    }
+
+    savePermanentFailures(remaining);
+    this.updateStatus({ permanentFailures: remaining });
+
+    for (const entry of toRetry) {
+      await this.enqueue(entry.item.type, entry.payload, entry.idempotencyKey, {
+        sessionId:
+          typeof entry.payload?.localScoreId === 'string'
+            ? entry.payload.localScoreId
+            : undefined,
+        originalCreatedAt: entry.item.createdAt,
+        skipAutoFlush: true,
+      });
+    }
+
+    if (options?.autoFlush !== false) {
+      await this.syncNow();
+    }
+
+    const message =
+      remaining.length > 0
+        ? `Retried ${toRetry.length} valid item${toRetry.length === 1 ? '' : 's'} with original keys; ${remaining.length} permanently invalid item${remaining.length === 1 ? '' : 's'} stayed in Needs Review.`
+        : `Retried all ${toRetry.length} valid item${toRetry.length === 1 ? '' : 's'} using original idempotency keys.`;
+
+    return {
+      retriedCount: toRetry.length,
+      skippedInvalidCount: remaining.length,
+      message,
+    };
   }
 
   /**

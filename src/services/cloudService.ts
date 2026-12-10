@@ -2451,7 +2451,15 @@ export async function updateProfilePrivacyApi(privacy: {
       },
       body: JSON.stringify(privacy),
     });
-    return (await res.json()) as { ok: boolean; snapshot?: ClientLiveOpsSnapshot; error?: string };
+    const { parsed } = await parseJsonResponseSafely<{
+      ok: boolean;
+      snapshot?: ClientLiveOpsSnapshot;
+      error?: string;
+    }>(res);
+    if (!parsed) {
+      return { ok: false, error: `Profile privacy service returned HTTP ${res.status}.` };
+    }
+    return parsed;
   } catch {
     return { ok: false, error: 'Network error while updating profile privacy.' };
   }

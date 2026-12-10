@@ -509,133 +509,140 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Progression, Stats and Cosmetic Shop"
     >
-      <div className="w-full max-w-2xl max-h-[90vh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/60">
-          <div className="min-w-0">
-            <h2 className="font-arcade text-sm sm:text-base text-white tracking-wide flex items-center gap-2">
+      <div className="w-full max-w-2xl max-h-[92dvh] sm:max-h-[90vh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        {/* Header — mobile-first spacing with 44px touch targets & non-truncated subtitle */}
+        <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-slate-800 bg-slate-950/60 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-arcade text-xs sm:text-base text-white tracking-wide leading-snug flex items-center gap-2 min-w-0">
               <Award className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>ENGAGEMENT &amp; REWARDS HUB</span>
+              <span className="truncate">ENGAGEMENT HUB</span>
             </h2>
-            <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-              {isAuthenticated
-                ? liveOps?.playerLevel
-                  ? `Lv.${liveOps.playerLevel.level} ${liveOps.playerLevel.title} · ${liveOps.playerLevel.totalXp.toLocaleString()} XP · ${unclaimedCount} actionable`
-                  : `Server-validated · ${progression?.totalXp ?? 0} XP · ${unclaimedCount} actionable`
-                : 'Guest preview · Sign in to spin Daily Draw, track 6-Day Streak & earn server-verified rewards'}
-            </p>
-          </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-mono font-bold tabular-nums ${
-                walletStale
-                  ? 'bg-amber-500/15 border-amber-400/50 text-amber-200'
-                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-              }`}
-              title={
-                walletStale
-                  ? 'Showing last confirmed Gold Coin balance (wallet refresh failed/offline)'
-                  : 'Server-authoritative Gold Coin wallet balance'
-              }
-            >
-              <Coins className="w-3.5 h-3.5 text-amber-400" />
-              <span>{isAuthenticated ? coinBalance.toLocaleString() : '—'}</span>
-              {isAuthenticated && walletStale && (
-                <span className="text-[9px] uppercase tracking-wider text-amber-200/90">STALE</span>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div
+                className={`flex items-center gap-1.5 px-2.5 min-h-[38px] sm:min-h-[36px] rounded-lg border text-xs font-mono font-bold tabular-nums ${
+                  walletStale
+                    ? 'bg-amber-500/15 border-amber-400/50 text-amber-200'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                }`}
+                title={
+                  walletStale
+                    ? 'Showing last confirmed Gold Coin balance (wallet refresh failed/offline)'
+                    : 'Server-authoritative Gold Coin wallet balance'
+                }
+              >
+                <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>{isAuthenticated ? coinBalance.toLocaleString() : '—'}</span>
+                {isAuthenticated && walletStale && (
+                  <span className="text-[9px] uppercase tracking-wider text-amber-200/90">STALE</span>
+                )}
+              </div>
+
+              {isAuthenticated && onRefreshProgression && (
+                <button
+                  type="button"
+                  onClick={handleRefresh}
+                  disabled={isRefreshing}
+                  className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] inline-flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer"
+                  aria-label="Refresh engagement hub"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                </button>
               )}
-            </div>
 
-            {isAuthenticated && onRefreshProgression && (
               <button
                 type="button"
-                onClick={handleRefresh}
-                disabled={isRefreshing}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-                aria-label="Refresh engagement hub"
+                onClick={onClose}
+                className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] inline-flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer"
+                aria-label="Close Engagement Hub"
               >
-                <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                <X className="w-4 h-4" />
               </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-              aria-label="Close Engagement Hub"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            </div>
           </div>
+
+          <p className="text-[11px] sm:text-xs text-slate-400 leading-relaxed tabular-nums">
+            {isAuthenticated
+              ? liveOps?.playerLevel
+                ? `Lv.${liveOps.playerLevel.level} ${liveOps.playerLevel.title} · ${liveOps.playerLevel.totalXp.toLocaleString()} XP · ${unclaimedCount} actionable`
+                : `Server-validated · ${(progression?.totalXp ?? 0).toLocaleString()} XP · ${unclaimedCount} actionable`
+              : 'Guest preview · Sign in to spin Daily Draw, track 6-Day Streak & earn server-verified rewards'}
+          </p>
         </div>
 
-        {/* Unified Multi-Section Navigation Strip (Section 17 single rewards/engagement hub) */}
-        <div
-          role="tablist"
-          aria-label="Engagement and progression sections"
-          className="flex items-center gap-1 p-2 bg-slate-950/70 border-b border-slate-800 overflow-x-auto"
-        >
-          {(
-            [
-              { id: 'lucky_draw', label: 'Daily Draw', icon: Dices, count: tabActionCounts.luckyDraw },
-              { id: 'streak', label: '6-Day Streak', icon: Flame, count: tabActionCounts.streak },
-              { id: 'missions', label: 'Missions', icon: Target, count: tabActionCounts.missions },
-              { id: 'trail', label: 'Treasure Trail', icon: Compass, count: tabActionCounts.trail },
-              { id: 'tournaments', label: 'Tournaments', icon: Trophy, count: tabActionCounts.tournaments },
-              { id: 'events', label: 'Events', icon: Gift, count: tabActionCounts.events },
-              { id: 'achievements', label: 'Achievements', icon: Award, count: tabActionCounts.achievements },
-              { id: 'stats', label: 'Stats', icon: BarChart3, count: 0 },
-              { id: 'album', label: 'Album', icon: Layers, count: 0 },
-              { id: 'shop', label: 'Shop', icon: Palette, count: 0 },
-            ] as const
-          ).map(({ id, label, icon: Icon, count }) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  setActiveTab(id);
-                  setFeedback(null);
-                }}
-                className={`shrink-0 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
-                  active
-                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="whitespace-nowrap">{label}</span>
-                {count > 0 && (
-                  <span className="text-[10px] font-mono font-bold text-amber-300 tabular-nums">
-                    ({count})
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        {/* Unified Multi-Section Navigation Strip with right-edge scroll fade cue */}
+        <div className="relative bg-slate-950/70 border-b border-slate-800">
+          <div
+            role="tablist"
+            aria-label="Engagement and progression sections"
+            className="flex items-center gap-1.5 px-2.5 py-2 pr-10 overflow-x-auto"
+          >
+            {(
+              [
+                { id: 'lucky_draw', label: 'Daily Draw', icon: Dices, count: tabActionCounts.luckyDraw },
+                { id: 'streak', label: '6-Day Streak', icon: Flame, count: tabActionCounts.streak },
+                { id: 'missions', label: 'Missions', icon: Target, count: tabActionCounts.missions },
+                { id: 'trail', label: 'Treasure Trail', icon: Compass, count: tabActionCounts.trail },
+                { id: 'tournaments', label: 'Tournaments', icon: Trophy, count: tabActionCounts.tournaments },
+                { id: 'events', label: 'Events', icon: Gift, count: tabActionCounts.events },
+                { id: 'achievements', label: 'Achievements', icon: Award, count: tabActionCounts.achievements },
+                { id: 'stats', label: 'Stats', icon: BarChart3, count: 0 },
+                { id: 'album', label: 'Album', icon: Layers, count: 0 },
+                { id: 'shop', label: 'Shop', icon: Palette, count: 0 },
+              ] as const
+            ).map(({ id, label, icon: Icon, count }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setActiveTab(id);
+                    setFeedback(null);
+                  }}
+                  className={`shrink-0 min-h-[44px] sm:min-h-[38px] flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer ${
+                    active
+                      ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/40'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="whitespace-nowrap">{label}</span>
+                  {count > 0 && (
+                    <span className="text-[10px] font-mono font-bold text-amber-300 tabular-nums">
+                      ({count})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-9 bg-gradient-to-l from-slate-950 via-slate-950/75 to-transparent"
+          />
         </div>
 
         {/* Recoverable Live Ops API / Corruption Error Banner (FIX-006 / AT-LO-003 / AT-LO-004) */}
         {isAuthenticated && liveOpsError && (
           <div
             role="alert"
-            className="px-4 py-2.5 text-xs font-medium flex items-center justify-between gap-3 border-b bg-rose-950/60 border-rose-500/40 text-rose-100"
+            className="px-3.5 sm:px-4 py-2.5 text-xs font-medium flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 border-b bg-rose-950/60 border-rose-500/40 text-rose-100"
           >
-            <span>{liveOpsError}</span>
+            <span className="leading-relaxed">{liveOpsError}</span>
             {onRefreshProgression && (
               <button
                 type="button"
                 disabled={isRefreshing}
                 onClick={() => void handleRefresh()}
-                className="px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/40 text-rose-100 text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-60"
+                className="min-h-[40px] sm:min-h-[32px] px-3.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/40 text-rose-100 text-xs font-bold shrink-0 cursor-pointer disabled:opacity-60"
               >
                 {isRefreshing ? 'Retrying...' : 'Retry'}
               </button>
@@ -710,8 +717,8 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
           </div>
         )}
 
-        {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
+        {/* Scrollable Content — generous bottom clearance for iOS home indicator / floating host overlays */}
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 pb-20 sm:pb-6 space-y-3">
           {/* ======================== v2.1 LIVE-OPS PANELS (FE-020..FE-027) ======================== */}
           {activeTab === 'lucky_draw' && (
             <DailyLuckyDrawPanel

@@ -114,7 +114,7 @@ export interface StreakDayView {
 
 export interface SixDayStreakView {
   version: string;
-  approvalStatus: typeof LIVE_OPS_APPROVAL_STATUS;
+  approvalStatus: RewardConfigApprovalStatus;
   timezone: typeof LIVE_OPS_TIMEZONE;
   istDateKey: string;
   nextResetAtMs: number;
@@ -148,7 +148,7 @@ export interface TreasureTrailNodeView {
 
 export interface TreasureTrailView {
   version: string;
-  approvalStatus: typeof LIVE_OPS_APPROVAL_STATUS;
+  approvalStatus: RewardConfigApprovalStatus;
   completedSteps: number;
   totalSteps: number;
   nodes: TreasureTrailNodeView[];
@@ -613,7 +613,7 @@ function buildLiveOpsSnapshot(
   });
   const streak: SixDayStreakView = {
     version: SIX_DAY_STREAK_CONFIG.version,
-    approvalStatus: SIX_DAY_STREAK_CONFIG.approvalStatus,
+    approvalStatus: productionGate.approvalStatus,
     timezone: SIX_DAY_STREAK_CONFIG.timezone,
     istDateKey,
     nextResetAtMs,
@@ -657,7 +657,7 @@ function buildLiveOpsSnapshot(
   }
   const treasureTrail: TreasureTrailView = {
     version: TREASURE_TRAIL_CONFIG.version,
-    approvalStatus: TREASURE_TRAIL_CONFIG.approvalStatus,
+    approvalStatus: productionGate.approvalStatus,
     completedSteps: trailNodes.filter((n) => n.claimed).length,
     totalSteps: trailNodes.length,
     nodes: trailNodes,

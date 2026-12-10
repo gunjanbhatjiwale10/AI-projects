@@ -66,6 +66,16 @@ app.set('trust proxy', Number.isFinite(trustProxyHops) && trustProxyHops >= 0 ? 
 // Hardened JSON body limit (accommodates seeded board-replay placement transcripts cleanly)
 app.use(express.json({ limit: '512kb' }));
 
+// Normalize direct Netlify Functions invocation paths (`/.netlify/functions/api/*` -> `/api/*`)
+app.use((req, _res, next) => {
+  if (req.url === '/.netlify/functions/api' || req.url === '/.netlify/functions/api/') {
+    req.url = '/api';
+  } else if (req.url.startsWith('/.netlify/functions/api/')) {
+    req.url = `/api/${req.url.slice('/.netlify/functions/api/'.length)}`;
+  }
+  next();
+});
+
 // CORS allowlist for native Capacitor Android/iOS containers and configured web origins
 const DEFAULT_MOBILE_ORIGINS = new Set([
   'capacitor://localhost',
@@ -2138,6 +2148,13 @@ async function startServer() {
 
 export { app };
 
-if (!process.env.VITEST) {
+const isServerlessRuntime = Boolean(
+  process.env.VITEST ||
+    process.env.NETLIFY === 'true' ||
+    process.env.NETLIFY_LOCAL === 'true' ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+
+if (!isServerlessRuntime) {
   startServer().catch(console.error);
 }

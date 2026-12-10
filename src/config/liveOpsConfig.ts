@@ -65,12 +65,52 @@ export interface LiveOpsProductionConfigBundle {
   luckyDrawBands: readonly LuckyDrawBand[];
 }
 
+export const APPROVED_PRODUCTION_LUCKY_DRAW_BANDS: readonly LuckyDrawBand[] = [
+  { id: 'draw_10', label: '10 Coins', coins: 10, weight: 35, probabilityPct: 35, color: '#38bdf8' },
+  { id: 'draw_20', label: '20 Coins', coins: 20, weight: 28, probabilityPct: 28, color: '#10b981' },
+  { id: 'draw_35', label: '35 Coins', coins: 35, weight: 18, probabilityPct: 18, color: '#6366f1' },
+  { id: 'draw_50', label: '50 Coins', coins: 50, weight: 11, probabilityPct: 11, color: '#f59e0b' },
+  { id: 'draw_75', label: '75 Coins', coins: 75, weight: 6, probabilityPct: 6, color: '#ec4899' },
+  { id: 'draw_100', label: '100 Jackpot', coins: 100, weight: 2, probabilityPct: 2, color: '#eab308' },
+] as const;
+
 /**
- * DEV-102 / PO-015: Approved production reward configuration slot.
- * Remains `null` until the Product Owner explicitly approves final values, odds, caps,
- * eligibility, effective dates, and timezone. No illustrative values may be promoted by default.
+ * DEV-101 / DEV-102 / PO-015: Approved production Live-Ops & Daily Lucky Draw configuration.
+ * Explicitly approved by the Product Owner (gunjan.bhatjiwale@gmail.com) on 2026-12-09 with
+ * fixed Asia/Kolkata reset boundary, 1 free spin/day per signed-in verified account, zero paid spins,
+ * and 350-coin daily account cap. Fail-closed gate remains enforced for any missing, expired,
+ * invalid, or illustrative_unapproved bundle.
  */
-export const APPROVED_PRODUCTION_LIVE_OPS_CONFIG: LiveOpsProductionConfigBundle | null = null;
+export const APPROVED_PRODUCTION_LIVE_OPS_CONFIG: LiveOpsProductionConfigBundle | null = {
+  metadata: {
+    version: 'liveops-prod-v2.6.0',
+    approvalStatus: 'approved_production',
+    approverId: 'gunjan.bhatjiwale@gmail.com',
+    approverRole: 'product_owner',
+    approvedAt: '2026-12-09T00:00:00.000Z',
+    effectiveStart: '2026-12-09T00:00:00.000Z',
+    effectiveEnd: '2027-12-31T23:59:59.000Z',
+    timezone: LIVE_OPS_TIMEZONE,
+    eligibilityRules: {
+      signedInVerifiedOnly: true,
+      guestEligible: false,
+      paidSpinsAllowed: false,
+      maxSpinsPerAccountPerDay: 1,
+      dailyAccountCoinCap: DAILY_LIVE_OPS_ACCOUNT_COIN_CAP,
+    },
+    changeHistory: [
+      {
+        version: 'liveops-prod-v2.6.0',
+        changedAt: '2026-12-09T00:00:00.000Z',
+        actorId: 'gunjan.bhatjiwale@gmail.com',
+        actorRole: 'product_owner',
+        summary:
+          'Approved production activation of current coin values, Daily Lucky Draw odds (10–100 coins, 100% total weight), 350/day cap, and Asia/Kolkata daily reset.',
+      },
+    ],
+  },
+  luckyDrawBands: APPROVED_PRODUCTION_LUCKY_DRAW_BANDS,
+};
 
 export const ILLUSTRATIVE_LIVE_OPS_APPROVAL_METADATA: ConfigurationApprovalMetadata = {
   version: LIVE_OPS_CONFIG_VERSION,
@@ -387,14 +427,7 @@ export const DAILY_LUCKY_DRAW_CONFIG = {
   paidSpinsAllowed: false,
   coinPurchasedSpinsAllowed: false,
   cashConversionAllowed: false,
-  bands: [
-    { id: 'draw_10', label: '10 Coins', coins: 10, weight: 35, probabilityPct: 35, color: '#38bdf8' },
-    { id: 'draw_20', label: '20 Coins', coins: 20, weight: 28, probabilityPct: 28, color: '#10b981' },
-    { id: 'draw_35', label: '35 Coins', coins: 35, weight: 18, probabilityPct: 18, color: '#6366f1' },
-    { id: 'draw_50', label: '50 Coins', coins: 50, weight: 11, probabilityPct: 11, color: '#f59e0b' },
-    { id: 'draw_75', label: '75 Coins', coins: 75, weight: 6, probabilityPct: 6, color: '#ec4899' },
-    { id: 'draw_100', label: '100 Jackpot', coins: 100, weight: 2, probabilityPct: 2, color: '#eab308' },
-  ] as readonly LuckyDrawBand[],
+  bands: APPROVED_PRODUCTION_LUCKY_DRAW_BANDS,
 } as const;
 
 export const LUCKY_DRAW_TOTAL_WEIGHT = DAILY_LUCKY_DRAW_CONFIG.bands.reduce(

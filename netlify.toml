@@ -1,23 +1,26 @@
-# Blocato® Arcade — Static Host Deployment & API Reverse-Proxy Routing (v2.6: DEV-092 / AT-API-004)
+# Blocato® Arcade — Built-In Netlify Functions & Static SPA Deployment Config
 #
-# CRITICAL: When the web frontend is hosted on Netlify or any static CDN, relative `/api/*`
-# requests (including `/api/sessions/verify`, `/api/liveops`, `/api/wallet`, and `/api/version`)
-# MUST be proxied to the deployed Express API backend BEFORE the SPA fallback rule (`/* -> /index.html`).
-# Without this rule, static hosts return HTTP 404 HTML for `/api/*`, causing:
-#   - INC-001: WebKit `SyntaxError: The string did not match the expected pattern.` on `res.json()`
-#   - INC-002: `Unable to load Daily Rewards (HTTP 404).`
+# Routes every `/api/*` request (including `/api/sessions/verify`, `/api/sessions/reconcile-check`,
+# `/api/liveops`, `/api/liveops/lucky-draw/spin`, `/api/wallet`, `/api/version`, and `/api/health`)
+# directly to the repository's built-in Netlify Function (`netlify/functions/api.ts`) BEFORE the
+# SPA client-side fallback (`/* -> /index.html`).
 #
-# Replace the backend target host per environment (staging vs production) via Netlify context overrides
-# or set `VITE_API_BASE_URL` at build time to the environment-matched backend origin.
+# Using `status = 200` and `force = true` preserves POST/PUT HTTP methods and prevents Netlify from
+# serving an HTML 404 page that causes iOS Safari/WebKit JSON parse failures.
 
 [build]
   command = "bun run build"
   publish = "dist"
+  functions = "netlify/functions"
 
-# Forward all /api/* requests to the deployed Blocato Arcade API service (force = true prevents SPA HTML hijack)
+[functions]
+  node_bundler = "esbuild"
+  included_files = ["firebase-applet-config.json"]
+
+# Built-in Netlify Function rewrite for all API endpoints (MUST stay ahead of /* SPA fallback)
 [[redirects]]
   from = "/api/*"
-  to = "https://api.blocato.arcade/api/:splat"
+  to = "/.netlify/functions/api/:splat"
   status = 200
   force = true
 

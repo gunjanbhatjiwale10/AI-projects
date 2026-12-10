@@ -273,12 +273,12 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
 
           <p className="text-xs leading-relaxed opacity-90">{stateCard.body}</p>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
             {stateCard.showSignIn && (
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl text-xs font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
               >
                 Sign In
               </button>
@@ -287,12 +287,12 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
               <button
                 type="button"
                 onClick={onRetry}
-                className="px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 cursor-pointer"
               >
                 Retry Daily Rewards
               </button>
             )}
-            <span className="text-[11px] font-mono opacity-75">
+            <span className="text-[11px] font-mono opacity-75 leading-relaxed">
               Spin control disabled until authoritative server data and approved configuration are active.
             </span>
           </div>
@@ -314,7 +314,7 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
         </div>
       )}
 
-      <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 flex flex-col md:flex-row items-center gap-6">
+      <div className="p-4 sm:p-5 rounded-2xl bg-slate-900/70 border border-slate-800 flex flex-col md:flex-row items-center gap-5 sm:gap-6">
         {/* Visual Lucky Draw Wheel */}
         <div className="flex flex-col items-center shrink-0">
           <div className="relative w-44 h-44 flex items-center justify-center">
@@ -340,61 +340,61 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
             </div>
           </div>
 
-          <label className="mt-3 flex items-center gap-1.5 text-[11px] font-mono text-slate-400 cursor-pointer select-none">
+          <label className="mt-3 min-h-[36px] inline-flex items-center gap-2 text-xs font-mono text-slate-400 cursor-pointer select-none">
             <input
               type="checkbox"
               checked={skipAnimation}
               onChange={(e) => setSkipAnimation(e.target.checked)}
-              className="rounded border-slate-700 bg-slate-900 accent-cyan-500"
+              className="w-4 h-4 rounded border-slate-700 bg-slate-900 accent-cyan-500"
             />
             <span>Instant / Reduced Motion</span>
           </label>
         </div>
 
         {/* Status & Controls */}
-        <div className="flex-1 w-full space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+        <div className="flex-1 w-full space-y-3.5">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
               <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-amber-400" />
-                Daily Lucky Draw Circle
+                <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>Daily Lucky Draw Circle</span>
               </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                1 free server-rolled spin per registered account per IST calendar day. No paid spins or cash conversion.
-              </p>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {liveOps?.luckyDraw.version || DAILY_LUCKY_DRAW_CONFIG.version} · {LIVE_OPS_TIMEZONE}
+              </span>
             </div>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-              {liveOps?.luckyDraw.version || DAILY_LUCKY_DRAW_CONFIG.version} · {LIVE_OPS_TIMEZONE}
-            </span>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              1 free server-rolled spin per registered account per IST calendar day. No paid spins or cash conversion.
+            </p>
           </div>
 
           {todayDraw ? (
-            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                  <Check className="w-4 h-4" />
-                  Today&apos;s Draw Claimed: +{todayDraw.coins} Gold Coins ({todayDraw.label})
+            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5 tabular-nums">
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>Today&apos;s Draw Claimed: +{todayDraw.coins} Gold Coins ({todayDraw.label})</span>
                 </p>
-                <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                <p className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">
                   Next free spin resets {formatIstResetTime(liveOps?.luckyDraw.nextResetAtMs || Date.now())} · Tx {todayDraw.transactionId.slice(0, 12)}
                 </p>
               </div>
-              <span className="text-[10px] font-mono px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+              <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-300">
                 ALREADY CLAIMED
               </span>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
               <button
                 type="button"
                 disabled={!canSpin || busyKey === 'lucky_draw'}
                 onClick={handleSpinClick}
-                className="px-5 py-2.5 rounded-xl font-arcade text-xs font-bold bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:from-amber-300 hover:to-orange-400 disabled:opacity-50 cursor-pointer flex items-center gap-2 shadow-lg shadow-amber-500/20"
+                className="w-full sm:w-auto min-h-[48px] px-5 py-2.5 rounded-xl font-arcade text-xs font-bold bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:from-amber-300 hover:to-orange-400 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20"
               >
-                <Dices className="w-4 h-4" />
+                <Dices className="w-4 h-4 shrink-0" />
                 <span>{spinning || busyKey === 'lucky_draw' ? 'ROLLING ON SERVER...' : 'SPIN FREE DAILY DRAW'}</span>
               </button>
-              <span className="text-[11px] font-mono text-slate-400">
+              <span className="text-[11px] font-mono text-slate-400 text-center sm:text-left tabular-nums">
                 Resets {formatIstResetTime(liveOps?.luckyDraw.nextResetAtMs || Date.now())}
               </span>
             </div>
@@ -402,22 +402,22 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
 
           {/* Odds Table: Strictly labeled by approval status — never illustrative in production (DEV-097) */}
           <div className="pt-1">
-            <p className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
+            <p className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-2">
               {isApprovedProduction
                 ? 'Published Server Odds (100% Total · Approved Configuration)'
                 : 'Non-Production Demo Odds (Illustrative Only · Not Production)'}
             </p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {bands.map((b) => (
                 <div
                   key={b.id}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between text-[11px] font-mono"
+                  className="px-2.5 py-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2 text-xs font-mono tabular-nums"
                 >
-                  <span className="flex items-center gap-1.5 text-slate-200">
+                  <span className="flex items-center gap-1.5 text-slate-200 min-w-0 truncate">
                     <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: b.color }} />
-                    {b.label}
+                    <span className="truncate">{b.label}</span>
                   </span>
-                  <span className="text-slate-400 font-bold">{b.probabilityPct}%</span>
+                  <span className="text-slate-300 font-bold shrink-0">{b.probabilityPct}%</span>
                 </div>
               ))}
             </div>

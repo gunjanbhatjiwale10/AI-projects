@@ -199,12 +199,6 @@ export const ILLUSTRATIVE_MILESTONE_CATALOGUE: readonly CoinMilestoneDefinition[
   },
 ] as const;
 
-/**
- * Approved production coin economy configuration slot (FE-019 / Section 10).
- * Remains `null` until explicit product sign-off sets final production values.
- */
-export const APPROVED_PRODUCTION_COIN_ECONOMY: CoinEconomyConfigBundle | null = null;
-
 export const ILLUSTRATIVE_RETENTION_POLICY: GameplayRetentionPolicy = {
   enabled: true,
   coinsPerQualifyingSession: 10,
@@ -220,9 +214,52 @@ export const ILLUSTRATIVE_RETENTION_POLICY: GameplayRetentionPolicy = {
   pendingIntentExpiryMs: 30 * 24 * 60 * 60 * 1000, // 30 days
 } as const;
 
+export const APPROVED_MILESTONE_CATALOGUE: readonly CoinMilestoneDefinition[] =
+  ILLUSTRATIVE_MILESTONE_CATALOGUE.map((milestone) => ({
+    ...milestone,
+    resetTimezone: 'Asia/Kolkata',
+    description:
+      milestone.id === 'ms_daily_20_line_mastery'
+        ? 'Clear 20+ verified lines in one ranked game (resets daily at 00:00 IST).'
+        : milestone.description,
+  }));
+
+export const APPROVED_RETENTION_POLICY: GameplayRetentionPolicy = {
+  ...ILLUSTRATIVE_RETENTION_POLICY,
+  resetTimezone: 'Asia/Kolkata',
+} as const;
+
 /**
- * Illustrative baseline bundle used in development and staging until product approval.
- * FIX-004: Production deployments MUST NOT silently activate illustrative coin issuance.
+ * Approved production coin economy configuration (FE-019 / PO-009 / PO-010 / FIX-004).
+ * Activated per Product Owner sign-off (gunjan.bhatjiwale@gmail.com, 2026-12-09) using
+ * the established coin amounts, caps, eligibility rules, and Asia/Kolkata reset timezone.
+ */
+export const APPROVED_PRODUCTION_COIN_ECONOMY: CoinEconomyConfigBundle | null = {
+  configVersion: 'coin-economy-v2.6-approved',
+  approvalStatus: 'approved_production',
+  effectiveDate: '2026-12-09T00:00:00.000Z',
+  freeToPlayPolicy: FREE_TO_PLAY_POLICY,
+  reviveCostCoins: 50,
+  maxRevivesPerSession: 1,
+  reviveClearTopOccupiedRows: 4,
+  zenCoinEligible: false,
+  allowSameRunMilestoneRevive: true,
+  defaultResetTimezone: 'Asia/Kolkata',
+  retentionPolicy: APPROVED_RETENTION_POLICY,
+  guestPolicy: {
+    canHoldWallet: false,
+    canEarnCoins: false,
+    canRevive: false,
+    retroactiveGuestConversionAllowed: false,
+    disclosureText:
+      'Gold Coins and ranked Revive are available only for verified signed-in accounts. Guests play locally without a wallet, coin accrual, or retroactive coin conversion on signup.',
+  },
+  milestones: APPROVED_MILESTONE_CATALOGUE,
+};
+
+/**
+ * Illustrative baseline bundle retained strictly for non-production reference and
+ * fail-closed production gate verification tests (FIX-004).
  */
 export const ILLUSTRATIVE_COIN_ECONOMY_BUNDLE: CoinEconomyConfigBundle = {
   configVersion: 'coin-economy-v2.5-illustrative',

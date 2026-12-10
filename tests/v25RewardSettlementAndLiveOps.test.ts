@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import {
   ACTIVE_COIN_ECONOMY_CONFIG,
+  ILLUSTRATIVE_COIN_ECONOMY_BUNDLE,
   evaluateProductionCoinIssuanceGate,
   simulateDailyCoinEconomy,
   type CoinEconomyConfigBundle,
@@ -910,7 +911,7 @@ describe('v2.5 Mandatory Acceptance Suite — Rewards & Settlement (AT-RWD-001 .
   });
 
   it('FIX-004: Production configuration gate fails closed on illustrative config while preserving score flow, and allows valid approved production config', () => {
-    const prodGateUnapproved = evaluateProductionCoinIssuanceGate(ACTIVE_COIN_ECONOMY_CONFIG, {
+    const prodGateUnapproved = evaluateProductionCoinIssuanceGate(ILLUSTRATIVE_COIN_ECONOMY_BUNDLE, {
       NODE_ENV: 'production',
     });
     expect(prodGateUnapproved.issuanceAllowed).toBe(false);
@@ -921,7 +922,7 @@ describe('v2.5 Mandatory Acceptance Suite — Rewards & Settlement (AT-RWD-001 .
     const prodServiceUnapproved = new RewardSettlementService({
       store,
       walletStore: wallet,
-      config: ACTIVE_COIN_ECONOMY_CONFIG,
+      config: ILLUSTRATIVE_COIN_ECONOMY_BUNDLE,
       env: { NODE_ENV: 'production' },
     });
 
@@ -944,7 +945,13 @@ describe('v2.5 Mandatory Acceptance Suite — Rewards & Settlement (AT-RWD-001 .
     expect(blockedSettlement.creditedCoins).toBe(0);
     expect(blockedSettlement.reasonCodes).toContain('UNAPPROVED_PRODUCTION_ECONOMY_CONFIG');
 
-    // Valid approved production bundle passes the gate
+    // Valid PO-approved production bundle (both active config and custom helper) passes the gate
+    const activeProdGate = evaluateProductionCoinIssuanceGate(ACTIVE_COIN_ECONOMY_CONFIG, {
+      NODE_ENV: 'production',
+    });
+    expect(activeProdGate.issuanceAllowed).toBe(true);
+    expect(activeProdGate.reason).toBeNull();
+
     const approvedConfig = makeApprovedProductionConfig();
     const prodGateApproved = evaluateProductionCoinIssuanceGate(approvedConfig, {
       NODE_ENV: 'production',

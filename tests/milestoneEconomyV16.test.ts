@@ -73,17 +73,20 @@ describe('FE-015 & FE-019: Free-to-Play Policy & Illustrative vs Production Conf
   });
 
   it('keeps illustrative balancing values explicitly separate from approved production configuration', () => {
-    expect(APPROVED_PRODUCTION_COIN_ECONOMY).toBeNull();
+    expect(APPROVED_PRODUCTION_COIN_ECONOMY).not.toBeNull();
+    expect(APPROVED_PRODUCTION_COIN_ECONOMY?.approvalStatus).toBe('approved_production');
+    expect(APPROVED_PRODUCTION_COIN_ECONOMY?.effectiveDate).toBeTruthy();
+    expect(APPROVED_PRODUCTION_COIN_ECONOMY?.defaultResetTimezone).toBe('Asia/Kolkata');
     expect(ILLUSTRATIVE_COIN_ECONOMY_BUNDLE.approvalStatus).toBe('illustrative_unapproved');
-    expect(ACTIVE_COIN_ECONOMY_CONFIG.approvalStatus).toBe('illustrative_unapproved');
+    expect(ACTIVE_COIN_ECONOMY_CONFIG.approvalStatus).toBe('approved_production');
     expect(ILLUSTRATIVE_MILESTONE_CATALOGUE.length).toBeGreaterThanOrEqual(5);
 
     // Every milestone defines reward class, frequency, cap, reset timezone, and eligible modes
-    for (const ms of ILLUSTRATIVE_MILESTONE_CATALOGUE) {
+    for (const ms of ACTIVE_COIN_ECONOMY_CONFIG.milestones) {
       expect(['one_time_account', 'repeatable_gameplay']).toContain(ms.rewardClass);
       expect(['once_per_account', 'once_per_session', 'once_per_day']).toContain(ms.frequency);
       expect(ms.maxClaimsPerPeriod).toBeGreaterThanOrEqual(1);
-      expect(ms.resetTimezone).toBeTruthy();
+      expect(ms.resetTimezone).toBe('Asia/Kolkata');
       expect(ms.eligibleModes.length).toBeGreaterThan(0);
     }
   });
@@ -242,15 +245,15 @@ describe('FE-016 & FE-018: Server Replay Verification Required Before Crediting 
   });
 });
 
-describe('FE-017 & FE-018: One-Time Account, Per-Session & Daily UTC Reset Caps with Durable Persistence', () => {
-  it('enforces one-time account uniqueness, per-session uniqueness, and UTC daily reset across restarts', () => {
+describe('FE-017 & FE-018: One-Time Account, Per-Session & Daily IST Reset Caps with Durable Persistence', () => {
+  it('enforces one-time account uniqueness, per-session uniqueness, and Asia/Kolkata daily reset across restarts', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blocato-v16-caps-'));
     const storePath = path.join(dir, 'wallet.json');
     const store1 = new FileBackedCoinWalletStore({ filePath: storePath });
 
-    const day1Utc = Date.UTC(2026, 10, 20, 14, 0, 0); // 2026-11-20 14:00 UTC
-    const day1LaterUtc = Date.UTC(2026, 10, 20, 22, 30, 0); // Still 2026-11-20 UTC
-    const day2Utc = Date.UTC(2026, 10, 21, 0, 5, 0); // 2026-11-21 00:05 UTC
+    const day1Utc = Date.UTC(2026, 10, 20, 8, 0, 0); // 2026-11-20 13:30 IST
+    const day1LaterUtc = Date.UTC(2026, 10, 20, 18, 0, 0); // 2026-11-20 23:30 IST (still same IST day)
+    const day2Utc = Date.UTC(2026, 10, 20, 18, 35, 0); // 2026-11-21 00:05 IST (next IST day)
 
     // Run 1 on Day 1: Marathon with 22 verified lines
     // Eligible: ms_first_completed_game (20), ms_session_10_lines (10), ms_daily_20_line_mastery (25) = 55 coins

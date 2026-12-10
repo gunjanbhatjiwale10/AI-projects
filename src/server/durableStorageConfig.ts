@@ -54,37 +54,83 @@ export function isPathInsideTempDir(targetPath: string, tmpDir: string = os.tmpd
   );
 }
 
+export const NETLIFY_STATE_DIR_NAME = 'blocato-netlify-state';
+
+export const NETLIFY_PERSISTED_STORE_FILES = [
+  'blocato-arcade-session-store.json',
+  'blocato-arcade-coin-wallet-store.json',
+  'blocato-arcade-reward-settlements.json',
+  'blocato-arcade-progression-store.json',
+  'blocato-arcade-liveops-store.json',
+  'blocato-arcade-official-leaderboard.json',
+  'blocato-offline-entitlements.json',
+] as const;
+
+export type NetlifyPersistedStoreFile = (typeof NETLIFY_PERSISTED_STORE_FILES)[number];
+
+/**
+ * Detects whether the API is executing inside Netlify Functions / AWS Lambda.
+ */
+export function isNetlifyServerlessRuntime(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return Boolean(
+    env.NETLIFY === 'true' ||
+      env.NETLIFY_LOCAL === 'true' ||
+      env.AWS_LAMBDA_FUNCTION_NAME ||
+      env.NETLIFY_BLOBS_CONTEXT
+  );
+}
+
+/**
+ * Local scratch directory used by Netlify Functions before/after syncing durable state
+ * to Netlify Blobs (`src/server/netlifyBlobBridge.ts`).
+ */
+export function getNetlifyStateDir(tmpDir: string = os.tmpdir()): string {
+  return path.resolve(path.join(tmpDir, NETLIFY_STATE_DIR_NAME));
+}
+
 /**
  * Resolves a durable JSON store path with fail-closed enforcement in production (TR-004 / DEV-015):
- * - Priority 1: `explicitPath` (must not be inside `os.tmpdir()` when `NODE_ENV === 'production'`).
+ * - Priority 1: `explicitPath` (must not be inside `os.tmpdir()` when `NODE_ENV === 'production'` on standalone servers).
  * - Priority 2: `env[envVar]`.
  * - Priority 3: `path.join(env.BLOCATO_DATA_DIR || env.DATA_DIR, defaultFileName)`.
- * - In `NODE_ENV === 'production'`: throws a fatal configuration error if no persistent path
+ * - On Netlify Functions: resolves into the Netlify Blob-synchronized state directory (`getNetlifyStateDir()`).
+ * - In standalone `NODE_ENV === 'production'`: throws a fatal configuration error if no persistent path
  *   is configured or if the configured path resolves inside `os.tmpdir()`.
  * - Outside production (dev/test): falls back to `path.join(os.tmpdir(), defaultFileName)`.
  */
 export function resolveDurableStorePath(options: DurableStorePathOptions): string {
   const env = options.env ?? process.env;
   const isProduction = env.NODE_ENV === 'production';
+  const isNetlify = isNetlifyServerlessRuntime(env);
 
   const explicit = options.explicitPath?.trim();
   const specificEnv = env[options.envVar]?.trim();
   const sharedDataDir = (env.BLOCATO_DATA_DIR || env.DATA_DIR || '').trim();
 
-  let chosenPath = explicit || specificEnv || (sharedDataDir ? path.join(sharedDataDir, options.defaultFileName) : '');
+  let chosenPath =
+    explicit ||
+    specificEnv ||
+    (sharedDataDir ? path.join(sharedDataDir, options.defaultFileName) : '');
 
   if (!chosenPath) {
-    if (isProduction) {
+    if (isNetlify) {
+      chosenPath = path.join(getNetlifyStateDir(), options.defaultFileName);
+    } else if (isProduction) {
       throw new Error(
         `FATAL STORAGE CONFIG (DEV-015/TR-004): ${options.envVar} or BLOCATO_DATA_DIR must be configured to a persistent volume in production. Ephemeral os.tmpdir() storage is forbidden in production.`
       );
+    } else {
+      chosenPath = path.join(os.tmpdir(), options.defaultFileName);
     }
-    chosenPath = path.join(os.tmpdir(), options.defaultFileName);
   }
 
   const resolved = path.resolve(chosenPath);
+  const insideNetlifySyncDir =
+    isNetlify && resolved.startsWith(getNetlifyStateDir() + path.sep);
 
-  if (isProduction && isPathInsideTempDir(resolved)) {
+  if (isProduction && !insideNetlifySyncDir && isPathInsideTempDir(resolved)) {
     throw new Error(
       `FATAL STORAGE CONFIG (DEV-015/TR-004): ${options.envVar} (${resolved}) resolves inside ephemeral OS temp storage (${os.tmpdir()}), which is forbidden in production.`
     );

@@ -111,6 +111,7 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
   const [selectedDetailId, setSelectedDetailId] = useState<string | null>(null);
   const [confirmDismissId, setConfirmDismissId] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
+  const [retryingAll, setRetryingAll] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -146,6 +147,18 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
       );
     } finally {
       setReconciling(false);
+    }
+  };
+
+  const handleRetryAllValid = async () => {
+    if (retryingAll) return;
+    setRetryingAll(true);
+    setActionMessage(null);
+    try {
+      const result = await syncQueue.retryAllValidPermanentFailures({ autoFlush: true });
+      setActionMessage(result.message);
+    } finally {
+      setRetryingAll(false);
     }
   };
 
@@ -235,14 +248,14 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {!compact && (
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300 select-none">
+            <label className="inline-flex min-h-[38px] sm:min-h-[32px] cursor-pointer items-center gap-1.5 text-[11px] text-slate-300 select-none">
               <input
                 type="checkbox"
                 checked={status.autoSyncEnabled}
                 onChange={handleToggleAutoSync}
-                className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-800 accent-cyan-400"
+                className="h-4 w-4 rounded border-slate-600 bg-slate-800 accent-cyan-400"
               />
               <span>Auto-Sync</span>
             </label>
@@ -252,9 +265,9 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
             type="button"
             onClick={handleSyncNow}
             disabled={status.syncing || (!isSignedIn && status.pendingCount === 0)}
-            className="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 font-mono text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-45 cursor-pointer"
+            className="inline-flex min-h-[40px] sm:min-h-[32px] items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 font-mono text-xs sm:text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-45 cursor-pointer"
           >
-            <RefreshCw className={`h-3 w-3 ${status.syncing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${status.syncing ? 'animate-spin' : ''}`} />
             <span>Sync Now</span>
           </button>
 
@@ -264,9 +277,9 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
               onClick={() => setExpanded((prev) => !prev)}
               aria-expanded={expanded}
               aria-label="Toggle sync details"
-              className="rounded-md border border-slate-700/70 bg-slate-800/60 p-1 text-slate-300 hover:text-white cursor-pointer"
+              className="min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] inline-flex items-center justify-center rounded-lg border border-slate-700/70 bg-slate-800/60 text-slate-300 hover:text-white cursor-pointer"
             >
-              {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </button>
           )}
         </div>
@@ -343,27 +356,36 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
           )}
 
           {status.permanentFailures.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold text-amber-300">
+            <div className="space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="font-semibold text-amber-300 tabular-nums">
                   Items Needing Review ({status.permanentFailures.length})
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={reconciling}
+                    disabled={reconciling || retryingAll}
                     onClick={() => void handleReconcileAll()}
-                    className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+                    className="inline-flex min-h-[40px] sm:min-h-[30px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs sm:text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
                   >
-                    <ShieldCheck className="h-3 w-3" />
+                    <ShieldCheck className="h-3.5 w-3.5" />
                     <span>{reconciling ? 'Reconciling...' : 'Reconcile All'}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleExportDiagnostics()}
-                    className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                    disabled={retryingAll || reconciling}
+                    onClick={() => void handleRetryAllValid()}
+                    className="inline-flex min-h-[40px] sm:min-h-[30px] items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 text-xs sm:text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/25 disabled:opacity-50 cursor-pointer"
                   >
-                    <Download className="h-3 w-3" />
+                    <RotateCcw className={`h-3.5 w-3.5 ${retryingAll ? 'animate-spin' : ''}`} />
+                    <span>{retryingAll ? 'Retrying Valid...' : 'Retry All Valid'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportDiagnostics()}
+                    className="inline-flex min-h-[40px] sm:min-h-[30px] items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 text-xs sm:text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
                     <span>Export Diagnostics</span>
                   </button>
                 </div>
@@ -376,11 +398,11 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
                   return (
                     <div
                       key={item.id}
-                      className="rounded-lg border border-slate-700/70 bg-slate-800/70 px-2.5 py-2 space-y-1.5"
+                      className="rounded-xl border border-slate-700/70 bg-slate-800/70 p-3 space-y-2"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="font-mono text-slate-100 break-words">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="font-mono text-slate-100 break-words tabular-nums">
                             {item.isConflict ? '[CONFLICT] ' : '[NEEDS REVIEW] '}
                             {item.type}
                             <span className="ml-1.5 text-[10px] text-slate-400">
@@ -403,31 +425,31 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
                           <button
                             type="button"
                             onClick={() => setSelectedDetailId(detailOpen ? null : item.id)}
-                            className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-900/70 px-2 py-0.5 text-[10px] text-slate-200 hover:bg-slate-700 cursor-pointer"
+                            className="inline-flex min-h-[40px] sm:min-h-[30px] items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-900/70 px-2.5 text-xs sm:text-[11px] text-slate-200 hover:bg-slate-700 cursor-pointer"
                           >
-                            <Info className="h-2.5 w-2.5" />
+                            <Info className="h-3.5 w-3.5" />
                             <span>{detailOpen ? 'Hide Details' : 'Details'}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => void syncQueue.retryPermanentFailure(item.id)}
-                            className="inline-flex items-center gap-1 rounded border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                            className="inline-flex min-h-[40px] sm:min-h-[30px] items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 text-xs sm:text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
                           >
-                            <RotateCcw className="h-2.5 w-2.5" /> Retry
+                            <RotateCcw className="h-3.5 w-3.5" /> Retry
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDismissId(confirmingDismiss ? null : item.id)}
-                            className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-700/60 px-2 py-0.5 text-[10px] text-slate-300 hover:text-white cursor-pointer"
+                            className="inline-flex min-h-[40px] sm:min-h-[30px] items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-700/60 px-2.5 text-xs sm:text-[11px] text-slate-300 hover:text-white cursor-pointer"
                           >
-                            <Trash2 className="h-2.5 w-2.5" /> Dismiss
+                            <Trash2 className="h-3.5 w-3.5" /> Dismiss
                           </button>
                         </div>
                       </div>
 
                       {/* UI-002: Full diagnostic detail view */}
                       {detailOpen && (
-                        <div className="rounded-md border border-slate-700 bg-slate-950/80 p-2 font-mono text-[10px] text-slate-300 space-y-1 break-words">
+                        <div className="rounded-lg border border-slate-700 bg-slate-950/80 p-2.5 font-mono text-[10px] text-slate-300 space-y-1 break-words tabular-nums">
                           <div>Operation: {item.type} · State: {item.state}</div>
                           <div>Created: {formatDateTime(item.createdAt)} · Last Failed: {formatDateTime(item.failedAt)}</div>
                           <div>Attempts: {item.attempts} · Category: {item.errorCategory} · HTTP: {item.httpStatus ?? 'N/A'}</div>
@@ -447,22 +469,22 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
 
                       {/* DEV-086: Deliberate user-confirmed dismissal with clear warning & tombstone */}
                       {confirmingDismiss && (
-                        <div className="rounded-md border border-amber-500/40 bg-amber-950/60 p-2 space-y-1.5 text-[11px] text-amber-100">
-                          <p>
+                        <div className="rounded-lg border border-amber-500/40 bg-amber-950/60 p-2.5 space-y-2 text-xs text-amber-100">
+                          <p className="leading-relaxed">
                             <strong>Confirm dismissal:</strong> This record will no longer be automatically retried. A recoverable redacted tombstone will be archived before dismissal.
                           </p>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               onClick={() => void handleConfirmDismiss(item)}
-                              className="rounded border border-rose-400/50 bg-rose-500/20 px-2.5 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/35 cursor-pointer"
+                              className="min-h-[40px] sm:min-h-[32px] rounded-lg border border-rose-400/50 bg-rose-500/20 px-3 text-xs font-semibold text-rose-100 hover:bg-rose-500/35 cursor-pointer"
                             >
                               Confirm Dismiss &amp; Save Tombstone
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDismissId(null)}
-                              className="rounded border border-slate-600 bg-slate-800 px-2.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-700 cursor-pointer"
+                              className="min-h-[40px] sm:min-h-[32px] rounded-lg border border-slate-600 bg-slate-800 px-3 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
                             >
                               Cancel
                             </button>
