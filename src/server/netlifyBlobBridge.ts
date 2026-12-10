@@ -13,10 +13,17 @@ import path from 'node:path';
 import { getStore } from '@netlify/blobs';
 import {
   getNetlifyStateDir,
+  isNetlifyServerlessRuntime,
   NETLIFY_PERSISTED_STORE_FILES,
 } from './durableStorageConfig.ts';
+import {
+  hasSufficientSecretEntropy,
+  setRuntimeBootstrappedSigningSecret,
+  type SigningSecretSource,
+} from './security.ts';
 
 export const NETLIFY_BLOB_STORE_NAME = 'blocato-arcade-state';
+export const NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY = 'blocato-arcade-site-signing-secret.json';
 
 export interface BlobStoreAdapter {
   get(key: string): Promise<string | null>;
@@ -33,6 +40,12 @@ export interface HydrationSnapshot {
 export interface FlushResult {
   flushedFiles: string[];
   failedFiles: string[];
+}
+
+export interface SigningSecretBootstrapResult {
+  configured: boolean;
+  source: SigningSecretSource;
+  createdNew: boolean;
 }
 
 function sha256(content: string): string {
@@ -69,6 +82,71 @@ export function getDefaultNetlifyBlobAdapter(): BlobStoreAdapter | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Ensures the Netlify serverless runtime has an active high-entropy 256-bit signing secret.
+ *
+ * Resolution order:
+ * 1. Explicit `SESSION_SIGNING_SECRET` environment variable (always takes precedence).
+ * 2. Durable server-side secret stored in Netlify Blobs (`NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY`).
+ *    Auto-generated once via `crypto.randomBytes(32)` and stored atomically on first Netlify request.
+ * 3. If Netlify Blobs is temporarily unavailable inside a Netlify runtime, falls back to an
+ *    in-memory CSPRNG secret so health checks and diagnostics remain observable rather than 502.
+ *
+ * The secret value is NEVER logged or returned to any client.
+ */
+export async function ensureNetlifySigningSecret(
+  adapter: BlobStoreAdapter | null,
+  env: Record<string, string | undefined> = process.env
+): Promise<SigningSecretBootstrapResult> {
+  const configured =
+    typeof env.SESSION_SIGNING_SECRET === 'string'
+      ? env.SESSION_SIGNING_SECRET.trim()
+      : '';
+  if (configured.length > 0 && hasSufficientSecretEntropy(configured)) {
+    return { configured: true, source: 'env', createdNew: false };
+  }
+
+  if (adapter) {
+    try {
+      const existingRaw = await adapter.get(NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY);
+      if (typeof existingRaw === 'string' && existingRaw.trim().length > 0) {
+        const parsed = JSON.parse(existingRaw) as { secret?: unknown };
+        if (typeof parsed?.secret === 'string' && hasSufficientSecretEntropy(parsed.secret)) {
+          setRuntimeBootstrappedSigningSecret(parsed.secret, 'netlify_blobs');
+          return { configured: true, source: 'netlify_blobs', createdNew: false };
+        }
+      }
+
+      const generated = crypto.randomBytes(32).toString('hex');
+      const payload = JSON.stringify({
+        version: 1,
+        secret: generated,
+        createdAtIso: new Date().toISOString(),
+      });
+      await adapter.set(NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY, payload);
+      setRuntimeBootstrappedSigningSecret(generated, 'netlify_blobs');
+      return { configured: true, source: 'netlify_blobs', createdNew: true };
+    } catch (err) {
+      console.warn(
+        '[NetlifyBlobBridge] Could not load/store site signing secret in Netlify Blobs:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
+  if (isNetlifyServerlessRuntime(env)) {
+    const ephemeralFallback = crypto.randomBytes(32).toString('hex');
+    setRuntimeBootstrappedSigningSecret(ephemeralFallback, 'netlify_ephemeral_fallback');
+    return { configured: true, source: 'netlify_ephemeral_fallback', createdNew: true };
+  }
+
+  return {
+    configured: env.NODE_ENV !== 'production',
+    source: env.NODE_ENV === 'production' ? 'unconfigured' : 'dev_ephemeral',
+    createdNew: false,
+  };
 }
 
 /**

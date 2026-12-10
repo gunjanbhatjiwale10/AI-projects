@@ -18,6 +18,7 @@
  * - `lastSyncedAt` updates ONLY upon confirmed durable server acknowledgement (DEV-081 / DEV-089).
  */
 
+import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 import {
   checkStorageQuota,
@@ -44,6 +45,7 @@ import {
   ScoreSubmissionApiError,
   checkBackendDeploymentParity,
   checkServerScoreReconciliation,
+  fetchServerHealthDiagnostics,
   reconcileRewardSettlementApi,
   syncCricketPreferencesToCloud,
   syncProfileToCloud,
@@ -51,6 +53,7 @@ import {
   verifyAndPersistCompetitiveScore,
   type ClientCoinWallet,
   type ClientRewardSettlementSummary,
+  type ServerHealthDiagnostics,
   type ServerScoreReconciliationEntry,
 } from '../services/cloudService';
 import {
@@ -180,6 +183,8 @@ export interface SyncStatusSnapshot {
   clientBuildId: string;
   serverBuildId: string | null;
   apiVersionMismatch: string | null;
+  serverHealth: ServerHealthDiagnostics | null;
+  lastAutoRecoverySummary: string | null;
   storageQuota: StorageQuotaStatus | null;
 }
 
@@ -480,6 +485,8 @@ export class SyncQueueManager {
   private listeners = new Set<SyncListener>();
   private settlementListeners = new Set<SettlementListener>();
   private isProcessing = false;
+  private isAutoRecovering = false;
+  private autoRecoveredSignature: string | null = null;
   private retryTimer: number | null = null;
   private initialized = false;
   private status: SyncStatusSnapshot = (() => {
@@ -512,6 +519,8 @@ export class SyncQueueManager {
       clientBuildId: getClientBuildId(),
       serverBuildId: null,
       apiVersionMismatch: null,
+      serverHealth: null,
+      lastAutoRecoverySummary: null,
       storageQuota: null,
     };
   })();
@@ -535,6 +544,18 @@ export class SyncQueueManager {
           void this.probeAndMaybeAutoFlush();
         }
       });
+    }
+
+    if (auth) {
+      try {
+        onAuthStateChanged(auth, (user) => {
+          if (user && this.status.online) {
+            void this.probeAndMaybeAutoFlush();
+          }
+        });
+      } catch {
+        // Safe no-op in non-browser/test runtimes
+      }
     }
 
     void Promise.all([
@@ -580,9 +601,110 @@ export class SyncQueueManager {
     });
   }
 
+  /**
+   * Fetches live API & durable storage health diagnostics and triggers bounded auto-recovery
+   * when signed in and valid queued scores are waiting in Needs Review.
+   */
+  async checkServerHealth(): Promise<ServerHealthDiagnostics> {
+    const health = await fetchServerHealthDiagnostics();
+    this.updateStatus({
+      apiReachable: health.ok,
+      serverHealth: health,
+      serverBuildId: health.buildId ?? this.status.serverBuildId,
+    });
+    if (health.ok && !this.status.apiVersionMismatch && this.status.autoSyncEnabled) {
+      await this.maybeAutoRecoverPermanentFailures();
+    }
+    return health;
+  }
+
+  /**
+   * Automatically reconciles and re-enqueues valid queued scores once per healthy API
+   * reconnect transition for a signed-in user. Preserves original idempotency keys and
+   * scores, never alters score values, and never silently discards invalid items.
+   */
+  async maybeAutoRecoverPermanentFailures(options?: {
+    force?: boolean;
+    userIdOverride?: string | null;
+    serverChecker?: (
+      items: Array<{ idempotencyKey: string; sessionId?: string; mode?: QueuedScorePayload['mode'] }>
+    ) => Promise<{ ok: boolean; results: ServerScoreReconciliationEntry[]; error?: string }>;
+  }): Promise<{
+    attempted: boolean;
+    reconciledAccepted: number;
+    retriedValid: number;
+    remainingReview: number;
+    summary: string | null;
+  }> {
+    const reviewItems = this.status.permanentFailures;
+    const uid =
+      options?.userIdOverride !== undefined
+        ? options.userIdOverride
+        : auth?.currentUser?.uid ?? null;
+
+    if (
+      this.isAutoRecovering ||
+      !this.status.apiReachable ||
+      this.status.apiVersionMismatch ||
+      !uid ||
+      reviewItems.length === 0
+    ) {
+      return {
+        attempted: false,
+        reconciledAccepted: 0,
+        retriedValid: 0,
+        remainingReview: reviewItems.length,
+        summary: null,
+      };
+    }
+
+    const signature = `${uid}:${reviewItems
+      .map((item) => item.id)
+      .sort()
+      .join(',')}`;
+    if (!options?.force && this.autoRecoveredSignature === signature) {
+      return {
+        attempted: false,
+        reconciledAccepted: 0,
+        retriedValid: 0,
+        remainingReview: reviewItems.length,
+        summary: null,
+      };
+    }
+
+    this.isAutoRecovering = true;
+    this.autoRecoveredSignature = signature;
+    try {
+      const report = await this.reconcileReviewItems({
+        serverChecker: options?.serverChecker,
+        autoEnqueueSafeToRetry: true,
+      });
+      const recovered = report.acceptedByServer + report.safeToRetry;
+      const summary =
+        recovered > 0
+          ? `Auto-recovered ${recovered} queued item${recovered === 1 ? '' : 's'} (${report.acceptedByServer} confirmed on server, ${report.safeToRetry} retried with original keys).`
+          : report.permanentlyInvalid > 0
+            ? `Auto-check inspected ${report.totalInspected} item${report.totalInspected === 1 ? '' : 's'}: ${report.permanentlyInvalid} require manual review.`
+            : null;
+      if (summary) {
+        this.updateStatus({ lastAutoRecoverySummary: summary });
+      }
+      return {
+        attempted: true,
+        reconciledAccepted: report.acceptedByServer,
+        retriedValid: report.safeToRetry,
+        remainingReview: this.status.permanentFailures.length,
+        summary,
+      };
+    } finally {
+      this.isAutoRecovering = false;
+    }
+  }
+
   private async probeAndMaybeAutoFlush(): Promise<void> {
-    const reachable = await checkApiReachability();
-    let serverBuildId = this.status.serverBuildId;
+    const health = await fetchServerHealthDiagnostics();
+    const reachable = health.ok;
+    let serverBuildId = health.buildId ?? this.status.serverBuildId;
     let apiVersionMismatch: string | null = null;
     if (reachable) {
       const parity = await checkBackendDeploymentParity();
@@ -591,9 +713,15 @@ export class SyncQueueManager {
         apiVersionMismatch = parity.mismatchReason || 'Frontend/backend API version mismatch.';
       }
     }
-    this.updateStatus({ apiReachable: reachable, serverBuildId, apiVersionMismatch });
+    this.updateStatus({
+      apiReachable: reachable,
+      serverHealth: health,
+      serverBuildId,
+      apiVersionMismatch,
+    });
     if (reachable && !apiVersionMismatch && this.status.autoSyncEnabled) {
       await this.flush({ manual: false });
+      await this.maybeAutoRecoverPermanentFailures();
     }
   }
 

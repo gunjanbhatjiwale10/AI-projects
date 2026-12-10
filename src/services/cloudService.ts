@@ -1425,6 +1425,150 @@ export async function checkBackendDeploymentParity(): Promise<BackendDeploymentP
   }
 }
 
+export interface ServerHealthDiagnostics {
+  ok: boolean;
+  httpStatus: number | null;
+  status: 'healthy' | 'degraded' | 'unreachable';
+  apiVersion: string | null;
+  buildId: string | null;
+  runtime: 'netlify_functions' | 'standalone_node' | 'unknown';
+  storageMode: 'netlify_blobs' | 'persistent_disk' | 'ephemeral_dev' | 'unknown';
+  blobsReady: boolean | null;
+  signingSecretSource: string | null;
+  rewardsEnabled: boolean | null;
+  checkedAtMs: number;
+  error: string | null;
+}
+
+/**
+ * Fetches live non-secret API & durable storage health diagnostics from GET /api/health.
+ * Safely handles HTTP 502 / HTML 404 / timeouts without throwing.
+ */
+export async function fetchServerHealthDiagnostics(
+  timeoutMs = 4000
+): Promise<ServerHealthDiagnostics> {
+  const checkedAtMs = Date.now();
+  const endpoint = resolveApiUrl('/api/health');
+  if (!endpoint || typeof fetch !== 'function') {
+    return {
+      ok: false,
+      httpStatus: null,
+      status: 'unreachable',
+      apiVersion: null,
+      buildId: null,
+      runtime: 'unknown',
+      storageMode: 'unknown',
+      blobsReady: null,
+      signingSecretSource: null,
+      rewardsEnabled: null,
+      checkedAtMs,
+      error: 'Backend API URL is not configured.',
+    };
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-Correlation-Id': createCorrelationId('hlth'),
+        'X-Blocato-Client-Build': getClientBuildId(),
+        'X-Blocato-Client-Api-Version': CLIENT_API_VERSION,
+      },
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    const { parsed, parseError } = await parseJsonResponseSafely<{
+      status?: string;
+      apiVersion?: string;
+      buildId?: string;
+      runtime?: {
+        runtime?: string;
+        storageMode?: string;
+        blobsReady?: boolean | null;
+        signingSecretSource?: string;
+      };
+      liveOpsGate?: { enabled?: boolean };
+      coinEconomyGate?: { enabled?: boolean };
+    }>(res);
+
+    if (!res.ok || !parsed) {
+      return {
+        ok: false,
+        httpStatus: res.status,
+        status: 'unreachable',
+        apiVersion: parsed?.apiVersion ?? null,
+        buildId: parsed?.buildId ?? null,
+        runtime: 'unknown',
+        storageMode: 'unknown',
+        blobsReady: null,
+        signingSecretSource: null,
+        rewardsEnabled: null,
+        checkedAtMs,
+        error: parseError
+          ? `API health check returned non-JSON HTTP ${res.status}.`
+          : `API health check failed (HTTP ${res.status}).`,
+      };
+    }
+
+    const runtimeType =
+      parsed.runtime?.runtime === 'netlify_functions' || parsed.runtime?.runtime === 'standalone_node'
+        ? parsed.runtime.runtime
+        : 'unknown';
+    const storageMode =
+      parsed.runtime?.storageMode === 'netlify_blobs' ||
+      parsed.runtime?.storageMode === 'persistent_disk' ||
+      parsed.runtime?.storageMode === 'ephemeral_dev'
+        ? parsed.runtime.storageMode
+        : 'unknown';
+    const blobsReady =
+      typeof parsed.runtime?.blobsReady === 'boolean' ? parsed.runtime.blobsReady : null;
+    const isDegraded = parsed.status === 'degraded' || (runtimeType === 'netlify_functions' && blobsReady === false);
+
+    return {
+      ok: true,
+      httpStatus: res.status,
+      status: isDegraded ? 'degraded' : 'healthy',
+      apiVersion: parsed.apiVersion ?? null,
+      buildId: parsed.buildId ?? null,
+      runtime: runtimeType,
+      storageMode,
+      blobsReady,
+      signingSecretSource:
+        typeof parsed.runtime?.signingSecretSource === 'string'
+          ? parsed.runtime.signingSecretSource
+          : null,
+      rewardsEnabled:
+        typeof parsed.liveOpsGate?.enabled === 'boolean'
+          ? parsed.liveOpsGate.enabled
+          : typeof parsed.coinEconomyGate?.enabled === 'boolean'
+            ? parsed.coinEconomyGate.enabled
+            : null,
+      checkedAtMs,
+      error: null,
+    };
+  } catch {
+    return {
+      ok: false,
+      httpStatus: null,
+      status: 'unreachable',
+      apiVersion: null,
+      buildId: null,
+      runtime: 'unknown',
+      storageMode: 'unknown',
+      blobsReady: null,
+      signingSecretSource: null,
+      rewardsEnabled: null,
+      checkedAtMs,
+      error: 'Unable to reach /api/health endpoint.',
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * v2.6 WS-09 (DEV-087 / AT-SYNC-007 / AT-SYNC-008): Compare client review items against
  * authoritative server score/session records before closing any queue item.

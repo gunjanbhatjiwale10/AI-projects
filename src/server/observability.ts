@@ -258,6 +258,50 @@ class ObservabilityService {
     unknownApiRoute404Count: 0,
     versionMismatchCount: 0,
   };
+  private runtimeStorageStatus: {
+    runtime: 'netlify_functions' | 'standalone_node';
+    storageMode: 'netlify_blobs' | 'persistent_disk' | 'ephemeral_dev';
+    blobsReady: boolean | null;
+    signingSecretSource: string;
+    lastHydratedAt: string | null;
+  } = {
+    runtime:
+      process.env.NETLIFY === 'true' ||
+      process.env.NETLIFY_LOCAL === 'true' ||
+      Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)
+        ? 'netlify_functions'
+        : 'standalone_node',
+    storageMode:
+      process.env.NETLIFY === 'true' ||
+      process.env.NETLIFY_LOCAL === 'true' ||
+      Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)
+        ? 'netlify_blobs'
+        : process.env.BLOCATO_DATA_DIR || process.env.DATA_DIR
+          ? 'persistent_disk'
+          : 'ephemeral_dev',
+    blobsReady: null,
+    signingSecretSource:
+      typeof process.env.SESSION_SIGNING_SECRET === 'string' &&
+      process.env.SESSION_SIGNING_SECRET.trim().length >= 32
+        ? 'env'
+        : process.env.NODE_ENV === 'production'
+          ? 'unconfigured'
+          : 'dev_ephemeral',
+    lastHydratedAt: null,
+  };
+
+  setRuntimeStorageStatus(update: {
+    runtime?: 'netlify_functions' | 'standalone_node';
+    storageMode?: 'netlify_blobs' | 'persistent_disk' | 'ephemeral_dev';
+    blobsReady?: boolean | null;
+    signingSecretSource?: string;
+    lastHydratedAt?: string | null;
+  }): void {
+    this.runtimeStorageStatus = {
+      ...this.runtimeStorageStatus,
+      ...update,
+    };
+  }
   private readonly alerts = new Map<string, OperationalHealthAlert>();
   private readonly recent: RecordedTelemetryEntry[] = [];
   private readonly requestLogs: StructuredRequestLogEntry[] = [];
@@ -505,6 +549,7 @@ class ObservabilityService {
       environment: this.environment,
       uptimeSec: Math.floor((Date.now() - this.startedAtMs) / 1000),
       timestamp: new Date().toISOString(),
+      runtime: { ...this.runtimeStorageStatus },
       coinEconomyGate,
       liveOpsGate,
       alerts,

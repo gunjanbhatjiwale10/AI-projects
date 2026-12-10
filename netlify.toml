@@ -15,6 +15,7 @@
 
 [functions]
   node_bundler = "esbuild"
+  external_node_modules = ["firebase-admin"]
   included_files = ["firebase-applet-config.json"]
 
 # Built-in Netlify Function rewrite for all API endpoints (MUST stay ahead of /* SPA fallback)

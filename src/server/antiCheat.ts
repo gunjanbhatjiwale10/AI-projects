@@ -160,8 +160,13 @@ export interface ReceiptSignaturePayload {
   rulesetVersion: string;
 }
 
-const SIGNING_SECRET = resolveSessionSigningSecret();
-const PREVIOUS_SIGNING_SECRET = resolvePreviousSessionSigningSecret();
+function getActiveSigningSecret(): string {
+  return resolveSessionSigningSecret();
+}
+
+function getPreviousSigningSecret(): string | null {
+  return resolvePreviousSessionSigningSecret();
+}
 
 function buildCanonicalReceipt(payload: ReceiptSignaturePayload): string {
   return [
@@ -183,7 +188,7 @@ export function signVerificationReceipt(
   payload: ReceiptSignaturePayload,
   secretOverride?: string
 ): string {
-  return hmacHex(secretOverride || SIGNING_SECRET, buildCanonicalReceipt(payload));
+  return hmacHex(secretOverride || getActiveSigningSecret(), buildCanonicalReceipt(payload));
 }
 
 /**
@@ -199,8 +204,9 @@ export function verifyReceiptSignature(
     return false;
   }
   const canonical = buildCanonicalReceipt(payload);
-  const current = options?.currentSecret ?? SIGNING_SECRET;
-  const previous = options?.previousSecret !== undefined ? options.previousSecret : PREVIOUS_SIGNING_SECRET;
+  const current = options?.currentSecret ?? getActiveSigningSecret();
+  const previous =
+    options?.previousSecret !== undefined ? options.previousSecret : getPreviousSigningSecret();
   const providedBuf = Buffer.from(signature, 'hex');
 
   const candidates = previous ? [current, previous] : [current];

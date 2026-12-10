@@ -112,6 +112,7 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
   const [confirmDismissId, setConfirmDismissId] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
   const [retryingAll, setRetryingAll] = useState(false);
+  const [checkingHealth, setCheckingHealth] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -159,6 +160,32 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
       setActionMessage(result.message);
     } finally {
       setRetryingAll(false);
+    }
+  };
+
+  const handleCheckServerHealth = async () => {
+    if (checkingHealth) return;
+    setCheckingHealth(true);
+    setActionMessage(null);
+    try {
+      const health = await syncQueue.checkServerHealth();
+      if (health.ok) {
+        const storageText =
+          health.storageMode === 'netlify_blobs'
+            ? health.blobsReady
+              ? 'Netlify Blobs ready'
+              : 'Netlify Blobs degraded'
+            : health.storageMode === 'persistent_disk'
+              ? 'Persistent disk'
+              : 'Local dev store';
+        setActionMessage(
+          `API ${health.status} (v${health.apiVersion ?? 'unknown'}) · ${storageText}.`
+        );
+      } else {
+        setActionMessage(health.error || 'Unable to reach Blocato API health endpoint.');
+      }
+    } finally {
+      setCheckingHealth(false);
     }
   };
 
@@ -321,6 +348,94 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
             </div>
           </div>
 
+          {/* Live API & Durable Storage Health Readout (Post-Deploy Verification) */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-2">
+            <div className="min-w-0 space-y-0.5 text-[11px] text-slate-300">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] tabular-nums">
+                <span>
+                  API:{' '}
+                  <strong
+                    className={
+                      status.serverHealth?.status === 'healthy'
+                        ? 'text-emerald-300'
+                        : status.serverHealth?.status === 'degraded'
+                          ? 'text-amber-300'
+                          : status.serverHealth
+                            ? 'text-rose-300'
+                            : 'text-slate-400'
+                    }
+                  >
+                    {status.serverHealth?.status === 'healthy'
+                      ? 'Healthy'
+                      : status.serverHealth?.status === 'degraded'
+                        ? 'Degraded'
+                        : status.serverHealth
+                          ? `Unreachable${status.serverHealth.httpStatus ? ` (HTTP ${status.serverHealth.httpStatus})` : ''}`
+                          : status.apiReachable
+                            ? 'Reachable'
+                            : 'Not Checked'}
+                  </strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span>
+                  Storage:{' '}
+                  <strong
+                    className={
+                      status.serverHealth?.storageMode === 'netlify_blobs'
+                        ? status.serverHealth.blobsReady
+                          ? 'text-emerald-300'
+                          : 'text-amber-300'
+                        : status.serverHealth?.ok
+                          ? 'text-slate-200'
+                          : 'text-slate-400'
+                    }
+                  >
+                    {status.serverHealth?.storageMode === 'netlify_blobs'
+                      ? status.serverHealth.blobsReady
+                        ? 'Netlify Blobs Ready'
+                        : 'Netlify Blobs Degraded'
+                      : status.serverHealth?.storageMode === 'persistent_disk'
+                        ? 'Persistent Disk'
+                        : status.serverHealth?.storageMode === 'ephemeral_dev'
+                          ? 'Dev Store'
+                          : 'Unknown'}
+                  </strong>
+                </span>
+                {status.serverHealth?.apiVersion && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-slate-400">
+                      v{status.serverHealth.apiVersion}
+                    </span>
+                  </>
+                )}
+                {status.serverHealth?.rewardsEnabled !== null && status.serverHealth?.rewardsEnabled !== undefined && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className={status.serverHealth.rewardsEnabled ? 'text-emerald-300' : 'text-amber-300'}>
+                      Rewards: {status.serverHealth.rewardsEnabled ? 'Active' : 'Paused'}
+                    </span>
+                  </>
+                )}
+              </div>
+              {status.serverHealth?.error && (
+                <div className="text-[10px] text-rose-300 break-words">
+                  {status.serverHealth.error}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={checkingHealth}
+              onClick={() => void handleCheckServerHealth()}
+              className="inline-flex min-h-[40px] sm:min-h-[30px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800/80 px-3 font-mono text-xs sm:text-[11px] font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
+              <span>{checkingHealth ? 'Checking...' : 'Check API'}</span>
+            </button>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>
               Auto-Sync:{' '}
@@ -346,6 +461,12 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({ compact = false, i
           {status.lastError && (
             <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-rose-200 break-words whitespace-pre-wrap">
               {status.lastError}
+            </div>
+          )}
+
+          {status.lastAutoRecoverySummary && (
+            <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-200 break-words">
+              {status.lastAutoRecoverySummary}
             </div>
           )}
 

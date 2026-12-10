@@ -12,10 +12,16 @@ import { describe, expect, it, vi } from 'vitest';
 import type { HandlerContext, HandlerEvent } from '@netlify/functions';
 import { createNetlifyApiHandler, normalizeNetlifyApiPath } from '../netlify/functions/api.ts';
 import {
+  NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY,
+  ensureNetlifySigningSecret,
   flushChangedStoresToBlobs,
   hydrateStoresFromBlobs,
   type BlobStoreAdapter,
 } from '../src/server/netlifyBlobBridge.ts';
+import {
+  clearRuntimeBootstrappedSigningSecret,
+  resolveSessionSigningSecret,
+} from '../src/server/security.ts';
 import {
   NETLIFY_PERSISTED_STORE_FILES,
   isNetlifyServerlessRuntime,
@@ -129,13 +135,19 @@ describe('Netlify Functions Deployment Routing & Durable Blobs Bridge', () => {
       const versionBody = JSON.parse(versionRes?.body || '{}');
       expect(versionBody.ok).toBe(true);
       expect(versionBody.apiVersion).toBeTruthy();
-      expect(memStore.setCalls).toHaveLength(0); // Read-only GET must perform zero blob writes
+      // Read-only GET must perform zero game-state store blob writes (at most one-time signing secret bootstrap)
+      const stateWritesAfterFirst = memStore.setCalls.filter(
+        (key) => key !== NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY
+      );
+      expect(stateWritesAfterFirst).toHaveLength(0);
+      const writesBeforeSecondGet = memStore.setCalls.length;
 
       const liveOpsUnauth = await apiHandler(
         makeLambdaEvent({ path: '/.netlify/functions/api/liveops' }),
         dummyContext
       );
       expect(liveOpsUnauth?.statusCode).toBe(401);
+      expect(memStore.setCalls.length).toBe(writesBeforeSecondGet); // Subsequent read-only requests do zero writes
       const liveOpsBody = JSON.parse(liveOpsUnauth?.body || '{}');
       expect(liveOpsBody.error).toBeTruthy();
 
@@ -376,6 +388,210 @@ describe('One-Tap Batch Score Queue Recovery (retryAllValidPermanentFailures)', 
       syncSpy.mockRestore();
       await idbRemoveSyncItem(validKey1);
       await idbRemoveSyncItem(validKey2);
+    }
+  });
+
+  it('auto-bootstraps durable signing secret in Netlify Blobs, honors env override, and serves healthy /api/health without leaking secrets', async () => {
+    clearRuntimeBootstrappedSigningSecret();
+    const blobStore = createMemoryBlobStore();
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blocato-nf-health-'));
+
+    try {
+      // 1. First bootstrap creates and persists 256-bit secret in Netlify Blobs
+      const first = await ensureNetlifySigningSecret(blobStore, {
+        NODE_ENV: 'production',
+        NETLIFY: 'true',
+      });
+      expect(first.configured).toBe(true);
+      expect(first.source).toBe('netlify_blobs');
+      expect(first.createdNew).toBe(true);
+      expect(blobStore.data.has(NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY)).toBe(true);
+      const storedObj = JSON.parse(blobStore.data.get(NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY)!);
+      expect(typeof storedObj.secret).toBe('string');
+      expect(storedObj.secret.length).toBe(64);
+
+      // 2. Second cold-start reuses the persisted secret without rotating it
+      clearRuntimeBootstrappedSigningSecret();
+      const second = await ensureNetlifySigningSecret(blobStore, {
+        NODE_ENV: 'production',
+        NETLIFY: 'true',
+      });
+      expect(second.configured).toBe(true);
+      expect(second.source).toBe('netlify_blobs');
+      expect(second.createdNew).toBe(false);
+      expect(resolveSessionSigningSecret()).toBe(storedObj.secret);
+
+      // 3. Explicit SESSION_SIGNING_SECRET env var always takes precedence
+      const envOverride = await ensureNetlifySigningSecret(blobStore, {
+        NODE_ENV: 'production',
+        NETLIFY: 'true',
+        SESSION_SIGNING_SECRET: 'EnvOverride_9876543210_ABCDEF_zyxwvut',
+      });
+      expect(envOverride.source).toBe('env');
+      expect(envOverride.createdNew).toBe(false);
+
+      // 4. Standalone non-Netlify production still fails closed when secret is missing
+      expect(() => resolveSessionSigningSecret({ NODE_ENV: 'production' })).toThrow(
+        /FATAL SECURITY CONFIG/
+      );
+
+      // 5. /api/health through Netlify handler reports healthy + blobsReady without leaking any secret
+      const handler = createNetlifyApiHandler({
+        blobAdapterFactory: () => blobStore,
+        stateDir,
+      });
+      const res = await handler(
+        {
+          httpMethod: 'GET',
+          path: '/.netlify/functions/api/health',
+          headers: {},
+          multiValueHeaders: {},
+          queryStringParameters: null,
+          multiValueQueryStringParameters: null,
+          body: null,
+          isBase64Encoded: false,
+          rawUrl: 'https://blocato.netlify.app/api/health',
+          rawQuery: '',
+        } as HandlerEvent,
+        {} as HandlerContext
+      );
+      expect(res?.statusCode).toBe(200);
+      const rawBody = res?.body || '';
+      expect(rawBody).not.toContain(storedObj.secret);
+      const parsed = JSON.parse(rawBody);
+      expect(parsed.status).toBe('healthy');
+      expect(parsed.runtime?.runtime).toBe('netlify_functions');
+      expect(parsed.runtime?.storageMode).toBe('netlify_blobs');
+      expect(parsed.runtime?.blobsReady).toBe(true);
+      expect(parsed.liveOpsGate?.enabled).toBe(true);
+    } finally {
+      clearRuntimeBootstrappedSigningSecret();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-reconciles and retries valid queued scores once on healthy API reconnect without looping', async () => {
+    const manager = new SyncQueueManager();
+    const acceptedKey = 'score_autorec_acc_001';
+    const retryKey = 'score_autorec_ret_002';
+    const invalidKey = 'score_autorec_inv_003';
+
+    const makeReview = (id: string, payload: Record<string, unknown>): PermanentSyncFailure => ({
+      id,
+      idempotencyKey: id,
+      type: 'submit_score',
+      payload,
+      reason: 'Previous HTTP 502 while API was unavailable',
+      attempts: 1,
+      createdAt: Date.now() - 30_000,
+      failedAt: Date.now() - 10_000,
+      state: 'needs_review',
+      errorCategory: 'server_error',
+      errorCode: 'HTTP_502',
+      httpStatus: 502,
+      endpointPath: '/api/sessions/verify',
+      nextAction: 'Retry once API is reachable.',
+    });
+
+    (
+      manager as unknown as {
+        updateStatus: (partial: Record<string, unknown>) => void;
+      }
+    ).updateStatus({
+      online: true,
+      apiReachable: true,
+      apiVersionMismatch: null,
+      permanentFailures: [
+        makeReview(acceptedKey, {
+          idempotencyKey: acceptedKey,
+          localScoreId: 'loc_ar_1',
+          mode: 'marathon',
+          claimedScore: 1800,
+          claimedLines: 10,
+          claimedLevel: 1,
+          elapsedMs: 45_000,
+          piecesDropped: 20,
+          playerName: 'BlocatoPlayer',
+          avatar: 'preset:ninja',
+          date: '2026-12-09',
+          events: [],
+          isVictory: false,
+        }),
+        makeReview(retryKey, {
+          idempotencyKey: retryKey,
+          localScoreId: 'loc_ar_2',
+          mode: 'ultra',
+          claimedScore: 2600,
+          claimedLines: 12,
+          claimedLevel: 2,
+          elapsedMs: 120_000,
+          piecesDropped: 30,
+          playerName: 'BlocatoPlayer',
+          avatar: 'preset:ninja',
+          date: '2026-12-09T11:30:00.000Z',
+          events: [],
+          isVictory: true,
+        }),
+        makeReview(invalidKey, {
+          idempotencyKey: invalidKey,
+          localScoreId: 'loc_ar_3',
+          mode: 'broken_mode',
+          claimedScore: 500,
+          claimedLines: 1,
+          claimedLevel: 1,
+          elapsedMs: 5_000,
+          piecesDropped: 3,
+          playerName: 'BlocatoPlayer',
+          avatar: 'preset:ninja',
+          date: '2026-12-09',
+          events: [],
+          isVictory: false,
+        }),
+      ],
+    });
+
+    const flushSpy = vi.spyOn(manager, 'flush').mockResolvedValue(null);
+    const serverChecker = vi.fn(async () => ({
+      ok: true,
+      results: [
+        {
+          idempotencyKey: acceptedKey,
+          sessionId: null,
+          serverStatus: 'accepted_by_server' as const,
+          scoreReference: 'srv_score_101',
+        },
+      ],
+    }));
+
+    try {
+      const firstRun = await manager.maybeAutoRecoverPermanentFailures({
+        userIdOverride: 'u_autorec_1',
+        serverChecker,
+      });
+      expect(firstRun.attempted).toBe(true);
+      expect(firstRun.reconciledAccepted).toBe(1);
+      expect(firstRun.retriedValid).toBe(1);
+      expect(firstRun.remainingReview).toBe(1);
+      expect(firstRun.summary).toContain('Auto-recovered 2 queued items');
+      expect(manager.getStatus().permanentFailures).toHaveLength(1);
+      expect(manager.getStatus().permanentFailures[0].idempotencyKey).toBe(invalidKey);
+
+      // Re-running with the same remaining invalid list must NOT loop endlessly
+      const secondRun = await manager.maybeAutoRecoverPermanentFailures({
+        userIdOverride: 'u_autorec_1',
+        serverChecker,
+      });
+      // Since permanentFailures changed from 3 to 1 (invalid only), a second check runs at most once
+      // and a third check with the same signature is skipped
+      const thirdRun = await manager.maybeAutoRecoverPermanentFailures({
+        userIdOverride: 'u_autorec_1',
+        serverChecker,
+      });
+      expect(secondRun.remainingReview).toBe(1);
+      expect(thirdRun.attempted).toBe(false);
+    } finally {
+      flushSpy.mockRestore();
+      await idbRemoveSyncItem(retryKey);
     }
   });
 });

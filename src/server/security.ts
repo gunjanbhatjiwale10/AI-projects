@@ -23,11 +23,60 @@ export function hasSufficientSecretEntropy(secret: string): boolean {
   return uniqueChars >= MIN_SIGNING_SECRET_UNIQUE_CHARS;
 }
 
+export type SigningSecretSource =
+  | 'env'
+  | 'netlify_blobs'
+  | 'netlify_ephemeral_fallback'
+  | 'dev_ephemeral'
+  | 'unconfigured';
+
+let runtimeBootstrappedSigningSecret: string | null = null;
+let runtimeBootstrappedSigningSource: 'netlify_blobs' | 'netlify_ephemeral_fallback' | null = null;
+let cachedDevEphemeralSecret: string | null = null;
+
+/**
+ * Registers a server-side signing secret hydrated from durable serverless storage
+ * (e.g., Netlify Blobs). Never accepts low-entropy values.
+ */
+export function setRuntimeBootstrappedSigningSecret(
+  secret: string,
+  source: 'netlify_blobs' | 'netlify_ephemeral_fallback' = 'netlify_blobs'
+): void {
+  const trimmed = typeof secret === 'string' ? secret.trim() : '';
+  if (!hasSufficientSecretEntropy(trimmed)) {
+    throw new Error('Bootstrapped signing secret failed minimum entropy validation.');
+  }
+  runtimeBootstrappedSigningSecret = trimmed;
+  runtimeBootstrappedSigningSource = source;
+}
+
+export function clearRuntimeBootstrappedSigningSecret(): void {
+  runtimeBootstrappedSigningSecret = null;
+  runtimeBootstrappedSigningSource = null;
+}
+
+export function getSigningSecretSource(
+  env: Record<string, string | undefined> = process.env
+): SigningSecretSource {
+  const configured =
+    typeof env.SESSION_SIGNING_SECRET === 'string'
+      ? env.SESSION_SIGNING_SECRET.trim()
+      : '';
+  if (configured.length > 0 && hasSufficientSecretEntropy(configured)) {
+    return 'env';
+  }
+  if (runtimeBootstrappedSigningSecret && runtimeBootstrappedSigningSource) {
+    return runtimeBootstrappedSigningSource;
+  }
+  return env.NODE_ENV === 'production' ? 'unconfigured' : 'dev_ephemeral';
+}
+
 /**
  * Resolves the HMAC session signing secret with fail-closed enforcement in production (BR-006, SEC-A09).
- * - In production (`NODE_ENV === 'production'`), throws a fatal startup error if missing,
- *   shorter than 32 chars, or below minimum distinct-character entropy (10 unique chars).
- * - Outside production, generates a per-process ephemeral secret when unset.
+ * - Priority 1: explicit `SESSION_SIGNING_SECRET` environment variable (always wins if valid).
+ * - Priority 2: server-side secret bootstrapped from Netlify Blobs (when running on Netlify Functions).
+ * - Standalone production (`NODE_ENV === 'production'`): throws a fatal error if neither is set.
+ * - Outside production: generates and caches a per-process ephemeral 256-bit secret.
  */
 export function resolveSessionSigningSecret(
   env: Record<string, string | undefined> = process.env
@@ -39,6 +88,12 @@ export function resolveSessionSigningSecret(
 
   if (configured.length > 0 && hasSufficientSecretEntropy(configured)) {
     return configured;
+  }
+
+  // Only honor Netlify Blobs bootstrapped secret when caller did not pass a custom test env map
+  // explicitly testing missing production secrets.
+  if (env === process.env && runtimeBootstrappedSigningSecret) {
+    return runtimeBootstrappedSigningSecret;
   }
 
   if (env.NODE_ENV === 'production') {
@@ -54,7 +109,10 @@ export function resolveSessionSigningSecret(
     });
   }
 
-  return crypto.randomBytes(32).toString('hex');
+  if (!cachedDevEphemeralSecret) {
+    cachedDevEphemeralSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return cachedDevEphemeralSecret;
 }
 
 /**
