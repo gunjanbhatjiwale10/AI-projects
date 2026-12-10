@@ -7,6 +7,7 @@
  * are never bundled into the serverless Lambda artifact.
  */
 
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';

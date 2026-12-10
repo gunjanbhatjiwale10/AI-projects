@@ -3,14 +3,17 @@
  * and One-Tap Batch Score Queue Recovery Verification Suite
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import esbuild from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { HandlerContext, HandlerEvent } from '@netlify/functions';
 import { createNetlifyApiHandler, normalizeNetlifyApiPath } from '../netlify/functions/api.ts';
+import { verifyFirebaseIdTokenWithCerts } from '../src/lib/firebase-admin.ts';
 import {
   NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY,
   ensureNetlifySigningSecret,
@@ -99,16 +102,143 @@ describe('Netlify Functions Deployment Routing & Durable Blobs Bridge', () => {
     const netlifyToml = fs.readFileSync(path.join(process.cwd(), 'netlify.toml'), 'utf8');
     expect(netlifyToml).toContain('functions = "netlify/functions"');
     expect(netlifyToml).toContain('node_bundler = "esbuild"');
+    expect(netlifyToml).toContain('external_node_modules = ["express", "serverless-http", "@google/genai"]');
     expect(netlifyToml).toContain('included_files = ["firebase-applet-config.json"]');
     expect(netlifyToml).toContain('from = "/api/*"');
     expect(netlifyToml).toContain('to = "/.netlify/functions/api/:splat"');
     expect(netlifyToml).toContain('force = true');
     expect(netlifyToml).toContain('Cache-Control = "no-store"');
 
+    const functionsPkg = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), 'netlify/functions/package.json'), 'utf8')
+    ) as { type?: string };
+    expect(functionsPkg.type).toBe('commonjs');
+
     const apiIndex = netlifyToml.indexOf('from = "/api/*"');
     const spaIndex = netlifyToml.indexOf('from = "/*"');
     expect(apiIndex).toBeGreaterThan(-1);
     expect(spaIndex).toBeGreaterThan(apiIndex);
+  });
+
+  it('bundles netlify/functions/api.ts in both ESM and CJS with zero dynamic __require calls and no firebase-admin runtime', async () => {
+    for (const format of ['esm', 'cjs'] as const) {
+      const result = await esbuild.build({
+        entryPoints: ['netlify/functions/api.ts'],
+        bundle: true,
+        write: false,
+        platform: 'node',
+        target: 'node22',
+        format,
+        external: ['express', 'serverless-http', '@google/genai'],
+      });
+      const output = result.outputFiles[0]?.text || '';
+      expect(output.length).toBeGreaterThan(1000);
+      expect(output).not.toContain('__require(');
+      expect(output).not.toContain('firebase-admin/app');
+      expect(output).not.toContain('firebase-admin/auth');
+    }
+  });
+
+  it('cryptographically verifies RS256 Firebase ID tokens and rejects tampered, expired, or wrong-audience tokens', () => {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const toB64Url = (input: string | Buffer) =>
+      Buffer.from(input)
+        .toString('base64')
+        .replace(/=/g, '')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_');
+
+    const signJwt = (header: Record<string, unknown>, payload: Record<string, unknown>) => {
+      const h = toB64Url(JSON.stringify(header));
+      const p = toB64Url(JSON.stringify(payload));
+      const sig = crypto.sign('RSA-SHA256', Buffer.from(`${h}.${p}`, 'utf8'), privateKey);
+      return `${h}.${p}.${toB64Url(sig)}`;
+    };
+
+    const nowSec = 1_800_000_000;
+    const projectId = 'steam-tine-083d0';
+    const certs = { kid_test_1: publicKey };
+
+    const validToken = signJwt(
+      { alg: 'RS256', typ: 'JWT', kid: 'kid_test_1' },
+      {
+        aud: projectId,
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: 'uid_verified_123',
+        email: 'player@example.com',
+        email_verified: true,
+        iat: nowSec - 10,
+        auth_time: nowSec - 10,
+        exp: nowSec + 3600,
+      }
+    );
+
+    const decoded = verifyFirebaseIdTokenWithCerts(validToken, certs, projectId, nowSec);
+    expect(decoded.uid).toBe('uid_verified_123');
+    expect(decoded.email_verified).toBe(true);
+
+    // Tampered payload rejected
+    const [h, , s] = validToken.split('.');
+    const forgedPayload = toB64Url(
+      JSON.stringify({
+        aud: projectId,
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: 'uid_attacker',
+        iat: nowSec - 10,
+        exp: nowSec + 3600,
+      })
+    );
+    expect(() =>
+      verifyFirebaseIdTokenWithCerts(`${h}.${forgedPayload}.${s}`, certs, projectId, nowSec)
+    ).toThrow(/signature/i);
+
+    // Expired token rejected
+    const expiredToken = signJwt(
+      { alg: 'RS256', typ: 'JWT', kid: 'kid_test_1' },
+      {
+        aud: projectId,
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: 'uid_verified_123',
+        iat: nowSec - 7200,
+        exp: nowSec - 1,
+      }
+    );
+    expect(() =>
+      verifyFirebaseIdTokenWithCerts(expiredToken, certs, projectId, nowSec)
+    ).toThrow(/expired/i);
+
+    // Wrong audience rejected
+    const wrongAudToken = signJwt(
+      { alg: 'RS256', typ: 'JWT', kid: 'kid_test_1' },
+      {
+        aud: 'wrong-project',
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: 'uid_verified_123',
+        iat: nowSec - 10,
+        exp: nowSec + 3600,
+      }
+    );
+    expect(() =>
+      verifyFirebaseIdTokenWithCerts(wrongAudToken, certs, projectId, nowSec)
+    ).toThrow(/audience/i);
+
+    // Unsupported algorithm rejected
+    const noneAlgToken = `${toB64Url(JSON.stringify({ alg: 'none', kid: 'kid_test_1' }))}.${toB64Url(
+      JSON.stringify({
+        aud: projectId,
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: 'uid_verified_123',
+        iat: nowSec - 10,
+        exp: nowSec + 3600,
+      })
+    )}.${toB64Url('forged')}`;
+    expect(() =>
+      verifyFirebaseIdTokenWithCerts(noneAlgToken, certs, projectId, nowSec)
+    ).toThrow(/RS256/i);
   });
 
   it('normalizes Netlify Function paths and serves /api/version, /api/liveops (401 JSON), and unknown routes (404 JSON)', async () => {
@@ -573,6 +703,7 @@ describe('One-Tap Batch Score Queue Recovery (retryAllValidPermanentFailures)', 
       expect(firstRun.retriedValid).toBe(1);
       expect(firstRun.remainingReview).toBe(1);
       expect(firstRun.summary).toContain('Auto-recovered 2 queued items');
+      expect(flushSpy).toHaveBeenCalledTimes(1);
       expect(manager.getStatus().permanentFailures).toHaveLength(1);
       expect(manager.getStatus().permanentFailures[0].idempotencyKey).toBe(invalidKey);
 

@@ -7,8 +7,6 @@
  */
 
 import express from 'express';
-import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
 import {
   AuthRequest,
   BoundedTtlCache,
@@ -56,7 +54,6 @@ import type { GameMode } from '../types/tetris.ts';
 
 const offlineEntitlementStore = new FileBackedOfflineEntitlementStore();
 
-dotenv.config();
 process.env.DISABLE_HMR = 'true';
 
 const app = express();
@@ -148,9 +145,18 @@ app.use('/api', (req, res, next) => {
   return next();
 });
 
-// Initialize GoogleGenAI client (GEMINI_API_KEY from environment)
-const apiKey = process.env.GEMINI_API_KEY || '';
-const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+// Lazy-load GoogleGenAI client only when GEMINI_API_KEY is configured and an AI route is invoked
+let cachedAiClient: { models: { generateContent: (args: Record<string, unknown>) => Promise<any> } } | null = null;
+async function getAiClient() {
+  const apiKey = process.env.GEMINI_API_KEY || '';
+  if (!apiKey) return null;
+  if (cachedAiClient) return cachedAiClient;
+  const { GoogleGenAI } = await import('@google/genai');
+  cachedAiClient = new GoogleGenAI({ apiKey }) as unknown as {
+    models: { generateContent: (args: Record<string, unknown>) => Promise<any> };
+  };
+  return cachedAiClient;
+}
 
 const VALID_MODES = new Set<GameMode>(['marathon', 'sprint', 'ultra', 'zen']);
 const ALLOWED_MOODS = new Set([
@@ -1957,6 +1963,7 @@ app.post('/api/ai-voice', aiRateLimiter, async (req, res) => {
       return res.json({ audio: cached, fromCache: true });
     }
 
+    const ai = await getAiClient();
     if (!ai) {
       return res.status(503).json({ error: 'Voice service is currently unavailable.' });
     }
@@ -2014,6 +2021,7 @@ app.post('/api/ai-melody', aiRateLimiter, async (req, res) => {
     }
     const mood = ALLOWED_MOODS.has(rawMood) ? rawMood : 'neon_arcade';
 
+    const ai = await getAiClient();
     if (!ai) {
       return res.status(503).json({ error: 'Melody service is currently unavailable.' });
     }
@@ -2059,6 +2067,7 @@ app.post('/api/ai-avatar', aiRateLimiter, async (req, res) => {
     }
     const safePrompt = rawPrompt.replace(/[\r\n"<>]/g, ' ').trim();
 
+    const ai = await getAiClient();
     if (!ai) {
       return res.status(503).json({ error: 'Avatar generator is currently unavailable.' });
     }

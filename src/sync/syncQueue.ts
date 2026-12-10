@@ -679,6 +679,9 @@ export class SyncQueueManager {
         serverChecker: options?.serverChecker,
         autoEnqueueSafeToRetry: true,
       });
+      if (report.safeToRetry > 0) {
+        await this.flush({ manual: false });
+      }
       const recovered = report.acceptedByServer + report.safeToRetry;
       const summary =
         recovered > 0

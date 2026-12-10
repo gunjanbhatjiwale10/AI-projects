@@ -44,7 +44,14 @@ export interface CreateNetlifyHandlerOptions {
 }
 
 export function createNetlifyApiHandler(options: CreateNetlifyHandlerOptions = {}): Handler {
-  const serverlessApp = serverless(app);
+  const serverlessFn =
+    typeof serverless === 'function'
+      ? serverless
+      : (serverless as unknown as { default?: typeof serverless }).default;
+  if (typeof serverlessFn !== 'function') {
+    throw new Error('serverless-http adapter failed to resolve as a callable function.');
+  }
+  const serverlessApp = serverlessFn(app);
 
   return async (event: HandlerEvent, context: HandlerContext): Promise<HandlerResponse> => {
     const correlationId = createCorrelationId('nf');
