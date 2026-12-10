@@ -12,13 +12,20 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { HandlerContext, HandlerEvent } from '@netlify/functions';
-import { createNetlifyApiHandler, normalizeNetlifyApiPath } from '../netlify/functions/api.ts';
+import {
+  config as netlifyV2Config,
+  createNetlifyApiHandler,
+  createNetlifyV2ApiHandler,
+  normalizeNetlifyApiPath,
+} from '../netlify/functions/api.ts';
 import { verifyFirebaseIdTokenWithCerts } from '../src/lib/firebase-admin.ts';
 import {
   NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY,
   ensureNetlifySigningSecret,
   flushChangedStoresToBlobs,
+  hasStrongConsistencyBlobsContext,
   hydrateStoresFromBlobs,
+  resolveStoreFilesForApiPath,
   type BlobStoreAdapter,
 } from '../src/server/netlifyBlobBridge.ts';
 import {
@@ -98,26 +105,180 @@ const dummyContext = {
 } as unknown as HandlerContext;
 
 describe('Netlify Functions Deployment Routing & Durable Blobs Bridge', () => {
-  it('configures netlify.toml with built-in Functions routing /api/* before SPA fallback and no-store cache', () => {
+  it('configures Netlify Functions v2 ESM routing (/api and /api/*) with SPA fallback and no-store cache', () => {
     const netlifyToml = fs.readFileSync(path.join(process.cwd(), 'netlify.toml'), 'utf8');
     expect(netlifyToml).toContain('functions = "netlify/functions"');
     expect(netlifyToml).toContain('node_bundler = "esbuild"');
     expect(netlifyToml).toContain('external_node_modules = ["express", "serverless-http", "@google/genai"]');
     expect(netlifyToml).toContain('included_files = ["firebase-applet-config.json"]');
-    expect(netlifyToml).toContain('from = "/api/*"');
-    expect(netlifyToml).toContain('to = "/.netlify/functions/api/:splat"');
-    expect(netlifyToml).toContain('force = true');
+    expect(netlifyToml).toContain('from = "/*"');
+    expect(netlifyToml).toContain('to = "/index.html"');
     expect(netlifyToml).toContain('Cache-Control = "no-store"');
 
-    const functionsPkg = JSON.parse(
-      fs.readFileSync(path.join(process.cwd(), 'netlify/functions/package.json'), 'utf8')
-    ) as { type?: string };
-    expect(functionsPkg.type).toBe('commonjs');
+    // Functions v2 requires ESM (root package.json "type": "module"); no CJS override file
+    expect(fs.existsSync(path.join(process.cwd(), 'netlify/functions/package.json'))).toBe(false);
+    expect(netlifyV2Config.path).toEqual(['/api', '/api/*']);
+  });
 
-    const apiIndex = netlifyToml.indexOf('from = "/api/*"');
-    const spaIndex = netlifyToml.indexOf('from = "/*"');
-    expect(apiIndex).toBeGreaterThan(-1);
-    expect(spaIndex).toBeGreaterThan(apiIndex);
+  it('detects strong-consistency Blobs context safely and scopes store hydration per API route', () => {
+    const withUncached = Buffer.from(
+      JSON.stringify({
+        siteID: 'site-1',
+        token: 'tok-1',
+        edgeURL: 'https://edge.netlify.test',
+        uncachedEdgeURL: 'https://uncached.netlify.test',
+      }),
+      'utf8'
+    ).toString('base64');
+    const v1WithoutUncached = Buffer.from(
+      JSON.stringify({
+        siteID: 'site-1',
+        token: 'tok-1',
+        edgeURL: 'https://edge.netlify.test',
+      }),
+      'utf8'
+    ).toString('base64');
+
+    expect(hasStrongConsistencyBlobsContext({ NETLIFY_BLOBS_CONTEXT: withUncached }, undefined)).toBe(true);
+    expect(hasStrongConsistencyBlobsContext({ NETLIFY_BLOBS_CONTEXT: v1WithoutUncached }, undefined)).toBe(false);
+    expect(hasStrongConsistencyBlobsContext({}, undefined)).toBe(false);
+
+    // Per-route scoping avoids hydrating unrelated stores
+    expect(resolveStoreFilesForApiPath('/api/health')).toEqual([]);
+    expect(resolveStoreFilesForApiPath('/api/version')).toEqual([]);
+    expect(resolveStoreFilesForApiPath('/api/sessions/start')).toEqual([
+      'blocato-arcade-session-store.json',
+    ]);
+    expect(resolveStoreFilesForApiPath('/api/leaderboards/official')).toEqual([
+      'blocato-arcade-official-leaderboard.json',
+    ]);
+    expect(resolveStoreFilesForApiPath('/api/sessions/verify')).toContain(
+      'blocato-arcade-coin-wallet-store.json'
+    );
+    expect(resolveStoreFilesForApiPath('/api/sessions/verify')).toContain(
+      'blocato-arcade-official-leaderboard.json'
+    );
+  });
+
+  it('serves Netlify Functions v2 Web Request/Response and preserves Official Global Leaderboard & wallet across cold starts', async () => {
+    const { FileBackedOfficialLeaderboardStore } = await import(
+      '../src/server/officialLeaderboardStore.ts'
+    );
+    const { FileBackedCoinWalletStore } = await import('../src/server/coinWalletStore.ts');
+
+    const memStore = createMemoryBlobStore();
+    const coldDir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'blocato-nf2-cold1-'));
+    const coldDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'blocato-nf2-cold2-'));
+
+    try {
+      // Container 1: record verified score + credit wallet, then flush to Netlify Blobs
+      const snap1 = await hydrateStoresFromBlobs(memStore, coldDir1, [
+        'blocato-arcade-official-leaderboard.json',
+        'blocato-arcade-coin-wallet-store.json',
+      ]);
+      const lbStore1 = new FileBackedOfficialLeaderboardStore({
+        filePath: path.join(coldDir1, 'blocato-arcade-official-leaderboard.json'),
+      });
+      const lbSave = lbStore1.recordVerifiedScore({
+        sessionId: 'sess_nf2_1',
+        userId: 'uid_nf2_player',
+        playerName: 'GunjanPro',
+        avatar: 'preset:ninja',
+        mode: 'marathon',
+        verifiedScore: 12450,
+        lines: 42,
+        level: 5,
+        elapsedMs: 185000,
+        verificationSignature: 'a'.repeat(64),
+        rulesetVersion: 'v2.6',
+        date: '2026-12-10',
+        createdAtMs: Date.now() - 5000,
+        revived: false,
+        reviveCount: 0,
+      });
+      expect(lbSave.saved).toBe(true);
+
+      const walletStore1 = new FileBackedCoinWalletStore({
+        filePath: path.join(coldDir1, 'blocato-arcade-coin-wallet-store.json'),
+      });
+      const creditOutcome = walletStore1.creditProgramRewardAtomically({
+        userId: 'uid_nf2_player',
+        sessionId: 'sess_nf2_1',
+        idempotencyKey: 'nf2_cold_test_credit_1',
+        type: 'lucky_draw_reward',
+        amount: 85,
+        referenceId: 'draw_nf2_1',
+        label: 'Cold-start persistence verification',
+      });
+      expect(creditOutcome.ok).toBe(true);
+      expect(creditOutcome.balance).toBe(85);
+
+      const flush1 = await flushChangedStoresToBlobs(memStore, snap1);
+      expect(flush1.failedFiles).toEqual([]);
+      expect(flush1.flushedFiles).toContain('blocato-arcade-official-leaderboard.json');
+      expect(flush1.flushedFiles).toContain('blocato-arcade-coin-wallet-store.json');
+
+      // Container 2 (brand-new cold start): hydrate from Netlify Blobs and verify ZERO data loss
+      const snap2 = await hydrateStoresFromBlobs(memStore, coldDir2, [
+        'blocato-arcade-official-leaderboard.json',
+        'blocato-arcade-coin-wallet-store.json',
+      ]);
+      expect(snap2.blobsAvailable).toBe(true);
+
+      const lbStore2 = new FileBackedOfficialLeaderboardStore({
+        filePath: path.join(coldDir2, 'blocato-arcade-official-leaderboard.json'),
+      });
+      const lbPage = lbStore2.queryLeaderboard({
+        mode: 'marathon',
+        page: 1,
+        pageSize: 15,
+        cycle: 'all_time',
+      });
+      expect(lbPage.totalCount).toBe(1);
+      expect(lbPage.entries[0]?.playerName).toBe('GunjanPro');
+      expect(lbPage.entries[0]?.verifiedScore).toBe(12450);
+      expect(lbPage.entries[0]?.validationStatus).toBe('verified');
+
+      const walletStore2 = new FileBackedCoinWalletStore({
+        filePath: path.join(coldDir2, 'blocato-arcade-coin-wallet-store.json'),
+      });
+      const walletSnap = walletStore2.getWallet('uid_nf2_player');
+      expect(walletSnap.balance).toBe(85);
+
+      // Verify Netlify Functions v2 Web Request -> Response pipeline live
+      const v2Handler = createNetlifyV2ApiHandler({
+        blobAdapterFactory: () => memStore,
+        stateDir: coldDir2,
+      });
+
+      const healthRes = await v2Handler(
+        new Request('https://blocato-arcade.netlify.app/api/health', { method: 'GET' })
+      );
+      expect(healthRes.status).toBe(200);
+      const healthBody = (await healthRes.json()) as {
+        status: string;
+        runtime?: { blobsReady?: boolean; storageMode?: string };
+      };
+      expect(healthBody.status).toBe('healthy');
+      expect(healthBody.runtime?.blobsReady).toBe(true);
+      expect(healthBody.runtime?.storageMode).toBe('netlify_blobs');
+
+      const versionRes = await v2Handler(
+        new Request('https://blocato-arcade.netlify.app/api/version', { method: 'GET' })
+      );
+      expect(versionRes.status).toBe(200);
+      const versionBody = (await versionRes.json()) as { ok: boolean; apiVersion: string };
+      expect(versionBody.ok).toBe(true);
+      expect(versionBody.apiVersion).toBeTruthy();
+
+      const unknownRes = await v2Handler(
+        new Request('https://blocato-arcade.netlify.app/api/nonexistent-v2-check', { method: 'GET' })
+      );
+      expect(unknownRes.status).toBe(404);
+    } finally {
+      fs.rmSync(coldDir1, { recursive: true, force: true });
+      fs.rmSync(coldDir2, { recursive: true, force: true });
+    }
   });
 
   it('bundles netlify/functions/api.ts in both ESM and CJS with zero dynamic __require calls and no firebase-admin runtime', async () => {

@@ -45,6 +45,7 @@ interface LeaderboardModalProps {
   currentMode: GameMode;
   themeConfig: ThemeConfig;
   highlightScoreId?: string;
+  refreshToken?: number;
   onOpenProfile?: () => void;
   onShareScore?: (entry: ScoreEntry) => void;
 }
@@ -60,6 +61,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   currentMode: initialMode,
   themeConfig,
   highlightScoreId,
+  refreshToken = 0,
   onOpenProfile,
   onShareScore,
 }) => {
@@ -120,10 +122,26 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   );
 
   useEffect(() => {
+    if (isOpen) {
+      const nextOfficialMode: OfficialMode =
+        initialMode === 'sprint' || initialMode === 'ultra' ? initialMode : 'marathon';
+      setOfficialMode(nextOfficialMode);
+      setOfficialPage(1);
+      setLocalTab(initialMode);
+    }
+  }, [isOpen, initialMode]);
+
+  useEffect(() => {
     if (isOpen && sourceTab === 'official') {
       void loadOfficialScores(officialMode, officialPage, officialCycle);
     }
-  }, [isOpen, sourceTab, officialMode, officialPage, officialCycle, loadOfficialScores]);
+  }, [isOpen, sourceTab, officialMode, officialPage, officialCycle, refreshToken, loadOfficialScores]);
+
+  useEffect(() => {
+    if (isOpen && refreshToken > 0) {
+      setRefreshTrigger((t) => t + 1);
+    }
+  }, [isOpen, refreshToken]);
 
   const localScores = useMemo(() => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars

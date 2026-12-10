@@ -15,8 +15,10 @@ import {
   getNetlifyStateDir,
   isNetlifyServerlessRuntime,
   NETLIFY_PERSISTED_STORE_FILES,
+  type NetlifyPersistedStoreFile,
 } from './durableStorageConfig.ts';
 import {
+  getSigningSecretSource,
   hasSufficientSecretEntropy,
   setRuntimeBootstrappedSigningSecret,
   type SigningSecretSource,
@@ -35,6 +37,7 @@ export interface HydrationSnapshot {
   hydratedFiles: string[];
   baselineHashes: Map<string, string>;
   blobsAvailable: boolean;
+  storeFiles: readonly string[];
 }
 
 export interface FlushResult {
@@ -47,6 +50,14 @@ export interface SigningSecretBootstrapResult {
   source: SigningSecretSource;
   createdNew: boolean;
 }
+
+const SESSION_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-session-store.json';
+const WALLET_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-coin-wallet-store.json';
+const SETTLEMENTS_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-reward-settlements.json';
+const PROGRESSION_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-progression-store.json';
+const LIVEOPS_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-liveops-store.json';
+const LEADERBOARD_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-official-leaderboard.json';
+const OFFLINE_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-offline-entitlements.json';
 
 function sha256(content: string): string {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
@@ -61,15 +72,121 @@ function atomicWriteFile(filePath: string, content: string): void {
 }
 
 /**
- * Returns the live Netlify Blobs store adapter for the current Lambda invocation.
+ * Inspects the active Netlify Blobs runtime context (`globalThis.netlifyBlobsContext` or
+ * `process.env.NETLIFY_BLOBS_CONTEXT`) to determine whether `uncachedEdgeURL` is present.
+ *
+ * Strong consistency (`consistency: 'strong'`) requires `uncachedEdgeURL` (automatically
+ * injected by Netlify Functions v2). Checking this up front guarantees we ALWAYS use strong
+ * consistency on Netlify Functions v2 while NEVER throwing `BlobsConsistencyError` if invoked
+ * in a v1/local fallback environment without `uncachedEdgeURL`.
+ */
+export function hasStrongConsistencyBlobsContext(
+  env: Record<string, string | undefined> = process.env,
+  globalContextRaw: unknown = (globalThis as { netlifyBlobsContext?: unknown }).netlifyBlobsContext
+): boolean {
+  const raw =
+    typeof globalContextRaw === 'string' && globalContextRaw.trim().length > 0
+      ? globalContextRaw
+      : typeof env.NETLIFY_BLOBS_CONTEXT === 'string' && env.NETLIFY_BLOBS_CONTEXT.trim().length > 0
+      ? env.NETLIFY_BLOBS_CONTEXT
+      : '';
+  if (!raw) return false;
+  try {
+    const decoded = JSON.parse(Buffer.from(raw, 'base64').toString('utf8')) as {
+      uncachedEdgeURL?: unknown;
+    };
+    return typeof decoded?.uncachedEdgeURL === 'string' && decoded.uncachedEdgeURL.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the exact subset of durable store files needed by a given `/api/*` route.
+ *
+ * Scoping hydration and flushing per route:
+ * - Cuts `/api/sessions/start` and `/api/leaderboards/official` Blob round-trips from 7 down to 1.
+ * - Eliminates cross-endpoint race windows on unrelated stores.
+ * - Keeps `/api/health`, `/api/version`, `/api/cricket/*`, `/api/ai-voice`, and `/api/telemetry`
+ *   at zero game-state store reads/writes.
+ */
+export function resolveStoreFilesForApiPath(
+  apiPath: string
+): readonly NetlifyPersistedStoreFile[] {
+  const normalized = (apiPath || '/').split('?')[0].replace(/\/+$/, '') || '/';
+
+  if (
+    normalized === '/api' ||
+    normalized === '/api/health' ||
+    normalized === '/api/version' ||
+    normalized === '/api/ai-voice' ||
+    normalized === '/api/telemetry' ||
+    normalized.startsWith('/api/cricket')
+  ) {
+    return [];
+  }
+
+  if (normalized === '/api/sessions/start') {
+    return [SESSION_STORE_FILE];
+  }
+
+  if (normalized === '/api/sessions/verify') {
+    return [
+      SESSION_STORE_FILE,
+      WALLET_STORE_FILE,
+      SETTLEMENTS_STORE_FILE,
+      PROGRESSION_STORE_FILE,
+      LIVEOPS_STORE_FILE,
+      LEADERBOARD_STORE_FILE,
+    ];
+  }
+
+  if (normalized === '/api/sessions/reconcile-check') {
+    return [SESSION_STORE_FILE, SETTLEMENTS_STORE_FILE, LEADERBOARD_STORE_FILE];
+  }
+
+  if (normalized.startsWith('/api/leaderboards')) {
+    return [LEADERBOARD_STORE_FILE];
+  }
+
+  if (normalized.startsWith('/api/wallet') || normalized.startsWith('/api/rewards')) {
+    return [SESSION_STORE_FILE, WALLET_STORE_FILE, SETTLEMENTS_STORE_FILE];
+  }
+
+  if (normalized.startsWith('/api/progression')) {
+    return [PROGRESSION_STORE_FILE, WALLET_STORE_FILE];
+  }
+
+  if (normalized.startsWith('/api/liveops')) {
+    return [LIVEOPS_STORE_FILE, WALLET_STORE_FILE, PROGRESSION_STORE_FILE];
+  }
+
+  if (normalized.startsWith('/api/offline')) {
+    return [OFFLINE_STORE_FILE, LIVEOPS_STORE_FILE, WALLET_STORE_FILE, PROGRESSION_STORE_FILE];
+  }
+
+  return NETLIFY_PERSISTED_STORE_FILES;
+}
+
+/**
+ * Returns the live Netlify Blobs store adapter for the current serverless invocation.
+ * Uses `consistency: 'strong'` whenever Netlify Functions v2 provides `uncachedEdgeURL`
+ * (guaranteeing immediate read-after-write across containers), and safely falls back to
+ * standard consistency if `uncachedEdgeURL` is unavailable so `BlobsConsistencyError`
+ * can never silently discard reads or writes.
  * Returns null if running outside a Blobs-enabled Netlify environment (e.g. plain local dev).
  */
 export function getDefaultNetlifyBlobAdapter(): BlobStoreAdapter | null {
   try {
-    const store = getStore({
-      name: NETLIFY_BLOB_STORE_NAME,
-      consistency: 'strong',
-    });
+    const useStrong = hasStrongConsistencyBlobsContext();
+    const store = useStrong
+      ? getStore({
+          name: NETLIFY_BLOB_STORE_NAME,
+          consistency: 'strong',
+        })
+      : getStore({
+          name: NETLIFY_BLOB_STORE_NAME,
+        });
     return {
       async get(key: string): Promise<string | null> {
         const value = await store.get(key, { type: 'text' });
@@ -89,9 +206,10 @@ export function getDefaultNetlifyBlobAdapter(): BlobStoreAdapter | null {
  *
  * Resolution order:
  * 1. Explicit `SESSION_SIGNING_SECRET` environment variable (always takes precedence).
- * 2. Durable server-side secret stored in Netlify Blobs (`NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY`).
+ * 2. Already-cached Netlify Blobs secret in this warm container (avoids redundant Blob reads).
+ * 3. Durable server-side secret stored in Netlify Blobs (`NETLIFY_SITE_SIGNING_SECRET_BLOB_KEY`).
  *    Auto-generated once via `crypto.randomBytes(32)` and stored atomically on first Netlify request.
- * 3. If Netlify Blobs is temporarily unavailable inside a Netlify runtime, falls back to an
+ * 4. If Netlify Blobs is temporarily unavailable inside a Netlify runtime, falls back to an
  *    in-memory CSPRNG secret so health checks and diagnostics remain observable rather than 502.
  *
  * The secret value is NEVER logged or returned to any client.
@@ -106,6 +224,11 @@ export async function ensureNetlifySigningSecret(
       : '';
   if (configured.length > 0 && hasSufficientSecretEntropy(configured)) {
     return { configured: true, source: 'env', createdNew: false };
+  }
+
+  // Warm container fast path: reuse durable secret already bootstrapped from Netlify Blobs
+  if (env === process.env && getSigningSecretSource(env) === 'netlify_blobs') {
+    return { configured: true, source: 'netlify_blobs', createdNew: false };
   }
 
   if (adapter) {
@@ -150,9 +273,9 @@ export async function ensureNetlifySigningSecret(
 }
 
 /**
- * Hydrates all durable store JSON files from Netlify Blobs into the local invocation state dir
- * before Express processes an API request, recording content hashes so only mutated files are
- * flushed back after the request completes.
+ * Hydrates the requested durable store JSON files from Netlify Blobs into the local
+ * invocation state dir before Express processes an API request, recording content hashes
+ * so only mutated files are flushed back after the request completes.
  */
 export async function hydrateStoresFromBlobs(
   adapter: BlobStoreAdapter | null,
@@ -164,7 +287,6 @@ export async function hydrateStoresFromBlobs(
   const hydratedFiles: string[] = [];
 
   if (!adapter) {
-    // Still capture existing local hashes so local tests remain consistent
     for (const fileName of storeFiles) {
       const targetPath = path.join(stateDir, fileName);
       if (fs.existsSync(targetPath)) {
@@ -175,7 +297,7 @@ export async function hydrateStoresFromBlobs(
         }
       }
     }
-    return { stateDir, hydratedFiles, baselineHashes, blobsAvailable: false };
+    return { stateDir, hydratedFiles, baselineHashes, blobsAvailable: false, storeFiles };
   }
 
   let blobsAvailable = true;
@@ -202,7 +324,10 @@ export async function hydrateStoresFromBlobs(
         }
       } catch (err) {
         blobsAvailable = false;
-        console.warn(`[NetlifyBlobBridge] Could not hydrate ${fileName}:`, err instanceof Error ? err.message : String(err));
+        console.warn(
+          `[NetlifyBlobBridge] Could not hydrate ${fileName}:`,
+          err instanceof Error ? err.message : String(err)
+        );
         if (fs.existsSync(targetPath)) {
           try {
             baselineHashes.set(fileName, sha256(fs.readFileSync(targetPath, 'utf8')));
@@ -214,7 +339,7 @@ export async function hydrateStoresFromBlobs(
     })
   );
 
-  return { stateDir, hydratedFiles, baselineHashes, blobsAvailable };
+  return { stateDir, hydratedFiles, baselineHashes, blobsAvailable, storeFiles };
 }
 
 /**
@@ -224,12 +349,12 @@ export async function hydrateStoresFromBlobs(
 export async function flushChangedStoresToBlobs(
   adapter: BlobStoreAdapter | null,
   snapshot: HydrationSnapshot,
-  storeFiles: readonly string[] = NETLIFY_PERSISTED_STORE_FILES
+  storeFiles: readonly string[] = snapshot.storeFiles
 ): Promise<FlushResult> {
   const flushedFiles: string[] = [];
   const failedFiles: string[] = [];
 
-  if (!adapter) {
+  if (!adapter || storeFiles.length === 0) {
     return { flushedFiles, failedFiles };
   }
 

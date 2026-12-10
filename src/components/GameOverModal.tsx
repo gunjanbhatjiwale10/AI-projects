@@ -168,6 +168,20 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const scoreDelta = previousBestScore > 0 ? stats.score - previousBestScore : 0;
   const rewardedCoins = coinReward?.ok ? coinReward.creditedCoins : 0;
   const awardedMilestones = coinReward?.ok ? coinReward.awardedMilestones : [];
+  const settlementMilestoneIds = new Set(
+    (rewardSettlement?.awardedMilestones ?? []).map((ms) => ms.transactionId)
+  );
+  const preReviveUniqueMilestones = awardedMilestones.filter(
+    (ms) => !settlementMilestoneIds.has(ms.transactionId)
+  );
+  const preReviveUniqueCoins = preReviveUniqueMilestones.reduce((sum, ms) => sum + ms.coins, 0);
+  const combinedSettledCoins =
+    (rewardSettlement?.status === 'credited' ? rewardSettlement.creditedCoins : 0) +
+    preReviveUniqueCoins;
+  const combinedSettledMilestones = [
+    ...(rewardSettlement?.awardedMilestones ?? []),
+    ...preReviveUniqueMilestones,
+  ];
   const activeMilestones =
     coinReward?.ok && coinReward.milestones.length > 0 ? coinReward.milestones : walletMilestones;
   const nextAvailableModeMilestones = activeMilestones
@@ -339,14 +353,15 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                   Your verified run is saved safely. Coins will appear here once the server wallet confirms the transaction.
                 </p>
               </div>
-            ) : rewardSettlement?.status === 'credited' ? (
+            ) : rewardSettlement?.status === 'credited' ||
+              (rewardSettlement?.status === 'no_reward_eligible' && preReviveUniqueCoins > 0) ? (
               /* AT-UI-002: Confirmed credit with retention + milestone breakdown and authoritative balance */
               <div className="mt-2 space-y-1.5 text-[11px] font-mono">
                 <div className="flex items-center justify-between text-emerald-400 font-bold">
                   <span>
                     Verified Rewards {rewardSettlement.duplicate ? '(Already Credited)' : 'Credited'}
                   </span>
-                  <span>+{rewardSettlement.creditedCoins} Coins</span>
+                  <span>+{combinedSettledCoins} Coins</span>
                 </div>
                 <div className="divide-y divide-slate-800/80 border-t border-slate-800/80 pt-1">
                   {rewardSettlement.retentionCoins > 0 && (
@@ -357,7 +372,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                       </span>
                     </div>
                   )}
-                  {rewardSettlement.awardedMilestones.map((ms) => (
+                  {combinedSettledMilestones.map((ms) => (
                     <div key={ms.transactionId} className="py-1 flex flex-col gap-0.5">
                       <div className="flex items-center justify-between gap-2 text-slate-100">
                         <span className="font-semibold">{ms.name}</span>

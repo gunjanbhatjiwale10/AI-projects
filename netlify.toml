@@ -1,12 +1,10 @@
-# Blocato® Arcade — Built-In Netlify Functions & Static SPA Deployment Config
+# Blocato® Arcade — Built-In Netlify Functions v2 & Static SPA Deployment Config
 #
-# Routes every `/api/*` request (including `/api/sessions/verify`, `/api/sessions/reconcile-check`,
-# `/api/liveops`, `/api/liveops/lucky-draw/spin`, `/api/wallet`, `/api/version`, and `/api/health`)
-# directly to the repository's built-in Netlify Function (`netlify/functions/api.ts`) BEFORE the
-# SPA client-side fallback (`/* -> /index.html`).
-#
-# Using `status = 200` and `force = true` preserves POST/PUT HTTP methods and prevents Netlify from
-# serving an HTML 404 page that causes iOS Safari/WebKit JSON parse failures.
+# All `/api` and `/api/*` endpoints (including `/api/sessions/start`, `/api/sessions/verify`,
+# `/api/sessions/reconcile-check`, `/api/leaderboards/official`, `/api/liveops`,
+# `/api/liveops/lucky-draw/spin`, `/api/wallet`, `/api/version`, and `/api/health`) are claimed
+# natively by Netlify Functions v2 (`netlify/functions/api.ts` via `config.path = ["/api", "/api/*"]`)
+# BEFORE static SPA redirects, enabling native strongly-consistent Netlify Blobs across containers.
 
 [build]
   command = "bun run build"
@@ -18,14 +16,7 @@
   external_node_modules = ["express", "serverless-http", "@google/genai"]
   included_files = ["firebase-applet-config.json"]
 
-# Built-in Netlify Function rewrite for all API endpoints (MUST stay ahead of /* SPA fallback)
-[[redirects]]
-  from = "/api/*"
-  to = "/.netlify/functions/api/:splat"
-  status = 200
-  force = true
-
-# SPA client-side route fallback (applies ONLY to non-/api/* paths)
+# SPA client-side route fallback (applies ONLY to non-/api/* paths; Functions v2 config.path takes precedence)
 [[redirects]]
   from = "/*"
   to = "/index.html"

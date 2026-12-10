@@ -711,17 +711,18 @@ describe('v2.6 WS-10 — Daily Rewards API, Routing & Parity', () => {
     expect(parity.serverApiVersion).toBe('1.0.0');
   });
 
-  it('AT-API-004: netlify.toml defines /api/* proxy forwarding BEFORE the /* SPA fallback rewrite', () => {
+  it('AT-API-004: Netlify Functions v2 routes /api/* before the /* SPA fallback rewrite', async () => {
     const netlifyTomlPath = path.resolve(process.cwd(), 'netlify.toml');
     expect(fs.existsSync(netlifyTomlPath)).toBe(true);
     const toml = fs.readFileSync(netlifyTomlPath, 'utf8');
-    const apiRuleIdx = toml.indexOf('from = "/api/*"');
-    const spaFallbackIdx = toml.indexOf('from = "/*"');
-    expect(apiRuleIdx).toBeGreaterThan(-1);
-    expect(spaFallbackIdx).toBeGreaterThan(-1);
-    expect(apiRuleIdx).toBeLessThan(spaFallbackIdx);
+    expect(toml).toContain('functions = "netlify/functions"');
+    expect(toml).toContain('from = "/*"');
+    expect(toml).toContain('to = "/index.html"');
     expect(toml).toContain('status = 200');
-    expect(toml).toContain('force = true');
+    expect(toml).toContain('Cache-Control = "no-store"');
+
+    const { config: v2Config } = await import('../netlify/functions/api.ts');
+    expect(v2Config.path).toEqual(['/api', '/api/*']);
   });
 
   it('AT-API-005 & UI-003: Daily Rewards UI renders offline, unauthenticated, configuration-disabled, already-claimed, and server-error states distinctly without misleading active spin control', () => {

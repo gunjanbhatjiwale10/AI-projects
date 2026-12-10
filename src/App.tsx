@@ -256,6 +256,7 @@ export default function App() {
   const [isInstallOpen, setIsInstallOpen] = useState(false);
   const [isGameDetailsOpen, setIsGameDetailsOpen] = useState(false);
   const [lastSavedScoreId, setLastSavedScoreId] = useState<string | undefined>();
+  const [leaderboardRefreshToken, setLeaderboardRefreshToken] = useState<number>(0);
 
   // Terms & Conditions Agreement State
   const [hasAgreedToTerms, setHasAgreedToTerms] = useState<boolean>(() => {
@@ -281,8 +282,12 @@ export default function App() {
   const [pauseReason, setPauseReason] = useState<'manual' | 'background' | null>(null);
   const [slowMotionRemainingMs, setSlowMotionRemainingMs] = useState<number>(0);
   const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const walletBalanceRef = useRef<number | null>(null);
+  walletBalanceRef.current = walletBalance;
   const [walletStale, setWalletStale] = useState<boolean>(false);
   const [walletReviveCost, setWalletReviveCost] = useState<number>(COIN_ECONOMY_CONFIG.reviveCostCoins);
+  const walletReviveCostRef = useRef<number>(COIN_ECONOMY_CONFIG.reviveCostCoins);
+  walletReviveCostRef.current = walletReviveCost;
   const [walletMilestones, setWalletMilestones] = useState<ClientMilestoneStatus[]>([]);
   const [lastCoinReward, setLastCoinReward] = useState<ClientCoinRewardResponse | null>(null);
   const [lastRewardSettlement, setLastRewardSettlement] =
@@ -355,6 +360,8 @@ export default function App() {
   const settingsVersionRef = useRef<number>(1);
   const activeSessionRef = useRef<ActiveCompetitiveSession | null>(null);
   const prefetchedSessionRef = useRef<ActiveCompetitiveSession | null>(null);
+  const sessionStartInFlightRef = useRef<boolean>(false);
+  const finalizeCurrentRunScoreRef = useRef<(overrideName?: string) => void>(() => {});
   const clearEventsRef = useRef<ClearEvent[]>([]);
   const placementsRef = useRef<PiecePlacement[]>([]);
   const usedHoldThisPieceRef = useRef<boolean>(false);
@@ -491,7 +498,8 @@ export default function App() {
         setWalletBalance(settlement.authoritativeBalance);
         setWalletStale(false);
       }
-      // Refresh authoritative wallet, transaction history, and Live Ops after committed settlement (FIX-005, FIX-006)
+      // Refresh authoritative wallet, transaction history, Live Ops, and Official Global Leaderboard after committed settlement (FIX-005, FIX-006)
+      setLeaderboardRefreshToken((n) => n + 1);
       void refreshAccountEconomySnapshots();
     });
 
@@ -627,9 +635,11 @@ export default function App() {
     currentView,
   ]);
 
-  // Prefetch a single-use server-seeded session while on Home Screen for zero-latency seeded gameplay
+  // Prefetch a single-use server-seeded session while on Home Screen or Game Over/Victory for zero-latency seeded gameplay
   useEffect(() => {
-    if (currentView !== 'home' || !currentUser?.emailVerified) return;
+    const canPrefetchHere =
+      currentView === 'home' || gameStatus === 'gameover' || gameStatus === 'victory';
+    if (!canPrefetchHere || !currentUser?.emailVerified || gameMode === 'zen') return;
     const existing = prefetchedSessionRef.current;
     if (existing && existing.mode === gameMode && existing.expiresAtMs > Date.now() + 60000) {
       return;
@@ -643,7 +653,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentView, currentUser, gameMode]);
+  }, [currentView, gameStatus, currentUser, gameMode]);
 
   // Refresh Home Screen live cricket ticker (strictly on Home Screen only, never during active gameplay)
   useEffect(() => {
@@ -867,17 +877,6 @@ export default function App() {
         runIdempotencyKeyRef.current = generateIdempotencyKey('run');
         activeSessionRef.current = session;
 
-        // If online & verified without a session yet (e.g. slow network race), request one asynchronously
-        if (!session && currentUserRef.current?.emailVerified) {
-          const expectedKey = runIdempotencyKeyRef.current;
-          void startCompetitiveSession(effectiveMode).then((lateSession) => {
-            if (lateSession && runIdempotencyKeyRef.current === expectedKey) {
-              // Late session lacks matching initial seed; keep seed undefined so replay isn't mismatched
-              activeSessionRef.current = { ...lateSession, seed: undefined };
-            }
-          });
-        }
-
         const initialStats: GameStatsType = {
           ...INITIAL_STATS,
           timeElapsed: 0,
@@ -914,29 +913,46 @@ export default function App() {
         return;
       }
 
-      // If signed-in, verified, and online, race session start with a tight 350ms cap so gameplay never stalls
+      // If signed-in, verified, ranked mode, and online, await server-seeded session with a 2500ms budget
+      // so serverless cold starts still receive a verified seed for Official Global Leaderboard eligibility.
       if (
+        effectiveMode !== 'zen' &&
         currentUserRef.current?.emailVerified &&
         (typeof navigator === 'undefined' || navigator.onLine)
       ) {
+        if (sessionStartInFlightRef.current) {
+          return;
+        }
+        sessionStartInFlightRef.current = true;
         let settled = false;
         const fallbackTimer = window.setTimeout(() => {
           if (!settled) {
             settled = true;
+            sessionStartInFlightRef.current = false;
             launchRun(null);
           }
-        }, 350);
+        }, 2500);
 
-        void startCompetitiveSession(effectiveMode).then((session) => {
-          window.clearTimeout(fallbackTimer);
-          if (!settled) {
-            settled = true;
-            launchRun(session);
-          } else if (session) {
-            // Save for next run instead of discarding
-            prefetchedSessionRef.current = session;
-          }
-        });
+        void startCompetitiveSession(effectiveMode)
+          .then((session) => {
+            window.clearTimeout(fallbackTimer);
+            if (!settled) {
+              settled = true;
+              sessionStartInFlightRef.current = false;
+              launchRun(session);
+            } else if (session) {
+              // Save for next run instead of discarding
+              prefetchedSessionRef.current = session;
+            }
+          })
+          .catch(() => {
+            window.clearTimeout(fallbackTimer);
+            if (!settled) {
+              settled = true;
+              sessionStartInFlightRef.current = false;
+              launchRun(null);
+            }
+          });
         return;
       }
 
@@ -948,6 +964,12 @@ export default function App() {
   // Guarded Start Game: Checks 2-game guest limitation (terms are accepted during sign in, not before)
   const requestStartGame = useCallback(
     (mode?: GameMode) => {
+      // Ensure any completed unfinalized run (e.g. restarting from HUD/controls while on Game Over)
+      // submits its verified score & coin settlement before wiping session/placement state.
+      if (gameStatusRef.current === 'gameover' || gameStatusRef.current === 'victory') {
+        finalizeCurrentRunScoreRef.current();
+      }
+
       const targetMode = mode || gameMode;
       if (mode && mode !== gameMode) {
         setGameMode(targetMode);
@@ -1256,7 +1278,14 @@ export default function App() {
           isVictory,
           offlineFallback: !session,
         })
-        .then(() => Promise.all([fetchProgression(), fetchLiveOpsSnapshotWithStatus(), fetchCoinWalletWithStatus()]))
+        .then(() => {
+          setLeaderboardRefreshToken((n) => n + 1);
+          return Promise.all([
+            fetchProgression(),
+            fetchLiveOpsSnapshotWithStatus(),
+            fetchCoinWalletWithStatus(),
+          ]);
+        })
         .then(([updatedProg, updatedLiveOpsRes, updatedWalletRes]) => {
           if (updatedProg) {
             setProgressionSnapshot(updatedProg);
@@ -1326,6 +1355,7 @@ export default function App() {
     },
     [enqueueVerifiedScoreForRun]
   );
+  finalizeCurrentRunScoreRef.current = finalizeCurrentRunScore;
 
   // Handle Game Over / Victory
   const handleGameOver = useCallback(
@@ -1389,37 +1419,48 @@ export default function App() {
           return next;
         });
       } else {
-        // Credit milestone-based Gold Coins strictly via server replay verification (v1.6 FE-016..FE-018).
-        // Earned coins can immediately fund a revive once verified & credited by the backend.
-        const currentSession = activeSessionRef.current;
-        const recordedPlacements = [...placementsRef.current];
-        if (currentSession?.sessionId && currentSession?.nonce && recordedPlacements.length > 0) {
-          const rewardIdemKey = `${runIdempotencyKeyRef.current}_ms_${reviveUsedRef.current ? 'final' : 'first'}`;
-          void claimGameCoinReward({
-            sessionId: currentSession.sessionId,
-            nonce: currentSession.nonce,
-            idempotencyKey: rewardIdemKey,
-            mode: gameModeRef.current,
-            elapsedMs: statsRef.current.timeElapsed,
-            placements: recordedPlacements,
-            isVictory,
-          }).then((rewardRes) => {
-            if (rewardRes) {
-              setLastCoinReward(rewardRes);
-              if (rewardRes.ok) {
-                setWalletBalance(rewardRes.balance);
-                if (Array.isArray(rewardRes.milestones)) {
-                  setWalletMilestones(rewardRes.milestones);
-                }
-              }
-            }
-          });
-        }
-
-        // If revive is NOT available, finalize & submit competitive score immediately.
-        // If revive IS available, defer finalization until player exits/restarts without reviving.
+        // Avoid concurrent /api/wallet/reward + /api/sessions/verify races on the wallet ledger:
+        // - When revive is NOT offered, let `finalizeCurrentRunScore()` (`/api/sessions/verify`) be
+        //   the single authoritative settlement for retention coins, milestone coins, wallet balance,
+        //   and Official Global Leaderboard placement.
+        // - When revive IS offered and the player currently cannot afford a revive, evaluate milestone
+        //   coins early via `/api/wallet/reward` so newly unlocked milestone coins can fund a revive.
         if (!canOfferRevive) {
           finalizeCurrentRunScore();
+        } else {
+          const currentBalance = walletBalanceRef.current;
+          const needsCoinsForRevive =
+            currentBalance === null || currentBalance < walletReviveCostRef.current;
+          const currentSession = activeSessionRef.current;
+          const recordedPlacements = [...placementsRef.current];
+          if (
+            needsCoinsForRevive &&
+            currentSession?.sessionId &&
+            currentSession?.nonce &&
+            recordedPlacements.length > 0
+          ) {
+            const rewardIdemKey = `${runIdempotencyKeyRef.current}_ms_first`;
+            void claimGameCoinReward({
+              sessionId: currentSession.sessionId,
+              nonce: currentSession.nonce,
+              idempotencyKey: rewardIdemKey,
+              mode: gameModeRef.current,
+              elapsedMs: statsRef.current.timeElapsed,
+              placements: recordedPlacements,
+              isVictory,
+            }).then((rewardRes) => {
+              if (rewardRes) {
+                setLastCoinReward(rewardRes);
+                if (rewardRes.ok) {
+                  setWalletBalance(rewardRes.balance);
+                  setWalletStale(false);
+                  if (Array.isArray(rewardRes.milestones)) {
+                    setWalletMilestones(rewardRes.milestones);
+                  }
+                }
+              }
+            });
+          }
         }
       }
 
@@ -2570,6 +2611,7 @@ export default function App() {
         currentMode={gameMode}
         themeConfig={currentThemeConfig}
         highlightScoreId={lastSavedScoreId}
+        refreshToken={leaderboardRefreshToken}
         onOpenProfile={() => {
           setIsLeaderboardOpen(false);
           setIsProfileOpen(true);
