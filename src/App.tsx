@@ -142,7 +142,16 @@ import {
 } from './components/ProgressionHubModal';
 import { FeedbackModal } from './components/FeedbackModal';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
-import { Home, SlidersHorizontal, Pause, Play, RotateCcw } from 'lucide-react';
+import {
+  Home,
+  SlidersHorizontal,
+  Pause,
+  Play,
+  RotateCcw,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
+import { useViewportFit } from './hooks/useViewportFit';
 import { getDailyChallenge, recordChallengeProgress } from './utils/dailyChallenge';
 import { DailyChallenge, Badge } from './types/challenge';
 
@@ -162,7 +171,11 @@ const DEFAULT_SETTINGS: GameSettings = {
   das: 150,
   arr: 40,
   touchLayout: 'split',
+  touchControlsVisibility: 'auto',
   gestureControls: true,
+  highContrast: false,
+  largeText: false,
+  reducedMotion: 'system',
   keyBindings: {
     moveLeft: 'ArrowLeft',
     moveRight: 'ArrowRight',
@@ -251,6 +264,40 @@ export default function App() {
 
   // Modals & Navigation Views
   const [currentView, setCurrentView] = useState<'home' | 'game'>('home');
+  const [srAnnouncement, setSrAnnouncement] = useState<string>('');
+  const gameStageRef = useRef<HTMLElement | null>(null);
+  const viewportFit = useViewportFit(
+    gameStageRef,
+    settings.touchControlsVisibility ?? 'auto',
+    currentView === 'game'
+  );
+
+  // Resolve effective reduced motion (manual toggle or OS preference)
+  const isReducedMotion = React.useMemo(() => {
+    if (settings.reducedMotion === 'on') return true;
+    if (settings.reducedMotion === 'off') return false;
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  }, [settings.reducedMotion]);
+
+  // Sync accessibility modes to root HTML dataset for instant CSS updates
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.dataset.highContrast = settings.highContrast ? 'true' : 'false';
+    root.dataset.largeText = settings.largeText ? 'true' : 'false';
+    if (settings.reducedMotion === 'on') {
+      root.dataset.reducedMotion = 'true';
+    } else if (settings.reducedMotion === 'off') {
+      root.dataset.reducedMotion = 'false';
+    } else {
+      delete root.dataset.reducedMotion;
+    }
+  }, [settings.highContrast, settings.largeText, settings.reducedMotion]);
+
   const [isLoadingScreenOpen, setIsLoadingScreenOpen] = useState(true);
   const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge>(() => getDailyChallenge());
   const [isChallengeOpen, setIsChallengeOpen] = useState(false);
@@ -691,6 +738,10 @@ export default function App() {
         setIsInstallOpen(false);
         return true;
       }
+      if (isProgressionOpen) {
+        setIsProgressionOpen(false);
+        return true;
+      }
       if (isHelpOpen) {
         setIsHelpOpen(false);
         return true;
@@ -736,6 +787,7 @@ export default function App() {
   }, [
     isAdminOpen,
     isFeedbackOpen,
+    isProgressionOpen,
     selectedCricketMatch,
     isGameDetailsOpen,
     isShareOpen,
@@ -838,6 +890,17 @@ export default function App() {
 
   // Save Settings (Local + IndexedDB + Cloud Sync Queue)
   const handleUpdateSettings = (partial: Partial<GameSettings>) => {
+    if (typeof partial.highContrast === 'boolean') {
+      setSrAnnouncement(
+        partial.highContrast ? 'High-contrast mode enabled' : 'High-contrast mode disabled'
+      );
+    } else if (typeof partial.largeText === 'boolean') {
+      setSrAnnouncement(
+        partial.largeText ? 'Larger text mode enabled' : 'Standard text size restored'
+      );
+    } else if (partial.reducedMotion) {
+      setSrAnnouncement(`Reduced motion set to ${partial.reducedMotion}`);
+    }
     setSettings((prev) => {
       const next = { ...prev, ...partial };
       if (typeof window !== 'undefined') {
@@ -866,9 +929,9 @@ export default function App() {
     }, 1200);
   };
 
-  // Screen shake trigger
+  // Screen shake trigger (respects manual & OS Reduced Motion)
   const triggerScreenShake = () => {
-    if (!settings.screenShake) return;
+    if (!settings.screenShake || isReducedMotion) return;
     setScreenShake(true);
     window.setTimeout(() => setScreenShake(false), 160);
   };
@@ -2002,7 +2065,27 @@ export default function App() {
   const openProgressionHub = useCallback((tab: ProgressionTab = 'lucky_draw') => {
     setProgressionInitialTab(tab);
     setIsProgressionOpen(true);
+    setSrAnnouncement('Opened Rewards Hub full-screen page');
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      try {
+        window.history.pushState({ blocatoView: 'rewards' }, '');
+      } catch {
+        // Ignore restricted iframe history state errors
+      }
+    }
   }, []);
+
+  // Browser Back button returns cleanly from Rewards Hub to Home Screen
+  useEffect(() => {
+    if (!isProgressionOpen || typeof window === 'undefined') return;
+    const handlePopState = () => {
+      setIsProgressionOpen(false);
+      setCurrentView('home');
+      setSrAnnouncement('Returned to Home Screen');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [isProgressionOpen]);
 
   const claimableProgressionCount = progressionSnapshot
     ? progressionSnapshot.achievements.filter((a) => a.unlocked && !a.claimed).length +
@@ -2197,16 +2280,26 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen flex flex-col justify-between transition-colors overflow-x-hidden theme-${settings.theme}-effect ${
+      className={`min-h-[100dvh] flex flex-col justify-between transition-colors overflow-x-hidden theme-${settings.theme}-effect ${
         isGameboy
           ? 'bg-[#8b956d] text-[#1e2816]'
           : 'bg-slate-950 text-slate-100'
       }`}
     >
+      {/* WCAG Skip to Main Content Link */}
+      <a href="#main-content" className="skip-to-content">
+        Skip to main content
+      </a>
+
+      {/* Polite Screen-Reader Live Region for Accessibility & State Updates */}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {srAnnouncement}
+      </div>
+
       {/* Pagewise Visuals */}
       {currentView === 'home' ? (
-        /* SCREEN 1: ALL ABOUT THE GAME (Arcade Hub, Features, Rules, Scoring, Modes, Challenges) */
-        <div className="flex-1 flex flex-col justify-between min-h-screen">
+        /* SCREEN 1: CLEAN ABOVE-THE-FOLD ARCADE HOME */
+        <div className="flex-1 flex flex-col justify-between min-h-[100dvh]">
           <Header
             currentMode={gameMode}
             onSelectMode={handleSelectMode}
@@ -2235,12 +2328,19 @@ export default function App() {
             }}
             onSignOut={handleSignOut}
             onOpenShare={() => handleOpenShare()}
-            onGoHome={() => setCurrentView('home')}
+            onGoHome={() => {
+              setIsProgressionOpen(false);
+              setCurrentView('home');
+            }}
             onOpenDailyChallenge={() => setIsChallengeOpen(true)}
             isDailyChallengeCompleted={dailyChallenge.completed}
             onOpenFeedback={() => setIsFeedbackOpen(true)}
+            onOpenRewards={() => openProgressionHub('lucky_draw')}
             isAdmin={isAdminUser}
             onOpenAdmin={() => setIsAdminOpen(true)}
+            isFullscreen={viewportFit.isFullscreen}
+            canToggleFullscreen={viewportFit.canToggleFullscreen}
+            onToggleFullscreen={() => void viewportFit.toggleFullscreen()}
             theme={settings.theme}
           />
 
@@ -2275,50 +2375,92 @@ export default function App() {
             soundEnabled={settings.soundEnabled}
           />
 
-          <footer className="w-full text-center px-4 py-3 text-[10px] font-mono text-slate-500 border-t border-slate-800/40 bg-slate-950/90">
-            BLOCATO<span className="text-amber-500/80">®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved.
+          <footer
+            className={`relative z-10 w-full text-center px-4 py-2.5 text-[11px] font-mono border-t safe-pb ${
+              isGameboy
+                ? 'text-[#1e2816] border-[#1e2816]/40 bg-[#9ba87b]'
+                : 'text-slate-300 border-slate-800 bg-slate-950/95'
+            }`}
+          >
+            BLOCATO<span className={isGameboy ? 'font-bold' : 'text-amber-400'}>®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved.
           </footer>
         </div>
       ) : (
-        /* SCREEN 2: DEDICATED FULLSCREEN GAMEPLAY (HUD with Scores, Responsive Board, Touch Controls, Hidden Bit Details behind Menu) */
+        /* SCREEN 2: ADAPTIVE EDGE-TO-EDGE FULLSCREEN GAMEPLAY (Portrait Phone, Landscape Handheld, Tablet & Desktop) */
         <div
           className={`fixed inset-0 w-full h-[100dvh] max-h-[100dvh] overflow-hidden flex flex-col justify-between z-20 select-none ${
             isGameboy ? 'bg-[#8b956d] text-[#1e2816]' : 'bg-slate-950 text-slate-100'
           }`}
         >
-          {/* Top Gameplay Bar: Home, Score, Level, Lines, Pause, Menu / Details Button */}
-          <header className="w-full shrink-0 px-2 sm:px-4 py-1.5 border-b border-slate-800/60 bg-slate-900/80 backdrop-blur-md flex items-center justify-between gap-2 shadow-md">
+          {/* Top Gameplay Bar: Safe-area padded, theme-aware high contrast, >= 44px touch targets */}
+          <header
+            className={`w-full shrink-0 px-2 sm:px-4 py-1.5 border-b flex items-center justify-between gap-2 shadow-md safe-pt safe-px ${
+              isGameboy
+                ? 'border-[#1e2816] bg-[#9ba87b] text-[#1e2816]'
+                : 'border-slate-700/80 bg-slate-900/95 text-slate-100 backdrop-blur-md'
+            }`}
+          >
             {/* Left: Home / Exit back to Screen 1 */}
             <button
+              type="button"
               onClick={handleReturnToMainMenu}
-              className="flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700 text-xs font-mono font-bold text-slate-200 transition-all active:scale-95 shadow-sm"
-              title="Return to Game Overview / Home Screen"
+              aria-label="Return to Home Screen"
+              className={`min-h-[44px] min-w-[44px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-xl border text-xs font-mono font-bold transition-all active:scale-95 cursor-pointer ${
+                isGameboy
+                  ? 'bg-[#1e2816] text-[#e4edd0] border-[#1e2816]'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+              }`}
+              title="Return to Home Screen"
             >
-              <Home className="w-3.5 h-3.5" />
+              <Home className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="hidden xs:inline">Home</span>
             </button>
 
-            {/* Center: Live Score & Level & Lines HUD */}
-            <div className="flex items-center gap-2 sm:gap-4 font-mono">
+            {/* Center: Live Score, Level, Lines & Mode Clocks */}
+            <div className="flex items-center gap-2 sm:gap-4 font-mono min-w-0">
               <div className="flex flex-col items-center">
-                <span className="text-[9px] uppercase tracking-wider text-slate-400 font-semibold leading-none">
+                <span
+                  className={`text-[9px] uppercase tracking-wider font-bold leading-none ${
+                    isGameboy ? 'text-[#1e2816]' : 'text-slate-300'
+                  }`}
+                >
                   Score
                 </span>
-                <span className="text-sm sm:text-base font-black text-amber-400 tabular-nums leading-tight">
+                <span
+                  className={`text-sm sm:text-base font-black tabular-nums leading-tight ${
+                    isGameboy ? 'text-[#1e2816]' : 'text-amber-300'
+                  }`}
+                >
                   {stats.score.toLocaleString()}
                 </span>
               </div>
 
               <div className="flex items-center gap-1 sm:gap-1.5 text-xs font-bold">
-                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-cyan-300">
+                <span
+                  className={`px-2 py-0.5 rounded-md border ${
+                    isGameboy
+                      ? 'bg-[#8b956d] border-[#1e2816] text-[#1e2816]'
+                      : 'bg-slate-800 border-slate-600 text-cyan-300'
+                  }`}
+                >
                   Lv {stats.level}
                 </span>
-                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300">
+                <span
+                  className={`px-2 py-0.5 rounded-md border ${
+                    isGameboy
+                      ? 'bg-[#8b956d] border-[#1e2816] text-[#1e2816]'
+                      : 'bg-slate-800 border-slate-600 text-slate-100'
+                  }`}
+                >
                   {gameMode === 'sprint' ? `${stats.lines}/40` : `${stats.lines}L`}
                 </span>
                 {gameMode === 'sprint' && (
                   <span
-                    className="px-2 py-0.5 rounded-md bg-slate-800 border border-amber-500/40 text-amber-300 tabular-nums"
+                    className={`px-2 py-0.5 rounded-md border tabular-nums ${
+                      isGameboy
+                        ? 'bg-[#1e2816] border-[#1e2816] text-[#e4edd0]'
+                        : 'bg-slate-800 border-amber-400/60 text-amber-300'
+                    }`}
                     title="Sprint 40L Real-Time Clock"
                   >
                     {`${Math.floor(stats.timeElapsed / 60000)}:${Math.floor((stats.timeElapsed % 60000) / 1000)
@@ -2333,10 +2475,12 @@ export default function App() {
                   const s = remSecs % 60;
                   return (
                     <span
-                      className={`px-2 py-0.5 rounded-md bg-slate-800 border tabular-nums ${
-                        remMs <= 15_000
-                          ? 'border-rose-500/60 text-rose-400 animate-pulse'
-                          : 'border-pink-500/40 text-pink-300'
+                      className={`px-2 py-0.5 rounded-md border tabular-nums ${
+                        isGameboy
+                          ? 'bg-[#1e2816] border-[#1e2816] text-[#e4edd0]'
+                          : remMs <= 15_000
+                          ? 'bg-slate-800 border-rose-400 text-rose-300 animate-pulse'
+                          : 'bg-slate-800 border-pink-400/60 text-pink-300'
                       }`}
                       title="Ultra 2-Minute Real-Time Countdown"
                     >
@@ -2347,44 +2491,82 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right: Controls & Details / Menu button */}
-            <div className="flex items-center gap-1.5">
+            {/* Right: Pause, Restart, Fullscreen Toggle & Details */}
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
+                type="button"
                 onClick={handleTogglePause}
-                className="p-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-200 transition-all active:scale-95"
-                title={gameStatus === 'paused' ? 'Resume Game' : 'Pause Game'}
+                aria-label={gameStatus === 'paused' ? 'Resume Game' : 'Pause Game'}
+                className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
+                  isGameboy
+                    ? 'bg-[#8b956d] hover:bg-[#7f8c60] border-[#1e2816] text-[#1e2816]'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+                }`}
+                title={gameStatus === 'paused' ? 'Resume Game (P)' : 'Pause Game (P)'}
               >
                 {gameStatus === 'paused' ? (
-                  <Play className="w-3.5 h-3.5 fill-current text-emerald-400" />
+                  <Play className="w-4 h-4 fill-current text-emerald-400" aria-hidden="true" />
                 ) : (
-                  <Pause className="w-3.5 h-3.5" />
+                  <Pause className="w-4 h-4" aria-hidden="true" />
                 )}
               </button>
 
               <button
+                type="button"
                 onClick={() => requestStartGame(gameMode)}
-                className="p-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-200 transition-all active:scale-95"
-                title="Restart Game"
+                aria-label="Restart Game"
+                className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
+                  isGameboy
+                    ? 'bg-[#8b956d] hover:bg-[#7f8c60] border-[#1e2816] text-[#1e2816]'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+                }`}
+                title="Restart Game (R)"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-4 h-4" aria-hidden="true" />
               </button>
 
-              {/* Menu / Details button: displays the hidden bit statistics and options */}
+              {viewportFit.canToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => void viewportFit.toggleFullscreen()}
+                  aria-label={viewportFit.isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+                  aria-pressed={viewportFit.isFullscreen}
+                  className={`hidden sm:flex min-h-[44px] min-w-[44px] rounded-xl border items-center justify-center transition-all active:scale-95 cursor-pointer ${
+                    isGameboy
+                      ? 'bg-[#8b956d] hover:bg-[#7f8c60] border-[#1e2816] text-[#1e2816]'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+                  }`}
+                  title={viewportFit.isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+                >
+                  {viewportFit.isFullscreen ? (
+                    <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+
               <button
+                type="button"
                 onClick={() => {
                   soundEngine.playButtonClick();
                   setIsGameDetailsOpen(true);
                 }}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-mono font-bold text-cyan-300 transition-all active:scale-95 shadow-sm shadow-cyan-500/10"
-                title="Open Game Details, Multipliers & Settings Menu"
+                aria-label="Open Game Details and Settings"
+                className={`min-h-[44px] flex items-center justify-center gap-1 px-2.5 rounded-xl border text-xs font-mono font-bold transition-all active:scale-95 cursor-pointer ${
+                  isGameboy
+                    ? 'bg-[#1e2816] text-[#e4edd0] border-[#1e2816]'
+                    : 'bg-cyan-500/20 hover:bg-cyan-500/30 border-cyan-400/60 text-cyan-200'
+                }`}
+                title="Open Game Details & Settings"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span className="hidden xs:inline">Details</span>
+                <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Details</span>
               </button>
             </div>
           </header>
 
-          {/* v2.4 FE-038 (Decision B): Isolated, selectable Live Cricket Score Ticker in reserved strip ABOVE gameplay board */}
+          {/* Optional Live Cricket Score Ticker strip ABOVE gameplay board */}
           <ActiveGameCricketTicker
             preferences={cricketPreferences}
             onUpdatePreferences={(updates) => {
@@ -2396,81 +2578,223 @@ export default function App() {
             }}
           />
 
-          {/* Center Playfield: Responsive Hold, Matrix Grid, Next Queue */}
-          <main className="flex-1 flex items-center justify-center p-1 sm:p-2 w-full overflow-hidden">
-            <div className="flex items-center justify-center gap-1.5 sm:gap-3 md:gap-6 w-full max-w-4xl">
-              {/* Left: Hold Queue */}
-              <div className="flex flex-col items-center shrink-0">
-                <HoldQueue
-                  holdPiece={holdPiece}
-                  canHold={canHold}
-                  themeConfig={currentThemeConfig}
-                  onHoldClick={holdCurrentPiece}
-                />
-              </div>
+          {/* Measured Adaptive Playfield Stage */}
+          <main
+            id="main-content"
+            ref={gameStageRef}
+            tabIndex={-1}
+            className={`flex-1 min-h-0 flex items-center justify-center p-1 sm:p-2 w-full overflow-hidden safe-px ${
+              !viewportFit.showBottomTouchBar ? 'safe-pb' : ''
+            }`}
+          >
+            {viewportFit.layoutMode === 'landscape_handheld' ? (
+              /* LANDSCAPE PHONE / SHORT TABLET: 3-Column Handheld Ergonomic Layout */
+              <div className="flex items-center justify-center gap-2 sm:gap-3 w-full h-full max-w-5xl">
+                {/* Left Rail: Hold Queue + Left Thumb Movement Controls */}
+                <div
+                  className="flex flex-col items-center justify-between h-full py-1 shrink-0"
+                  style={{ width: `${viewportFit.sideRailWidth}px` }}
+                >
+                  <HoldQueue
+                    holdPiece={holdPiece}
+                    canHold={canHold}
+                    themeConfig={currentThemeConfig}
+                    onHoldClick={holdCurrentPiece}
+                    compact
+                  />
+                  <TouchControls
+                    orientation="landscape_left"
+                    onMoveLeft={() => moveHorizontal(-1)}
+                    onMoveRight={() => moveHorizontal(1)}
+                    onSoftDrop={softDrop}
+                    onHardDrop={hardDrop}
+                    onRotateCW={() => rotatePiece(1)}
+                    onRotateCCW={() => rotatePiece(-1)}
+                    onHold={holdCurrentPiece}
+                    canHold={canHold}
+                    themeConfig={currentThemeConfig}
+                    hapticEnabled={settings.hapticFeedback}
+                    layout={settings.touchLayout}
+                    dasMs={settings.das}
+                    arrMs={settings.arr}
+                  />
+                </div>
 
-              {/* Center: Tetris Matrix */}
-              <div className="flex flex-col items-center shrink-0">
-                <TetrisBoard
-                  board={board}
-                  activePiece={activePiece}
-                  ghostPos={ghostPos}
-                  clearingRows={clearingRows}
-                  screenShake={screenShake}
-                  gameStatus={gameStatus}
-                  gameMode={gameMode}
-                  themeConfig={currentThemeConfig}
-                  floatingText={floatingText}
-                  onStartGame={() => requestStartGame(gameMode)}
-                  onResumeGame={resumeGame}
-                  onRestartGame={() => requestStartGame(gameMode)}
-                  onReturnMainMenu={handleReturnToMainMenu}
-                  pauseReason={pauseReason}
-                  slowMotionRemainingMs={slowMotionRemainingMs}
-                  blockSkin={progressionSnapshot?.equippedCosmetics.blockSkin ?? 'standard'}
-                  boardEffect={progressionSnapshot?.equippedCosmetics.boardEffect ?? 'none'}
-                  ghostComparison={liveGhostComparison}
-                  comboCount={stats.combo}
-                  isBackToBack={stats.backToBack}
-                  onSwipeMove={(dx) => moveHorizontal(dx)}
-                  onHardDrop={hardDrop}
-                  onSoftDrop={softDrop}
-                  onRotateCW={() => rotatePiece(1)}
-                  onHold={holdCurrentPiece}
-                  gestureEnabled={settings.gestureControls}
-                  onOpenShare={() => handleOpenShare()}
-                />
-              </div>
+                {/* Center: Full-Height Measured 10x20 Matrix */}
+                <div className="flex flex-col items-center justify-center shrink-0">
+                  <TetrisBoard
+                    board={board}
+                    activePiece={activePiece}
+                    ghostPos={ghostPos}
+                    clearingRows={clearingRows}
+                    screenShake={screenShake}
+                    gameStatus={gameStatus}
+                    gameMode={gameMode}
+                    themeConfig={currentThemeConfig}
+                    floatingText={floatingText}
+                    onStartGame={() => requestStartGame(gameMode)}
+                    onResumeGame={resumeGame}
+                    onRestartGame={() => requestStartGame(gameMode)}
+                    onReturnMainMenu={handleReturnToMainMenu}
+                    pauseReason={pauseReason}
+                    slowMotionRemainingMs={slowMotionRemainingMs}
+                    blockSkin={progressionSnapshot?.equippedCosmetics.blockSkin ?? 'standard'}
+                    boardEffect={progressionSnapshot?.equippedCosmetics.boardEffect ?? 'none'}
+                    ghostComparison={liveGhostComparison}
+                    comboCount={stats.combo}
+                    isBackToBack={stats.backToBack}
+                    onSwipeMove={(dx) => moveHorizontal(dx)}
+                    onHardDrop={hardDrop}
+                    onSoftDrop={softDrop}
+                    onRotateCW={() => rotatePiece(1)}
+                    onHold={holdCurrentPiece}
+                    gestureEnabled={settings.gestureControls}
+                    onOpenShare={() => handleOpenShare()}
+                    boardWidth={viewportFit.boardWidth}
+                    boardHeight={viewportFit.boardHeight}
+                    highContrast={Boolean(settings.highContrast)}
+                    reducedMotion={isReducedMotion}
+                    showGridLines={settings.gridLines}
+                  />
+                </div>
 
-              {/* Right: Next Queue */}
-              <div className="flex flex-col items-center shrink-0">
-                <NextQueue
-                  queue={nextQueueDisplay}
-                  themeConfig={currentThemeConfig}
-                  count={3}
-                />
+                {/* Right Rail: Next Queue + Right Thumb Rotate & Drop Controls */}
+                <div
+                  className="flex flex-col items-center justify-between h-full py-1 shrink-0"
+                  style={{ width: `${viewportFit.sideRailWidth}px` }}
+                >
+                  <NextQueue
+                    queue={nextQueueDisplay}
+                    themeConfig={currentThemeConfig}
+                    count={viewportFit.nextPreviewCount}
+                    compact
+                  />
+                  <TouchControls
+                    orientation="landscape_right"
+                    onMoveLeft={() => moveHorizontal(-1)}
+                    onMoveRight={() => moveHorizontal(1)}
+                    onSoftDrop={softDrop}
+                    onHardDrop={hardDrop}
+                    onRotateCW={() => rotatePiece(1)}
+                    onRotateCCW={() => rotatePiece(-1)}
+                    onHold={holdCurrentPiece}
+                    canHold={canHold}
+                    themeConfig={currentThemeConfig}
+                    hapticEnabled={settings.hapticFeedback}
+                    layout={settings.touchLayout}
+                    dasMs={settings.das}
+                    arrMs={settings.arr}
+                  />
+                </div>
               </div>
-            </div>
+            ) : (
+              /* PORTRAIT PHONE / TABLET & FULLSCREEN DESKTOP */
+              <div className="flex items-center justify-center gap-1.5 sm:gap-3 md:gap-6 w-full max-w-5xl">
+                {/* Left: Hold Queue (+ Keyboard Hint on Desktop Full) */}
+                <div className="flex flex-col items-center gap-3 shrink-0">
+                  <HoldQueue
+                    holdPiece={holdPiece}
+                    canHold={canHold}
+                    themeConfig={currentThemeConfig}
+                    onHoldClick={holdCurrentPiece}
+                    compact={viewportFit.compactSidePanels}
+                  />
+                  {viewportFit.layoutMode === 'desktop_full' && (
+                    <div
+                      className={`hidden lg:flex flex-col gap-1 p-2.5 rounded-xl border text-[10px] font-mono w-28 ${
+                        isGameboy
+                          ? 'bg-[#9ba87b] border-2 border-[#1e2816] text-[#1e2816]'
+                          : 'bg-slate-900/85 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      <span className="font-bold uppercase tracking-wider mb-0.5">Keys</span>
+                      <span>← → Move</span>
+                      <span>↑ / Z Rotate</span>
+                      <span>↓ Soft Drop</span>
+                      <span>Space Slam</span>
+                      <span>C Hold · P Pause</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Center: Crisp Measured Tetris Matrix */}
+                <div className="flex flex-col items-center shrink-0">
+                  <TetrisBoard
+                    board={board}
+                    activePiece={activePiece}
+                    ghostPos={ghostPos}
+                    clearingRows={clearingRows}
+                    screenShake={screenShake}
+                    gameStatus={gameStatus}
+                    gameMode={gameMode}
+                    themeConfig={currentThemeConfig}
+                    floatingText={floatingText}
+                    onStartGame={() => requestStartGame(gameMode)}
+                    onResumeGame={resumeGame}
+                    onRestartGame={() => requestStartGame(gameMode)}
+                    onReturnMainMenu={handleReturnToMainMenu}
+                    pauseReason={pauseReason}
+                    slowMotionRemainingMs={slowMotionRemainingMs}
+                    blockSkin={progressionSnapshot?.equippedCosmetics.blockSkin ?? 'standard'}
+                    boardEffect={progressionSnapshot?.equippedCosmetics.boardEffect ?? 'none'}
+                    ghostComparison={liveGhostComparison}
+                    comboCount={stats.combo}
+                    isBackToBack={stats.backToBack}
+                    onSwipeMove={(dx) => moveHorizontal(dx)}
+                    onHardDrop={hardDrop}
+                    onSoftDrop={softDrop}
+                    onRotateCW={() => rotatePiece(1)}
+                    onHold={holdCurrentPiece}
+                    gestureEnabled={settings.gestureControls}
+                    onOpenShare={() => handleOpenShare()}
+                    boardWidth={viewportFit.boardWidth}
+                    boardHeight={viewportFit.boardHeight}
+                    highContrast={Boolean(settings.highContrast)}
+                    reducedMotion={isReducedMotion}
+                    showGridLines={settings.gridLines}
+                  />
+                </div>
+
+                {/* Right: Next Queue */}
+                <div className="flex flex-col items-center shrink-0">
+                  <NextQueue
+                    queue={nextQueueDisplay}
+                    themeConfig={currentThemeConfig}
+                    count={viewportFit.nextPreviewCount}
+                    compact={viewportFit.compactSidePanels}
+                  />
+                </div>
+              </div>
+            )}
           </main>
 
-          {/* Bottom Ergonomic Virtual Touch Controls */}
-          <footer className="w-full shrink-0 py-1 border-t border-slate-800/40 bg-slate-950/80 backdrop-blur-md flex flex-col items-center">
-            <TouchControls
-              onMoveLeft={() => moveHorizontal(-1)}
-              onMoveRight={() => moveHorizontal(1)}
-              onSoftDrop={softDrop}
-              onHardDrop={hardDrop}
-              onRotateCW={() => rotatePiece(1)}
-              onRotateCCW={() => rotatePiece(-1)}
-              onHold={holdCurrentPiece}
-              canHold={canHold}
-              themeConfig={currentThemeConfig}
-              hapticEnabled={settings.hapticFeedback}
-              layout={settings.touchLayout}
-              dasMs={settings.das}
-              arrMs={settings.arr}
-            />
-          </footer>
+          {/* Bottom Virtual Touch Controls (Portrait Phones & Tablets, or Always On in Settings) */}
+          {viewportFit.showBottomTouchBar && (
+            <footer
+              className={`w-full shrink-0 py-1 border-t flex flex-col items-center safe-pb safe-px ${
+                isGameboy
+                  ? 'border-[#1e2816] bg-[#9ba87b]'
+                  : 'border-slate-800 bg-slate-950/90 backdrop-blur-md'
+              }`}
+            >
+              <TouchControls
+                orientation="bottom"
+                onMoveLeft={() => moveHorizontal(-1)}
+                onMoveRight={() => moveHorizontal(1)}
+                onSoftDrop={softDrop}
+                onHardDrop={hardDrop}
+                onRotateCW={() => rotatePiece(1)}
+                onRotateCCW={() => rotatePiece(-1)}
+                onHold={holdCurrentPiece}
+                canHold={canHold}
+                themeConfig={currentThemeConfig}
+                hapticEnabled={settings.hapticFeedback}
+                layout={settings.touchLayout}
+                dasMs={settings.das}
+                arrMs={settings.arr}
+              />
+            </footer>
+          )}
         </div>
       )}
 
@@ -2787,7 +3111,14 @@ export default function App() {
       <ProgressionHubModal
         isOpen={isProgressionOpen}
         initialTab={progressionInitialTab}
-        onClose={() => setIsProgressionOpen(false)}
+        onClose={() => {
+          setIsProgressionOpen(false);
+          setCurrentView('home');
+          setSrAnnouncement('Returned to Home Screen');
+          window.requestAnimationFrame(() => {
+            document.getElementById('home-rewards-trigger')?.focus();
+          });
+        }}
         isAuthenticated={Boolean(currentUser?.emailVerified)}
         onOpenAuth={() => {
           setIsProgressionOpen(false);

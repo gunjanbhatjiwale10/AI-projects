@@ -5,9 +5,22 @@
 import React, { useState } from 'react';
 import { GameSettings, ThemeId } from '../types/tetris';
 import { THEMES } from '../utils/themes';
-import { X, Volume2, Music, Sliders, Smartphone, Palette, Eye, Mic, Sparkles, Lock } from 'lucide-react';
+import {
+  X,
+  Volume2,
+  Music,
+  Sliders,
+  Smartphone,
+  Palette,
+  Eye,
+  Mic,
+  Sparkles,
+  Lock,
+  Accessibility,
+} from 'lucide-react';
 import { soundEngine } from '../utils/soundEngine';
 import { COSMETIC_SHOP_CATALOGUE } from '../config/engagementConfig';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -34,11 +47,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenCosmeticShop,
 }) => {
   const [testingVoice, setTestingVoice] = useState(false);
+  const dialogRef = useAccessibleDialog(isOpen, onClose);
 
   if (!isOpen) return null;
 
-  const currentTheme = THEMES[settings.theme];
   const isGameboy = settings.theme === 'gameboy';
+  const reducedMotionMode = settings.reducedMotion ?? 'system';
+  const touchVisibility = settings.touchControlsVisibility ?? 'auto';
+
+  const cardSurface = isGameboy
+    ? 'bg-[#9ba87b] border-2 border-[#1e2816] text-[#1e2816]'
+    : 'bg-slate-950/75 border border-slate-700/80 text-slate-100';
+
+  const mutedText = isGameboy ? 'text-[#2b3820]' : 'text-slate-300';
 
   const handleTestVoice = async () => {
     setTestingVoice(true);
@@ -47,34 +68,193 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-xs animate-fade-in safe-inset"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
-        className={`w-full max-w-lg rounded-2xl flex flex-col max-h-[90vh] shadow-2xl overflow-hidden border ${
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        tabIndex={-1}
+        className={`w-full max-w-lg rounded-2xl flex flex-col max-h-[90dvh] shadow-2xl overflow-hidden border ${
           isGameboy
-            ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816]'
-            : 'bg-slate-900 border-slate-800 text-slate-100'
+            ? 'bg-[#8b956d] border-2 border-[#1e2816] text-[#1e2816]'
+            : 'bg-slate-900 border-slate-700 text-slate-100'
         }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-800/80">
+        <div
+          className={`flex items-center justify-between p-4 sm:p-5 border-b ${
+            isGameboy ? 'border-[#1e2816]' : 'border-slate-800'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            <Sliders className="w-5 h-5 text-cyan-400" />
-            <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide">
+            <Sliders
+              className={`w-5 h-5 ${isGameboy ? 'text-[#1e2816]' : 'text-cyan-400'}`}
+              aria-hidden="true"
+            />
+            <h2
+              id="settings-modal-title"
+              className="text-base sm:text-lg font-bold font-arcade tracking-wide"
+            >
               SETTINGS
             </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
+            aria-label="Close Settings"
+            className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              isGameboy
+                ? 'bg-[#9ba87b] border-2 border-[#1e2816] text-[#1e2816] hover:bg-[#7f8c60]'
+                : 'bg-slate-800 border border-slate-600 text-slate-100 hover:bg-slate-700'
+            }`}
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Settings Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 text-sm">
-          {/* Themes */}
+          {/* Accessibility & Display (WCAG 2.1 AA) */}
           <div>
+            <div
+              className={`flex items-center gap-2 text-xs font-bold uppercase tracking-wider mb-3 ${mutedText}`}
+            >
+              <Accessibility
+                className={`w-4 h-4 ${isGameboy ? 'text-[#1e2816]' : 'text-cyan-400'}`}
+                aria-hidden="true"
+              />
+              <span>Accessibility & Display</span>
+            </div>
+
+            <div className="space-y-2.5">
+              {/* High-Contrast Mode */}
+              <label
+                className={`min-h-[48px] flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer ${cardSurface}`}
+              >
+                <div>
+                  <span className="text-xs font-bold block">High-Contrast Mode</span>
+                  <span className={`text-[11px] block ${mutedText}`}>
+                    Crisp black-and-white surfaces, bold borders, and maximum button visibility
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.highContrast)}
+                  onChange={(e) => onUpdateSettings({ highContrast: e.target.checked })}
+                  className="w-5 h-5 accent-cyan-400 rounded shrink-0 cursor-pointer"
+                />
+              </label>
+
+              {/* Larger Text Mode */}
+              <label
+                className={`min-h-[48px] flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer ${cardSurface}`}
+              >
+                <div>
+                  <span className="text-xs font-bold block">Larger Text</span>
+                  <span className={`text-[11px] block ${mutedText}`}>
+                    Increase interface text scale for easier reading (pinch-to-zoom also enabled)
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.largeText)}
+                  onChange={(e) => onUpdateSettings({ largeText: e.target.checked })}
+                  className="w-5 h-5 accent-cyan-400 rounded shrink-0 cursor-pointer"
+                />
+              </label>
+
+              {/* Reduced Motion Selector */}
+              <div className={`p-3 rounded-xl space-y-2 ${cardSurface}`}>
+                <div>
+                  <span className="text-xs font-bold block">Reduced Motion</span>
+                  <span className={`text-[11px] block ${mutedText}`}>
+                    Turns off screen shake, pulsing effects, confetti, and transitions
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Reduced motion mode">
+                  {(
+                    [
+                      { id: 'system', label: 'System' },
+                      { id: 'on', label: 'Reduced' },
+                      { id: 'off', label: 'Full FX' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = reducedMotionMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => onUpdateSettings({ reducedMotion: opt.id })}
+                        className={`min-h-[44px] px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          active
+                            ? isGameboy
+                              ? 'bg-[#1e2816] text-[#e4edd0] border-2 border-[#1e2816]'
+                              : 'bg-cyan-400 text-slate-950 border border-cyan-300'
+                            : isGameboy
+                            ? 'bg-[#8b956d] text-[#1e2816] border border-[#1e2816]'
+                            : 'bg-slate-900 text-slate-200 border border-slate-700 hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* On-Screen Touch Controls Visibility */}
+              <div className={`p-3 rounded-xl space-y-2 ${cardSurface}`}>
+                <div>
+                  <span className="text-xs font-bold block">On-Screen Touch Controls</span>
+                  <span className={`text-[11px] block ${mutedText}`}>
+                    Auto shows controls on phones & tablets and gives full-height board on desktop
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="On-screen touch controls">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'always', label: 'Always On' },
+                      { id: 'hidden', label: 'Hidden' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = touchVisibility === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => onUpdateSettings({ touchControlsVisibility: opt.id })}
+                        className={`min-h-[44px] px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          active
+                            ? isGameboy
+                              ? 'bg-[#1e2816] text-[#e4edd0] border-2 border-[#1e2816]'
+                              : 'bg-cyan-400 text-slate-950 border border-cyan-300'
+                            : isGameboy
+                            ? 'bg-[#8b956d] text-[#1e2816] border border-[#1e2816]'
+                            : 'bg-slate-900 text-slate-200 border border-slate-700 hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Themes */}
+          <div className={`pt-4 border-t ${isGameboy ? 'border-[#1e2816]' : 'border-slate-800/80'}`}>
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
               <Palette className="w-4 h-4 text-cyan-400" />
               <span>Visual Theme</span>
@@ -433,10 +613,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-slate-800/80 bg-slate-950/50 flex justify-end">
+        <div
+          className={`p-4 border-t flex justify-end ${
+            isGameboy ? 'border-[#1e2816] bg-[#9ba87b]' : 'border-slate-800/80 bg-slate-950/60'
+          }`}
+        >
           <button
+            type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors"
+            className={`min-h-[44px] px-6 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+              isGameboy
+                ? 'bg-[#1e2816] text-[#e4edd0] hover:bg-[#2b3820]'
+                : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
+            }`}
           >
             Done
           </button>

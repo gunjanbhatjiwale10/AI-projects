@@ -59,10 +59,16 @@ export const CelebrationBanner: React.FC<CelebrationBannerProps> = ({
     if (celebratedInSession.has(celebration.id)) return;
     celebratedInSession.add(celebration.id);
 
+    const rootReducedMotion =
+      typeof document !== 'undefined'
+        ? document.documentElement.dataset.reducedMotion
+        : undefined;
     const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      rootReducedMotion === 'true' ||
+      (rootReducedMotion !== 'false' &&
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
     if (!prefersReducedMotion) {
       const palette = STYLE_MAP[celebration.style]?.colors ?? STYLE_MAP.gold.colors;

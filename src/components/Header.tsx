@@ -1,14 +1,41 @@
 /**
- * Tetris Arcade - Header Navigation Component
+ * Blocato® Arcade - Clean Single-Row Header & Accessible Slide-Over Menu Drawer
+ *
+ * Keeps mobile and desktop navigation uncluttered on one safe-area-padded row
+ * (<= 15% viewport height) with >= 44px touch targets, high contrast across all
+ * 8 themes (including Game Boy LCD & High-Contrast mode), and keyboard focus trapping.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { GameMode, GameStatus, ThemeId, UserProfile } from '../types/tetris';
 import { AuthUser } from '../types/auth';
-import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw, Smartphone, Share2, LogIn, LogOut, Calendar, MessageSquare, ShieldCheck } from 'lucide-react';
+import {
+  Volume2,
+  VolumeX,
+  Music,
+  Trophy,
+  Settings,
+  HelpCircle,
+  Pause,
+  Play,
+  RotateCcw,
+  Smartphone,
+  Share2,
+  LogIn,
+  LogOut,
+  Calendar,
+  MessageSquare,
+  ShieldCheck,
+  Menu,
+  X,
+  Gift,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import { soundEngine } from '../utils/soundEngine';
 import { getProviderDisplayLabel } from '../utils/auth';
 import { PixelAvatar } from './PixelAvatar';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 
 interface HeaderProps {
   currentMode: GameMode;
@@ -34,8 +61,12 @@ interface HeaderProps {
   onOpenDailyChallenge?: () => void;
   isDailyChallengeCompleted?: boolean;
   onOpenFeedback?: () => void;
+  onOpenRewards?: () => void;
   isAdmin?: boolean;
   onOpenAdmin?: () => void;
+  isFullscreen?: boolean;
+  canToggleFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   theme: ThemeId;
 }
 
@@ -63,12 +94,20 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDailyChallenge,
   isDailyChallengeCompleted,
   onOpenFeedback,
+  onOpenRewards,
   isAdmin = false,
   onOpenAdmin,
+  isFullscreen = false,
+  canToggleFullscreen = false,
+  onToggleFullscreen,
   theme,
 }) => {
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const drawerRef = useAccessibleDialog(isDrawerOpen, () => setIsDrawerOpen(false));
+
   const isPlaying = gameStatus === 'playing';
   const isPaused = gameStatus === 'paused';
+  const isGameboy = theme === 'gameboy';
 
   const modes: { id: GameMode; label: string }[] = [
     { id: 'marathon', label: 'Marathon' },
@@ -77,353 +116,556 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'zen', label: 'Zen' },
   ];
 
-  const isGameboy = theme === 'gameboy';
+  const iconBtnClass = isGameboy
+    ? 'bg-[#9ba87b] hover:bg-[#7f8c60] text-[#1e2816] border-2 border-[#1e2816]'
+    : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600';
+
+  const activeIconBtnClass = isGameboy
+    ? 'bg-[#1e2816] hover:bg-[#2b3820] text-[#e4edd0] border-2 border-[#1e2816]'
+    : 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/60';
+
+  const drawerItemClass = isGameboy
+    ? 'w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border-2 border-[#1e2816] bg-[#9ba87b] hover:bg-[#7f8c60] text-[#1e2816] text-sm font-semibold flex items-center justify-between gap-3 transition-colors text-left cursor-pointer'
+    : 'w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-100 text-sm font-semibold flex items-center justify-between gap-3 transition-colors text-left cursor-pointer';
+
+  const closeAndRun = (fn?: () => void) => {
+    soundEngine.playButtonClick();
+    setIsDrawerOpen(false);
+    fn?.();
+  };
 
   return (
-    <header className={`w-full border-b transition-colors ${
-      isGameboy 
-        ? 'bg-[#9ba87b] border-[#2b3820]/30 text-[#1e2816]' 
-        : 'bg-slate-900/90 border-slate-800 text-slate-100 backdrop-blur-md'
-    }`}>
-      <div className="max-w-7xl mx-auto px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-3">
-        {/* Brand Zone / Home Trigger */}
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playButtonClick();
-              onGoHome?.();
-            }}
-            title="Go to Home Screen & Mode Select"
-            className="flex items-center gap-2 hover:opacity-85 transition-opacity text-left focus:outline-none"
-          >
-            <span className={`text-base sm:text-lg font-extrabold tracking-wider font-arcade flex items-center ${
-              isGameboy ? 'text-[#1e2816]' : 'text-cyan-400'
-            }`}>
-              BLOCATO<span className="text-[11px] font-sans font-bold text-amber-400 ml-0.5">®</span>
-            </span>
-            <span className={`text-xs px-1.5 py-0.5 rounded font-mono font-bold tracking-tight uppercase ${
-              isGameboy 
-                ? 'bg-[#2b3820] text-[#9ba87b]' 
-                : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-            }`}>
-              ARCADE
-            </span>
-          </button>
-
-          {/* Quick In-Game Controls (Pause & Restart) */}
-          {(isPlaying || isPaused) && (
-            <div className="flex items-center gap-1.5 ml-2">
-              <button
-                onClick={() => {
-                  soundEngine.playButtonClick();
-                  onTogglePause();
-                }}
-                title={isPaused ? 'Resume Game (P)' : 'Pause Game (P)'}
-                className={`p-1.5 rounded text-xs font-medium flex items-center gap-1 transition-all ${
+    <>
+      <header
+        className={`w-full sticky top-0 z-30 border-b safe-pt safe-px transition-colors ${
+          isGameboy
+            ? 'bg-[#9ba87b] border-[#1e2816] text-[#1e2816]'
+            : 'bg-slate-950/95 border-slate-700/80 text-slate-100 backdrop-blur-md'
+        }`}
+      >
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
+          {/* Left: Brand Home Trigger */}
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onGoHome?.();
+              }}
+              aria-label="Blocato Arcade Home"
+              className="min-h-[44px] flex items-center gap-1.5 sm:gap-2 hover:opacity-90 transition-opacity text-left cursor-pointer shrink-0"
+            >
+              <span
+                className={`text-sm sm:text-base font-extrabold tracking-wider font-arcade flex items-center ${
+                  isGameboy ? 'text-[#1e2816]' : 'text-cyan-300'
+                }`}
+              >
+                BLOCATO
+                <span
+                  className={`text-[10px] font-sans font-bold ml-0.5 ${
+                    isGameboy ? 'text-[#1e2816]' : 'text-amber-300'
+                  }`}
+                >
+                  ®
+                </span>
+              </span>
+              <span
+                className={`hidden xs:inline-block text-[10px] px-1.5 py-0.5 rounded font-mono font-bold tracking-tight uppercase ${
                   isGameboy
-                    ? 'bg-[#8b956d] hover:bg-[#7b855d] text-[#1e2816]'
-                    : isPaused
-                    ? 'bg-amber-500 text-slate-950 font-semibold animate-pulse'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    ? 'bg-[#1e2816] text-[#e4edd0]'
+                    : 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
                 }`}
               >
-                {isPaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{isPaused ? 'Resume' : 'Pause'}</span>
-              </button>
+                ARCADE
+              </span>
+            </button>
 
+            {(isPlaying || isPaused) && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playButtonClick();
+                    onTogglePause();
+                  }}
+                  aria-label={isPaused ? 'Resume Game' : 'Pause Game'}
+                  className={`min-h-[44px] min-w-[44px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer ${
+                    isPaused ? activeIconBtnClass : iconBtnClass
+                  }`}
+                >
+                  {isPaused ? (
+                    <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                  ) : (
+                    <Pause className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  <span className="hidden md:inline">{isPaused ? 'Resume' : 'Pause'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playButtonClick();
+                    onRestart();
+                  }}
+                  aria-label="Restart Game"
+                  className={`min-h-[44px] min-w-[44px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer ${iconBtnClass}`}
+                >
+                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                  <span className="hidden md:inline">Restart</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Right: Clean Primary Controls + Menu Drawer Trigger */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Sound Toggle (always visible, high-contrast 44x44px) */}
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onToggleSound();
+              }}
+              aria-label={soundEnabled ? 'Mute Sound Effects' : 'Enable Sound Effects'}
+              aria-pressed={soundEnabled}
+              title={soundEnabled ? 'Mute Sound FX' : 'Enable Sound FX'}
+              className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                soundEnabled ? iconBtnClass : iconBtnClass
+              }`}
+            >
+              {soundEnabled ? (
+                <Volume2 className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <VolumeX className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+
+            {/* Desktop-only Quick Links (kept single-row, never wrapping) */}
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onToggleMusic();
+              }}
+              aria-label={musicEnabled ? 'Stop Music' : 'Play Music'}
+              aria-pressed={musicEnabled}
+              title={musicEnabled ? 'Stop Music' : 'Play Music'}
+              className={`hidden md:flex min-w-[44px] min-h-[44px] rounded-xl items-center justify-center transition-colors cursor-pointer ${
+                musicEnabled ? activeIconBtnClass : iconBtnClass
+              }`}
+            >
+              <Music className="w-4 h-4" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onOpenLeaderboard();
+              }}
+              aria-label="Leaderboard"
+              className={`hidden lg:flex min-h-[44px] px-3 rounded-xl text-xs font-semibold items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                isGameboy
+                  ? 'bg-[#1e2816] text-[#e4edd0] hover:bg-[#2b3820] border-2 border-[#1e2816]'
+                  : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-400/50'
+              }`}
+            >
+              <Trophy className="w-4 h-4" aria-hidden="true" />
+              <span>Leaderboard</span>
+            </button>
+
+            {onOpenFeedback && (
               <button
+                type="button"
                 onClick={() => {
                   soundEngine.playButtonClick();
-                  onRestart();
+                  onOpenFeedback();
                 }}
-                title="Restart Game (R)"
-                className={`p-1.5 rounded text-xs font-medium flex items-center gap-1 transition-all ${
+                aria-label="Send Feedback"
+                className={`hidden xl:flex min-h-[44px] px-3 rounded-xl text-xs font-semibold items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${iconBtnClass}`}
+              >
+                <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                <span>Feedback</span>
+              </button>
+            )}
+
+            {isAdmin && onOpenAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onOpenAdmin();
+                }}
+                aria-label="Open Admin Operations Console"
+                className={`hidden sm:flex min-h-[44px] px-3 rounded-xl text-xs font-bold items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   isGameboy
-                    ? 'bg-[#8b956d] hover:bg-[#7b855d] text-[#1e2816]'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    ? 'bg-[#1e2816] text-[#e4edd0] border-2 border-[#1e2816]'
+                    : 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/60'
                 }`}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Restart</span>
+                <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                <span>Admin</span>
               </button>
-            </div>
-          )}
-        </div>
+            )}
 
-        {/* Game Mode Segmented Selector */}
-        <div className={`flex items-center p-1 rounded-lg text-xs font-medium ${
-          isGameboy ? 'bg-[#8b956d]' : 'bg-slate-950/70 border border-slate-800'
-        }`}>
-          {modes.map((mode) => {
-            const active = currentMode === mode.id;
-            return (
+            {canToggleFullscreen && onToggleFullscreen && (
               <button
-                key={mode.id}
+                type="button"
                 onClick={() => {
                   soundEngine.playButtonClick();
-                  onSelectMode(mode.id);
+                  onToggleFullscreen();
                 }}
-                className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded transition-all whitespace-nowrap ${
-                  active
-                    ? isGameboy
-                      ? 'bg-[#2b3820] text-[#9ba87b] font-bold shadow-sm'
-                      : 'bg-cyan-500 text-slate-950 font-bold shadow-sm shadow-cyan-500/30'
-                    : isGameboy
-                    ? 'text-[#2b3820] hover:text-[#1e2816]'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
+                aria-label={isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+                aria-pressed={isFullscreen}
+                title={isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+                className={`hidden sm:flex min-w-[44px] min-h-[44px] rounded-xl items-center justify-center transition-colors cursor-pointer ${iconBtnClass}`}
               >
-                {mode.label}
+                {isFullscreen ? (
+                  <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" aria-hidden="true" />
+                )}
               </button>
-            );
-          })}
-        </div>
+            )}
 
-        {/* Functional Utilities: Audio, High Scores, Settings, Help */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          {/* Sound FX Toggle */}
-          <button
-            onClick={() => {
-              soundEngine.playButtonClick();
-              onToggleSound();
-            }}
-            title={soundEnabled ? 'Mute Sound FX' : 'Enable Sound FX'}
-            aria-label={soundEnabled ? 'Mute Sound FX' : 'Enable Sound FX'}
-            className={`p-2 rounded-lg transition-colors ${
-              isGameboy
-                ? 'hover:bg-[#8b956d] text-[#1e2816]'
-                : soundEnabled
-                ? 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-                : 'bg-slate-800/40 text-slate-500 hover:bg-slate-800'
-            }`}
-          >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onOpenSettings();
+              }}
+              aria-label="Game Settings and Accessibility"
+              title="Settings & Accessibility"
+              className={`hidden sm:flex min-w-[44px] min-h-[44px] rounded-xl items-center justify-center transition-colors cursor-pointer ${iconBtnClass}`}
+            >
+              <Settings className="w-4 h-4" aria-hidden="true" />
+            </button>
 
-          {/* Music Toggle */}
-          <button
-            onClick={() => {
-              soundEngine.playButtonClick();
-              onToggleMusic();
-            }}
-            title={musicEnabled ? 'Stop Music' : 'Play Music'}
-            aria-label={musicEnabled ? 'Stop Music' : 'Play Music'}
-            className={`p-2 rounded-lg transition-colors ${
-              isGameboy
-                ? 'hover:bg-[#8b956d] text-[#1e2816]'
-                : musicEnabled
-                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/30'
-                : 'bg-slate-800/40 text-slate-500 hover:bg-slate-800'
-            }`}
-          >
-            <Music className="w-4 h-4" />
-          </button>
-
-          {/* Interactive Share Score Button (Accessible on Every View) */}
-          <button
-            onClick={() => {
-              soundEngine.playButtonClick();
-              onOpenShare();
-            }}
-            title="Share Score & Brag Card to Social Media"
-            className={`px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              isGameboy
-                ? 'bg-[#8b956d] hover:bg-[#7b855d] text-[#1e2816] border border-[#2b3820]'
-                : 'bg-gradient-to-r from-pink-500/20 to-purple-500/20 text-pink-300 border border-pink-500/40 hover:from-pink-500/30 hover:to-purple-500/30 hover:text-white shadow-sm shadow-pink-500/10'
-            }`}
-          >
-            <Share2 className="w-3.5 h-3.5 text-pink-400" />
-            <span className="hidden sm:inline">Share</span>
-          </button>
-
-          {/* User Profile & Auth Trigger */}
-          {currentUser ? (
-            <div className="flex items-center gap-1">
+            {/* Profile or Sign In */}
+            {currentUser ? (
               <button
+                type="button"
                 onClick={() => {
                   soundEngine.playButtonClick();
                   onOpenProfile();
                 }}
-                title={`${currentUser.displayName} (${currentUser.provider.toUpperCase()}) - Edit Profile`}
-                className={`px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                  isGameboy
-                    ? 'bg-[#8b956d] hover:bg-[#7b855d] text-[#1e2816] border border-[#2b3820]/40'
-                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-cyan-500/40'
-                }`}
+                aria-label={`Open profile for ${currentUser.displayName}`}
+                className={`min-h-[44px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${iconBtnClass}`}
               >
-                <PixelAvatar avatar={currentUser.avatar || userProfile.avatar} size="xs" bordered={false} />
-                <span className="hidden sm:inline font-mono truncate max-w-[70px] md:max-w-[90px]">
+                <PixelAvatar
+                  avatar={currentUser.avatar || userProfile.avatar}
+                  size="xs"
+                  bordered={false}
+                />
+                <span className="hidden sm:inline font-mono truncate max-w-[90px]">
                   {currentUser.displayName}
                 </span>
-                <span className="text-[9px] px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 font-mono font-bold uppercase">
-                  {getProviderDisplayLabel(currentUser.provider).toUpperCase()}
-                </span>
               </button>
-
+            ) : (
               <button
-                onClick={() => {
-                  soundEngine.playButtonClick();
-                  onSignOut();
-                }}
-                title="Sign Out"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1">
-              <button
+                type="button"
                 onClick={() => {
                   soundEngine.playButtonClick();
                   onOpenAuth();
                 }}
-                title="Sign In or Create Account with Google or Email"
-                className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm ${
+                aria-label="Sign In or Create Account"
+                className={`min-h-[44px] px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                   isGameboy
-                    ? 'bg-[#2b3820] text-[#9ba87b]'
-                    : 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40'
+                    ? 'bg-[#1e2816] text-[#e4edd0] hover:bg-[#2b3820] border-2 border-[#1e2816]'
+                    : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300'
                 }`}
               >
-                <LogIn className="w-3.5 h-3.5 text-cyan-400" />
+                <LogIn className="w-4 h-4" aria-hidden="true" />
                 <span>Sign In</span>
               </button>
+            )}
 
+            {/* Menu Drawer Trigger (Clean access to all secondary actions on every device) */}
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playButtonClick();
+                setIsDrawerOpen(true);
+              }}
+              aria-label="Open Navigation Menu"
+              aria-expanded={isDrawerOpen}
+              aria-controls="blocato-nav-drawer"
+              className={`min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${iconBtnClass}`}
+            >
+              <Menu className="w-5 h-5" aria-hidden="true" />
+              <span className="hidden sm:inline">Menu</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Accessible Slide-Over Navigation Drawer */}
+      {isDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsDrawerOpen(false);
+          }}
+        >
+          <nav
+            id="blocato-nav-drawer"
+            ref={drawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mobile menu"
+            tabIndex={-1}
+            className={`w-full max-w-xs h-[100dvh] flex flex-col border-l shadow-2xl safe-pt safe-pb safe-pr ${
+              isGameboy
+                ? 'bg-[#8b956d] border-[#1e2816] text-[#1e2816]'
+                : 'bg-slate-950 border-slate-700 text-slate-100'
+            }`}
+          >
+            {/* Drawer Header */}
+            <div
+              className={`flex items-center justify-between px-4 py-3 border-b ${
+                isGameboy ? 'border-[#1e2816]' : 'border-slate-800'
+              }`}
+            >
+              <div>
+                <h2 className="text-sm font-arcade font-bold tracking-wide">MENU</h2>
+                {currentUser && (
+                  <p
+                    className={`text-[11px] font-mono mt-0.5 ${
+                      isGameboy ? 'text-[#2b3820]' : 'text-slate-300'
+                    }`}
+                  >
+                    {currentUser.displayName} · {getProviderDisplayLabel(currentUser.provider)}
+                  </p>
+                )}
+              </div>
               <button
-                onClick={() => {
-                  soundEngine.playButtonClick();
-                  onOpenProfile();
-                }}
-                title="Player Profile & Avatar"
-                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 transition-colors"
+                type="button"
+                onClick={() => setIsDrawerOpen(false)}
+                aria-label="Close Menu"
+                className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center cursor-pointer ${iconBtnClass}`}
               >
-                <PixelAvatar avatar={userProfile.avatar} size="xs" bordered={false} />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
-          )}
 
-          {/* Daily Challenge Trigger */}
-          {onOpenDailyChallenge && (
-            <button
-              onClick={() => {
-                soundEngine.playButtonClick();
-                onOpenDailyChallenge();
-              }}
-              title="Today's 24-Hour Daily Challenge & Badges"
-              className={`px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                isDailyChallengeCompleted
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
-                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25'
-              }`}
-            >
-              <Calendar className="w-4 h-4 text-amber-400" />
-              <span className="hidden sm:inline">Daily Goal</span>
-            </button>
-          )}
+            {/* Drawer Body */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {/* Quick Mode Switcher */}
+              <div>
+                <p
+                  className={`text-[11px] font-mono uppercase tracking-wider font-bold mb-2 ${
+                    isGameboy ? 'text-[#1e2816]' : 'text-slate-300'
+                  }`}
+                >
+                  Game Modes
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {modes.map((m) => {
+                    const active = currentMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => closeAndRun(() => onSelectMode(m.id))}
+                        aria-current={active ? 'true' : undefined}
+                        className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                          active
+                            ? isGameboy
+                              ? 'bg-[#1e2816] text-[#e4edd0] border-2 border-[#1e2816]'
+                              : 'bg-cyan-400 text-slate-950 border border-cyan-300'
+                            : iconBtnClass
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          {/* Quick Feedback Trigger */}
-          {onOpenFeedback && (
-            <button
-              onClick={() => {
-                soundEngine.playButtonClick();
-                onOpenFeedback();
-              }}
-              title="Send Feedback"
-              aria-label="Send Feedback"
-              className={`px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                isGameboy
-                  ? 'hover:bg-[#8b956d] text-[#1e2816]'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <MessageSquare className="w-4 h-4 text-cyan-400" />
-              <span className="hidden md:inline">Feedback</span>
-            </button>
-          )}
+              {/* Navigation & Utilities */}
+              <div className="space-y-2">
+                <p
+                  className={`text-[11px] font-mono uppercase tracking-wider font-bold ${
+                    isGameboy ? 'text-[#1e2816]' : 'text-slate-300'
+                  }`}
+                >
+                  Navigation & Settings
+                </p>
 
-          {/* Admin Operations Trigger (Strictly visible only to server-verified admin operators) */}
-          {isAdmin && onOpenAdmin && (
-            <button
-              onClick={() => {
-                soundEngine.playButtonClick();
-                onOpenAdmin();
-              }}
-              title="Open Admin Operations Console"
-              aria-label="Open Admin Operations Console"
-              className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4 text-cyan-400" />
-              <span>Admin</span>
-            </button>
-          )}
+                {onOpenRewards && (
+                  <button
+                    type="button"
+                    onClick={() => closeAndRun(onOpenRewards)}
+                    className={drawerItemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Gift className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      Rewards Hub
+                    </span>
+                  </button>
+                )}
 
-          {/* Leaderboard Trigger */}
-          <button
-            onClick={() => {
-              soundEngine.playButtonClick();
-              onOpenLeaderboard();
-            }}
-            title="High Score Leaderboard"
-            className={`px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-              isGameboy
-                ? 'bg-[#2b3820] text-[#9ba87b] hover:bg-[#1e2816]'
-                : 'bg-amber-500/10 text-amber-400 border border-amber-500/30 hover:bg-amber-500/20'
-            }`}
-          >
-            <Trophy className="w-4 h-4 text-amber-400" />
-            <span className="hidden sm:inline">Leaderboard</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => closeAndRun(onOpenLeaderboard)}
+                  className={drawerItemClass}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Trophy className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Global Leaderboard
+                  </span>
+                </button>
 
-          {/* Install / Mobile App Trigger */}
-          <button
-            onClick={() => {
-              soundEngine.playButtonClick();
-              onOpenInstall();
-            }}
-            title="Install as Android / iOS App"
-            aria-label="Install as Android / iOS App"
-            className={`px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              isGameboy
-                ? 'hover:bg-[#8b956d] text-[#1e2816]'
-                : 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/20'
-            }`}
-          >
-            <Smartphone className="w-4 h-4 text-cyan-400" />
-            <span className="hidden md:inline">Install App</span>
-          </button>
+                {onOpenDailyChallenge && (
+                  <button
+                    type="button"
+                    onClick={() => closeAndRun(onOpenDailyChallenge)}
+                    className={drawerItemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Calendar className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      {isDailyChallengeCompleted ? 'Daily Goal (Completed)' : 'Daily Challenge'}
+                    </span>
+                  </button>
+                )}
 
-          {/* Settings Trigger */}
-          <button
-            onClick={() => {
-              soundEngine.playButtonClick();
-              onOpenSettings();
-            }}
-            title="Game Settings"
-            aria-label="Game Settings"
-            className={`p-2 rounded-lg transition-colors ${
-              isGameboy ? 'hover:bg-[#8b956d] text-[#1e2816]' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+                <button
+                  type="button"
+                  onClick={() => closeAndRun(onOpenSettings)}
+                  className={drawerItemClass}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Settings & Accessibility
+                  </span>
+                </button>
 
-          {/* Help / Guide Trigger */}
-          <button
-            onClick={() => {
-              soundEngine.playButtonClick();
-              onOpenHelp();
-            }}
-            title="How to Play & Controls"
-            aria-label="How to Play & Controls"
-            className={`p-2 rounded-lg transition-colors ${
-              isGameboy ? 'hover:bg-[#8b956d] text-[#1e2816]' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <HelpCircle className="w-4 h-4" />
-          </button>
+                <button
+                  type="button"
+                  onClick={() => closeAndRun(onToggleMusic)}
+                  aria-pressed={musicEnabled}
+                  className={drawerItemClass}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Music className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Background Music
+                  </span>
+                  <span className="text-xs font-mono font-bold uppercase">
+                    {musicEnabled ? 'On' : 'Off'}
+                  </span>
+                </button>
+
+                {canToggleFullscreen && onToggleFullscreen && (
+                  <button
+                    type="button"
+                    onClick={() => closeAndRun(onToggleFullscreen)}
+                    className={drawerItemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      {isFullscreen ? (
+                        <Minimize2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Maximize2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      )}
+                      {isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => closeAndRun(onOpenProfile)}
+                  className={drawerItemClass}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <PixelAvatar
+                      avatar={currentUser?.avatar || userProfile.avatar}
+                      size="xs"
+                      bordered={false}
+                    />
+                    Player Profile & Avatar
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => closeAndRun(onOpenShare)}
+                  className={drawerItemClass}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Share Score Card
+                  </span>
+                </button>
+
+                {onOpenFeedback && (
+                  <button
+                    type="button"
+                    onClick={() => closeAndRun(onOpenFeedback)}
+                    className={drawerItemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      Send Feedback
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => closeAndRun(onOpenHelp)}
+                  className={drawerItemClass}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <HelpCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    How to Play & Controls
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => closeAndRun(onOpenInstall)}
+                  className={drawerItemClass}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Smartphone className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Install App
+                  </span>
+                </button>
+
+                {isAdmin && onOpenAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => closeAndRun(onOpenAdmin)}
+                    className={drawerItemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      Admin Console
+                    </span>
+                  </button>
+                )}
+
+                {currentUser && (
+                  <button
+                    type="button"
+                    onClick={() => closeAndRun(onSignOut)}
+                    className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border text-sm font-semibold flex items-center gap-2.5 transition-colors cursor-pointer ${
+                      isGameboy
+                        ? 'border-[#1e2816] bg-[#1e2816] text-[#e4edd0]'
+                        : 'border-rose-500/50 bg-rose-950/50 hover:bg-rose-900/60 text-rose-200'
+                    }`}
+                  >
+                    <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Sign Out
+                  </button>
+                )}
+              </div>
+            </div>
+          </nav>
         </div>
-      </div>
-    </header>
+      )}
+    </>
   );
 };

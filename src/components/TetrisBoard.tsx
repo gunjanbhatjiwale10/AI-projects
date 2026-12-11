@@ -59,6 +59,11 @@ interface TetrisBoardProps {
   onHold?: () => void;
   gestureEnabled: boolean;
   onOpenShare?: () => void;
+  boardWidth?: number;
+  boardHeight?: number;
+  highContrast?: boolean;
+  reducedMotion?: boolean;
+  showGridLines?: boolean;
 }
 
 export const TetrisBoard: React.FC<TetrisBoardProps> = ({
@@ -89,6 +94,11 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   onHold,
   gestureEnabled,
   onOpenShare,
+  boardWidth,
+  boardHeight,
+  highContrast = false,
+  reducedMotion = false,
+  showGridLines = true,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
@@ -380,16 +390,28 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
 
       {/* 10 x 20 Matrix Grid */}
       <div
-        className="grid grid-cols-10 gap-[1px] relative rounded overflow-hidden"
+        role="img"
+        aria-label={`Blocato game board in ${gameMode} mode, status ${gameStatus}`}
+        className="grid grid-cols-10 gap-[1px] relative rounded overflow-hidden touch-none"
         style={{
-          backgroundColor: themeConfig.boardBg,
-          width: 'min(calc(min(calc(100dvh - 190px), 530px, 65vh) * 0.5), 78vw)',
-          height: 'calc(min(calc(min(calc(100dvh - 190px), 530px, 65vh) * 0.5), 78vw) * 2)',
-          border: `2px solid ${isGameboy ? '#2b3820' : 'rgba(56, 189, 248, 0.25)'}`,
+          backgroundColor: highContrast ? '#000000' : themeConfig.boardBg,
+          width: boardWidth
+            ? `${boardWidth}px`
+            : 'min(calc(min(calc(100dvh - 190px), 760px) * 0.5), 78vw)',
+          height: boardHeight
+            ? `${boardHeight}px`
+            : 'calc(min(calc(min(calc(100dvh - 190px), 760px) * 0.5), 78vw) * 2)',
+          border: `2px solid ${
+            highContrast
+              ? '#ffffff'
+              : isGameboy
+              ? '#2b3820'
+              : 'rgba(56, 189, 248, 0.35)'
+          }`,
         }}
       >
         {/* Optional Cosmetic CRT Scanlines Overlay (FE-013, purely visual) */}
-        {hasScanlines && (
+        {hasScanlines && !highContrast && !reducedMotion && (
           <div
             aria-hidden="true"
             className="absolute inset-0 pointer-events-none z-10 opacity-25"
@@ -439,10 +461,14 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
             return (
               <div
                 key={`${rIdx}-${cIdx}`}
-                className="w-full h-full rounded-xs transition-colors"
+                className="w-full h-full rounded-xs"
                 style={{
-                  backgroundColor: themeConfig.emptyCellBg,
-                  border: `0.5px solid ${themeConfig.gridLineColor}`,
+                  backgroundColor: highContrast ? '#09090b' : themeConfig.emptyCellBg,
+                  border: showGridLines
+                    ? `0.5px solid ${
+                        highContrast ? 'rgba(255, 255, 255, 0.22)' : themeConfig.gridLineColor
+                      }`
+                    : 'none',
                 }}
               />
             );

@@ -1,7 +1,7 @@
 /**
- * Tetris Arcade - First-Class Mobile Virtual Touch Controls
- * Features multi-touch support, auto-repeat (DAS/ARR), haptic feedback,
- * and high-contrast thumb-zone layout.
+ * Blocato® Arcade - Adaptive Virtual Touch Controls
+ * Supports both Portrait/Tablet Bottom Bar and Landscape 3-Column Handheld Side Clusters,
+ * with multi-touch DAS/ARR auto-repeat, haptic feedback, and >= 44px WCAG touch targets.
  */
 
 import React, { useRef, useEffect } from 'react';
@@ -29,6 +29,7 @@ interface TouchControlsProps {
   hapticEnabled: boolean;
   canHold?: boolean;
   layout?: 'compact' | 'split' | 'classic';
+  orientation?: 'bottom' | 'landscape_left' | 'landscape_right';
   dasMs?: number;
   arrMs?: number;
 }
@@ -44,20 +45,18 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   themeConfig,
   hapticEnabled,
   canHold = true,
-  layout = 'split',
+  orientation = 'bottom',
   dasMs = 150,
   arrMs = 40,
 }) => {
   const isGameboy = themeConfig.id === 'gameboy';
 
-  // Haptic trigger (Capacitor Haptics on Android/iOS, navigator.vibrate on mobile web)
   const triggerHaptic = (duration = 15) => {
     if (!hapticEnabled) return;
     const intensity = duration >= 20 ? 'heavy' : duration >= 15 ? 'medium' : 'light';
     triggerHapticFeedback(intensity, duration);
   };
 
-  // Helper hook for repeatable buttons (DAS + ARR)
   const useRepeatableAction = (action: () => void, isSoftDrop = false) => {
     const timerRef = useRef<number | null>(null);
     const intervalRef = useRef<number | null>(null);
@@ -76,7 +75,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     const start = (e: React.TouchEvent | React.MouseEvent) => {
       e.preventDefault();
       triggerHaptic(isSoftDrop ? 10 : 15);
-      action(); // Immediate first action
+      action();
       stop();
 
       const initialDelay = isSoftDrop ? 60 : dasMs;
@@ -133,118 +132,228 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     onHold();
   };
 
-  const btnBaseClass = `touch-manipulation select-none active:scale-90 transition-transform flex items-center justify-center font-bold text-sm rounded-2xl shadow-md ${
+  const btnBaseClass = `touch-manipulation select-none active:scale-95 transition-transform flex items-center justify-center font-bold text-sm rounded-2xl shadow-md min-w-[44px] min-h-[44px] ${
     isGameboy
-      ? 'bg-[#2b3820] text-[#9ba87b] active:bg-[#1e2816] border border-[#1e2816]'
-      : 'bg-slate-800 text-slate-100 active:bg-slate-700 border border-slate-700'
+      ? 'bg-[#2b3820] text-[#e4edd0] active:bg-[#1e2816] border-2 border-[#1e2816]'
+      : 'bg-slate-800 text-slate-50 active:bg-slate-700 border border-slate-600'
   }`;
 
-  return (
-    <div className="w-full max-w-xl mx-auto px-3 py-2 flex items-center justify-between gap-4 select-none touch-none">
-      {/* Left Hand: D-Pad Directional Cluster */}
-      <div className="flex flex-col items-center gap-1.5">
-        <div className="text-[10px] font-mono tracking-wider opacity-60 uppercase text-center w-full">
-          Move & Drop
-        </div>
-        <div className="flex items-center gap-2">
-          {/* Move Left */}
+  // Landscape Left Cluster: D-Pad + Hold
+  if (orientation === 'landscape_left') {
+    return (
+      <div
+        aria-label="Movement touch controls"
+        className="flex flex-col items-center gap-2 select-none touch-none w-full"
+      >
+        <div className="flex items-center justify-center gap-2">
           <button
+            type="button"
             {...leftHandlers}
             aria-label="Move Left"
-            className={`${btnBaseClass} w-13 h-13 sm:w-15 sm:h-15`}
+            className={`${btnBaseClass} w-12 h-12`}
           >
-            <ArrowLeft className="w-6 h-6" />
+            <ArrowLeft className="w-5 h-5" aria-hidden="true" />
           </button>
-
-          {/* Soft Drop */}
           <button
-            {...softDropHandlers}
-            aria-label="Soft Drop"
-            className={`${btnBaseClass} w-13 h-13 sm:w-15 sm:h-15`}
-          >
-            <ArrowDown className="w-6 h-6" />
-          </button>
-
-          {/* Move Right */}
-          <button
+            type="button"
             {...rightHandlers}
             aria-label="Move Right"
-            className={`${btnBaseClass} w-13 h-13 sm:w-15 sm:h-15`}
+            className={`${btnBaseClass} w-12 h-12`}
           >
-            <ArrowRight className="w-6 h-6" />
+            <ArrowRight className="w-5 h-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-center gap-2">
+          <button
+            type="button"
+            {...softDropHandlers}
+            aria-label="Soft Drop"
+            className={`${btnBaseClass} w-12 h-12`}
+          >
+            <ArrowDown className="w-5 h-5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onTouchStart={handleHold}
+            onMouseDown={handleHold}
+            disabled={!canHold}
+            aria-disabled={!canHold}
+            aria-label={canHold ? 'Hold Piece' : 'Hold Piece Locked Until Current Piece Locks'}
+            className={`${btnBaseClass} w-12 h-12 text-[10px] flex flex-col gap-0.5 ${
+              !canHold
+                ? 'opacity-45 cursor-not-allowed'
+                : isGameboy
+                ? ''
+                : 'bg-slate-800 text-amber-300 border-amber-500/50'
+            }`}
+          >
+            <Repeat className="w-4 h-4" aria-hidden="true" />
+            <span className="text-[9px] font-mono leading-none">{canHold ? 'HOLD' : 'LOCK'}</span>
           </button>
         </div>
       </div>
+    );
+  }
 
-      {/* Center Utility: Hold Swap */}
-      <div className="flex flex-col items-center justify-end pb-1">
-        <button
-          type="button"
-          onTouchStart={handleHold}
-          onMouseDown={handleHold}
-          disabled={!canHold}
-          aria-disabled={!canHold}
-          aria-label={canHold ? 'Hold Piece' : 'Hold Piece Locked Until Current Piece Locks'}
-          className={`${btnBaseClass} w-11 h-11 sm:w-12 sm:h-12 text-[10px] flex flex-col gap-0.5 ${
-            !canHold
-              ? 'opacity-40 cursor-not-allowed border-slate-700 text-slate-400'
-              : isGameboy
-              ? ''
-              : 'bg-slate-800/80 text-amber-400 border-amber-500/40'
-          }`}
-        >
-          <Repeat className={`w-4 h-4 ${canHold ? 'text-amber-400' : 'text-slate-500'}`} />
-          <span className="text-[9px] font-mono leading-none">{canHold ? 'HOLD' : 'LOCK'}</span>
-        </button>
-      </div>
-
-      {/* Right Hand: Action Buttons (Rotate CW/CCW, Hard Drop Slam) */}
-      <div className="flex flex-col items-center gap-1.5">
-        <div className="text-[10px] font-mono tracking-wider opacity-60 uppercase text-center w-full">
-          Rotate & Slam
-        </div>
-        <div className="flex items-center gap-2">
-          {/* Rotate CCW */}
+  // Landscape Right Cluster: Rotate CCW / CW + Hard Drop Slam
+  if (orientation === 'landscape_right') {
+    return (
+      <div
+        aria-label="Rotation and drop touch controls"
+        className="flex flex-col items-center gap-2 select-none touch-none w-full"
+      >
+        <div className="flex items-center justify-center gap-2">
           <button
+            type="button"
             onTouchStart={handleRotateCCW}
             onMouseDown={handleRotateCCW}
             aria-label="Rotate Counter Clockwise"
-            className={`${btnBaseClass} w-12 h-12 sm:w-13 sm:h-13 text-slate-300`}
+            className={`${btnBaseClass} w-12 h-12`}
             title="Rotate CCW (Z)"
           >
-            <RotateCcw className="w-5 h-5" />
+            <RotateCcw className="w-5 h-5" aria-hidden="true" />
           </button>
 
-          {/* Rotate CW (Primary Action) */}
           <button
+            type="button"
             onTouchStart={handleRotateCW}
             onMouseDown={handleRotateCW}
             aria-label="Rotate Clockwise"
-            className={`${btnBaseClass} w-14 h-14 sm:w-16 sm:h-16 ${
+            className={`${btnBaseClass} w-13 h-13 ${
               isGameboy
-                ? 'bg-[#1e2816] text-[#9ba87b]'
-                : 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-cyan-600/30'
+                ? 'bg-[#1e2816] text-[#e4edd0]'
+                : 'bg-cyan-600 hover:bg-cyan-500 text-white border-cyan-400/60 shadow-cyan-600/30'
             }`}
-            title="Rotate CW (↑ / X)"
+            title="Rotate CW"
           >
-            <RotateCw className="w-7 h-7" />
-          </button>
-
-          {/* Hard Drop Slam Button */}
-          <button
-            onTouchStart={handleHardDrop}
-            onMouseDown={handleHardDrop}
-            aria-label="Hard Drop Slam"
-            className={`${btnBaseClass} w-13 h-13 sm:w-15 sm:h-15 ${
-              isGameboy
-                ? 'bg-[#2b3820] text-[#9ba87b]'
-                : 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30'
-            }`}
-            title="Hard Drop Slam (Space)"
-          >
-            <ChevronsDown className="w-7 h-7" />
+            <RotateCw className="w-6 h-6" aria-hidden="true" />
           </button>
         </div>
+
+        <button
+          type="button"
+          onTouchStart={handleHardDrop}
+          onMouseDown={handleHardDrop}
+          aria-label="Hard Drop Slam"
+          className={`${btnBaseClass} w-full max-w-[112px] h-12 gap-1.5 ${
+            isGameboy
+              ? 'bg-[#2b3820] text-[#e4edd0]'
+              : 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400/60 shadow-rose-600/30'
+          }`}
+          title="Hard Drop Slam (Space)"
+        >
+          <ChevronsDown className="w-5 h-5" aria-hidden="true" />
+          <span className="text-[10px] font-mono uppercase tracking-wider">Drop</span>
+        </button>
+      </div>
+    );
+  }
+
+  // Portrait / Tablet Bottom Bar
+  return (
+    <div
+      aria-label="Gameplay touch controls"
+      className="w-full max-w-xl mx-auto px-2 sm:px-3 py-1.5 flex items-center justify-between gap-2 sm:gap-4 select-none touch-none"
+    >
+      {/* Left Hand: D-Pad Directional Cluster */}
+      <div className="flex items-center gap-1.5 sm:gap-2">
+        <button
+          type="button"
+          {...leftHandlers}
+          aria-label="Move Left"
+          className={`${btnBaseClass} w-12 h-12 sm:w-14 sm:h-14`}
+        >
+          <ArrowLeft className="w-5 h-5 sm:w-6 sm:h-6" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          {...softDropHandlers}
+          aria-label="Soft Drop"
+          className={`${btnBaseClass} w-12 h-12 sm:w-14 sm:h-14`}
+        >
+          <ArrowDown className="w-5 h-5 sm:w-6 sm:h-6" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          {...rightHandlers}
+          aria-label="Move Right"
+          className={`${btnBaseClass} w-12 h-12 sm:w-14 sm:h-14`}
+        >
+          <ArrowRight className="w-5 h-5 sm:w-6 sm:h-6" aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Center Utility: Hold Swap */}
+      <button
+        type="button"
+        onTouchStart={handleHold}
+        onMouseDown={handleHold}
+        disabled={!canHold}
+        aria-disabled={!canHold}
+        aria-label={canHold ? 'Hold Piece' : 'Hold Piece Locked Until Current Piece Locks'}
+        className={`${btnBaseClass} w-11 h-11 sm:w-12 sm:h-12 text-[10px] flex flex-col gap-0.5 shrink-0 ${
+          !canHold
+            ? 'opacity-45 cursor-not-allowed'
+            : isGameboy
+            ? ''
+            : 'bg-slate-800 text-amber-300 border-amber-500/50'
+        }`}
+      >
+        <Repeat
+          className={`w-4 h-4 ${
+            isGameboy ? '' : canHold ? 'text-amber-300' : 'text-slate-400'
+          }`}
+          aria-hidden="true"
+        />
+        <span className="text-[9px] font-mono leading-none">{canHold ? 'HOLD' : 'LOCK'}</span>
+      </button>
+
+      {/* Right Hand: Action Buttons (Rotate CCW, Rotate CW, Hard Drop) */}
+      <div className="flex items-center gap-1.5 sm:gap-2">
+        <button
+          type="button"
+          onTouchStart={handleRotateCCW}
+          onMouseDown={handleRotateCCW}
+          aria-label="Rotate Counter Clockwise"
+          className={`${btnBaseClass} w-11 h-11 sm:w-13 sm:h-13`}
+          title="Rotate CCW (Z)"
+        >
+          <RotateCcw className="w-5 h-5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onTouchStart={handleRotateCW}
+          onMouseDown={handleRotateCW}
+          aria-label="Rotate Clockwise"
+          className={`${btnBaseClass} w-13 h-13 sm:w-15 sm:h-15 ${
+            isGameboy
+              ? 'bg-[#1e2816] text-[#e4edd0]'
+              : 'bg-cyan-600 hover:bg-cyan-500 text-white border-cyan-400/60 shadow-cyan-600/30'
+          }`}
+          title="Rotate CW"
+        >
+          <RotateCw className="w-6 h-6 sm:w-7 sm:h-7" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onTouchStart={handleHardDrop}
+          onMouseDown={handleHardDrop}
+          aria-label="Hard Drop Slam"
+          className={`${btnBaseClass} w-12 h-12 sm:w-14 sm:h-14 ${
+            isGameboy
+              ? 'bg-[#2b3820] text-[#e4edd0]'
+              : 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400/60 shadow-rose-600/30'
+          }`}
+          title="Hard Drop Slam (Space)"
+        >
+          <ChevronsDown className="w-6 h-6 sm:w-7 sm:h-7" aria-hidden="true" />
+        </button>
       </div>
     </div>
   );

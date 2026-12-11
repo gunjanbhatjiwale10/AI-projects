@@ -1,6 +1,6 @@
 /**
- * Tetris Arcade - Hold Queue Component (FE-004 hardened)
- * Accessible button with clear enabled/locked visual & screen-reader states.
+ * Blocato® Arcade - Hold Queue Component (FE-004 hardened)
+ * Accessible button with responsive compact/desktop sizing and all-theme high contrast.
  */
 
 import React from 'react';
@@ -14,6 +14,7 @@ interface HoldQueueProps {
   canHold: boolean;
   themeConfig: ThemeConfig;
   onHoldClick?: () => void;
+  compact?: boolean;
 }
 
 export const HoldQueue: React.FC<HoldQueueProps> = ({
@@ -21,6 +22,7 @@ export const HoldQueue: React.FC<HoldQueueProps> = ({
   canHold,
   themeConfig,
   onHoldClick,
+  compact = false,
 }) => {
   const isGameboy = themeConfig.id === 'gameboy';
   const shape = holdPiece ? TETROMINO_SHAPES[holdPiece][0] : null;
@@ -31,6 +33,8 @@ export const HoldQueue: React.FC<HoldQueueProps> = ({
     : holdPiece
     ? `Swap active piece with held ${holdPiece} piece`
     : 'Hold current piece';
+
+  const cellClass = compact ? 'w-2 h-2 sm:w-2.5 sm:h-2.5' : 'w-3 h-3 sm:w-3.5 sm:h-3.5';
 
   return (
     <button
@@ -44,39 +48,55 @@ export const HoldQueue: React.FC<HoldQueueProps> = ({
       aria-disabled={!canHold}
       aria-label={ariaLabel}
       title={canHold ? 'Hold or swap piece (C / Shift)' : 'Hold locked until current piece locks'}
-      className={`p-1.5 sm:p-2.5 md:p-3 rounded-xl flex flex-col items-center justify-between transition-all select-none w-14 sm:w-20 md:w-24 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+      className={`rounded-xl flex flex-col items-center justify-between transition-all select-none shrink-0 min-h-[44px] ${
+        compact ? 'p-1.5 w-14 sm:w-18' : 'p-2.5 md:p-3 w-20 md:w-28'
+      } ${
         canHold
-          ? 'cursor-pointer hover:border-cyan-500/60 active:scale-95'
-          : 'cursor-not-allowed opacity-70'
+          ? 'cursor-pointer hover:border-cyan-400 active:scale-95'
+          : 'cursor-not-allowed opacity-75'
       } ${
         isGameboy
-          ? 'bg-[#8b956d] border-2 border-[#2b3820] text-[#1e2816]'
+          ? 'bg-[#9ba87b] border-2 border-[#1e2816] text-[#1e2816]'
           : canHold
-          ? 'bg-slate-900/80 border border-slate-700 text-slate-100 shadow-lg'
-          : 'bg-slate-900/60 border border-amber-500/30 text-slate-300 shadow-md'
+          ? 'bg-slate-900/90 border border-slate-600 text-slate-100 shadow-lg'
+          : 'bg-slate-900/75 border border-amber-500/40 text-slate-200 shadow-md'
       }`}
     >
-      <div className="flex items-center justify-between w-full mb-1">
-        <span className="text-[11px] font-bold font-arcade tracking-wide opacity-90">
+      <div className="flex items-center justify-between w-full gap-1 mb-1">
+        <span className={`${compact ? 'text-[9px]' : 'text-[11px]'} font-bold font-arcade tracking-wide`}>
           HOLD
         </span>
         {!canHold ? (
-          <span className="inline-flex items-center gap-0.5 text-[9px] font-mono text-amber-400 font-bold tracking-tight">
+          <span
+            className={`inline-flex items-center gap-0.5 text-[9px] font-mono font-bold tracking-tight ${
+              isGameboy ? 'text-[#1e2816]' : 'text-amber-300'
+            }`}
+          >
             <Lock className="w-2.5 h-2.5" aria-hidden="true" />
-            LOCK
+            {!compact && 'LOCK'}
           </span>
         ) : (
-          <span className="text-[9px] font-mono text-emerald-400 font-semibold tracking-tight">
-            RDY
-          </span>
+          !compact && (
+            <span
+              className={`text-[9px] font-mono font-semibold tracking-tight ${
+                isGameboy ? 'text-[#1e2816]' : 'text-emerald-300'
+              }`}
+            >
+              RDY
+            </span>
+          )
         )}
       </div>
 
-      <div className="w-12 h-12 sm:w-16 sm:h-16 flex items-center justify-center relative">
+      <div
+        className={`${
+          compact ? 'w-10 h-10 sm:w-12 sm:h-12' : 'w-14 h-14 sm:w-16 sm:h-16'
+        } flex items-center justify-center relative`}
+      >
         {shape && holdPiece ? (
           <div
-            className={`grid gap-[2px] transition-opacity ${
-              !canHold ? 'opacity-40 grayscale' : 'opacity-100'
+            className={`grid gap-[1.5px] transition-opacity ${
+              !canHold ? 'opacity-45 grayscale' : 'opacity-100'
             }`}
             style={{
               gridTemplateColumns: `repeat(${shape[0].length}, minmax(0, 1fr))`,
@@ -86,12 +106,12 @@ export const HoldQueue: React.FC<HoldQueueProps> = ({
               row.map((cell, cIdx) => {
                 const color = themeConfig.colors[holdPiece];
                 if (!cell) {
-                  return <div key={`${rIdx}-${cIdx}`} className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5" />;
+                  return <div key={`${rIdx}-${cIdx}`} className={cellClass} />;
                 }
                 return (
                   <div
                     key={`${rIdx}-${cIdx}`}
-                    className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5 rounded-xs relative"
+                    className={`${cellClass} rounded-xs relative`}
                     style={{
                       backgroundColor: color.primary,
                       boxShadow: color.glow ? `0 0 6px ${color.glow}` : undefined,
@@ -105,15 +125,32 @@ export const HoldQueue: React.FC<HoldQueueProps> = ({
             )}
           </div>
         ) : (
-          <span className="text-[11px] text-slate-500 font-mono">
+          <span
+            className={`text-[10px] font-mono ${
+              isGameboy ? 'text-[#2b3820]' : 'text-slate-400'
+            }`}
+          >
             {canHold ? 'Empty' : 'Locked'}
           </span>
         )}
       </div>
 
-      <div className="text-[9px] text-slate-400 font-mono tracking-wider">
-        KEY: <kbd className="px-1 py-0.5 bg-slate-800 rounded text-slate-300">C</kbd>
-      </div>
+      {!compact && (
+        <div
+          className={`text-[9px] font-mono tracking-wider mt-1 ${
+            isGameboy ? 'text-[#1e2816]' : 'text-slate-300'
+          }`}
+        >
+          KEY:{' '}
+          <kbd
+            className={`px-1 py-0.5 rounded font-bold ${
+              isGameboy ? 'bg-[#2b3820] text-[#e4edd0]' : 'bg-slate-800 text-slate-100'
+            }`}
+          >
+            C
+          </kbd>
+        </div>
+      )}
     </button>
   );
 };

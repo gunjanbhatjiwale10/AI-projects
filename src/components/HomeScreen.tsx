@@ -1,9 +1,9 @@
 /**
- * Blocato® Arcade — Clean Player Home Screen
+ * Blocato® Arcade — Clean, Above-the-Fold High-Contrast Home Screen
  *
- * Ultra-focused arcade entry screen: optional competitive celebration banner,
- * bold title + quiet player status, single primary Play button, 4 compact
- * game mode cards, and one clean quick-links strip. Zero sync/ops clutter.
+ * Fits Title, Play Now CTA, all 4 Game Modes (2x2 on phones, 4-across on desktop),
+ * and Quick Links comfortably in one viewport without scrolling, with >= 44px touch
+ * targets and verified contrast across all 8 visual themes + High-Contrast mode.
  */
 
 import React from 'react';
@@ -101,10 +101,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     accentText: string;
     hoverBorder: string;
   }[] = [
-    { id: 'marathon', accentText: 'text-cyan-400', hoverBorder: 'hover:border-cyan-500/60' },
-    { id: 'sprint', accentText: 'text-amber-400', hoverBorder: 'hover:border-amber-500/60' },
-    { id: 'ultra', accentText: 'text-pink-400', hoverBorder: 'hover:border-pink-500/60' },
-    { id: 'zen', accentText: 'text-emerald-400', hoverBorder: 'hover:border-emerald-500/60' },
+    { id: 'marathon', accentText: 'text-cyan-300', hoverBorder: 'hover:border-cyan-400' },
+    { id: 'sprint', accentText: 'text-amber-300', hoverBorder: 'hover:border-amber-400' },
+    { id: 'ultra', accentText: 'text-pink-300', hoverBorder: 'hover:border-pink-400' },
+    { id: 'zen', accentText: 'text-emerald-300', hoverBorder: 'hover:border-emerald-400' },
   ];
 
   const totalRewardsReady =
@@ -115,9 +115,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     (liveOpsSummary?.claimableEventsCount ?? 0) +
     (liveOpsSummary?.claimableTournamentCount ?? 0);
 
+  const quickLinkBase = `min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+    isGameboy
+      ? 'bg-[#9ba87b] border-2 border-[#1e2816] text-[#1e2816] hover:bg-[#7f8c60]'
+      : 'bg-slate-900 hover:bg-slate-800 border-slate-600 text-slate-100'
+  }`;
+
   return (
-    <main className="w-full max-w-4xl mx-auto px-4 py-8 sm:py-12 flex flex-col gap-8 animate-fade-in">
-      {/* Competitive Admin Celebration Push Banner (only rendered when an active unseen push exists) */}
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="relative z-10 w-full max-w-4xl mx-auto px-3 sm:px-4 py-3 sm:py-6 flex-1 flex flex-col justify-center gap-4 sm:gap-6 animate-fade-in"
+    >
+      {/* Competitive Admin Celebration Push Banner (only when an active unseen push exists) */}
       {activeCelebration && onDismissCelebration && (
         <CelebrationBanner
           celebration={activeCelebration}
@@ -127,33 +137,43 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         />
       )}
 
-      {/* Clean Focused Hero */}
-      <section className="text-center flex flex-col items-center gap-4 pt-2 sm:pt-4">
+      {/* Clean Focused Hero (compact vertical rhythm so all controls fit above the fold) */}
+      <section className="text-center flex flex-col items-center gap-2.5 sm:gap-3.5">
         <h1
-          className={`text-4xl sm:text-6xl font-extrabold font-arcade tracking-wider flex items-center justify-center ${
-            isGameboy ? 'text-[#1e2816]' : 'text-slate-100'
+          className={`text-3xl sm:text-5xl font-extrabold font-arcade tracking-wider flex items-center justify-center ${
+            isGameboy ? 'text-[#1e2816]' : 'text-white'
           }`}
         >
           BLOCATO
-          <span className="text-amber-400 text-xl sm:text-3xl ml-1 font-sans">®</span>
+          <span
+            className={`text-lg sm:text-2xl ml-1 font-sans ${
+              isGameboy ? 'text-[#1e2816]' : 'text-amber-300'
+            }`}
+          >
+            ®
+          </span>
         </h1>
 
-        {/* Quiet Single-Line Player Context (No cluttered pills or telemetry) */}
+        {/* Single-Line Player Context */}
         <div
-          className={`text-xs sm:text-sm font-mono flex flex-wrap items-center justify-center gap-x-3 gap-y-1 ${
-            isGameboy ? 'text-[#2b3820]' : 'text-slate-400'
+          className={`text-xs sm:text-sm font-mono flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 ${
+            isGameboy ? 'text-[#1e2816] font-semibold' : 'text-slate-200'
           }`}
         >
           {currentUser ? (
             <>
-              <span className={isGameboy ? 'font-bold text-[#1e2816]' : 'text-slate-200 font-semibold'}>
+              <span className="font-bold">
                 {currentUser.displayName || userProfile.name}
               </span>
               {walletBalance !== null && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 text-amber-400 font-semibold tabular-nums">
-                    <Coins className="w-3.5 h-3.5" />
+                  <span
+                    className={`inline-flex items-center gap-1 font-bold tabular-nums ${
+                      isGameboy ? 'text-[#1e2816]' : 'text-amber-300'
+                    }`}
+                  >
+                    <Coins className="w-3.5 h-3.5" aria-hidden="true" />
                     {walletBalance.toLocaleString()} Gold Coins
                   </span>
                 </>
@@ -172,7 +192,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 soundEngine.playButtonClick();
                 onOpenAuth?.();
               }}
-              className="text-rose-300 hover:text-rose-200 underline underline-offset-4 cursor-pointer"
+              className={`min-h-[44px] px-2 underline underline-offset-4 cursor-pointer font-semibold ${
+                isGameboy ? 'text-[#1e2816]' : 'text-rose-300 hover:text-rose-200'
+              }`}
             >
               2/2 guest games played · Sign in to keep playing
             </button>
@@ -189,8 +211,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           )}
         </div>
 
-        {/* Single Dominant Primary CTA */}
-        <div className="pt-2">
+        {/* Dominant Primary CTA */}
+        <div className="pt-1">
           {isGuestLimitReached ? (
             <button
               type="button"
@@ -198,9 +220,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 soundEngine.playButtonClick();
                 onOpenAuth?.();
               }}
-              className="py-3.5 px-9 rounded-2xl font-arcade text-sm sm:text-base font-bold inline-flex items-center gap-3 bg-amber-400 hover:bg-amber-300 text-slate-950 transition-transform active:scale-95 cursor-pointer"
+              className={`min-h-[50px] py-3 px-8 rounded-2xl font-arcade text-xs sm:text-sm font-bold inline-flex items-center gap-2.5 transition-transform active:scale-95 cursor-pointer border-2 ${
+                isGameboy
+                  ? 'bg-[#1e2816] text-[#e4edd0] border-[#1e2816]'
+                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-200 shadow-lg shadow-amber-500/20'
+              }`}
             >
-              <Lock className="w-5 h-5" />
+              <Lock className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
               <span>SIGN IN TO PLAY</span>
             </button>
           ) : (
@@ -210,21 +236,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 soundEngine.playLevelUp();
                 onPlayMode('marathon');
               }}
-              className={`py-3.5 px-10 rounded-2xl font-arcade text-sm sm:text-base font-bold inline-flex items-center gap-3 transition-transform active:scale-95 cursor-pointer ${
+              className={`min-h-[50px] py-3 px-9 rounded-2xl font-arcade text-xs sm:text-sm font-bold inline-flex items-center gap-2.5 transition-transform active:scale-95 cursor-pointer border-2 ${
                 isGameboy
-                  ? 'bg-[#2b3820] text-[#9ba87b] hover:bg-[#1e2816]'
-                  : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 shadow-lg shadow-cyan-500/20'
+                  ? 'bg-[#1e2816] text-[#e4edd0] hover:bg-[#2b3820] border-[#1e2816]'
+                  : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-200 shadow-lg shadow-cyan-500/25'
               }`}
             >
-              <Play className="w-5 h-5 fill-current" />
+              <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" aria-hidden="true" />
               <span>PLAY NOW</span>
             </button>
           )}
         </div>
       </section>
 
-      {/* 4 Compact Game Mode Cards */}
-      <section aria-label="Game modes" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* 4 Compact High-Contrast Game Mode Cards (2x2 on phones -> 4-across on desktop) */}
+      <section aria-label="Game modes" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
         {modes.map((m) => {
           const rule = GAME_MODE_RULES[m.id];
           return (
@@ -235,77 +261,98 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 soundEngine.playLevelUp();
                 onPlayMode(m.id);
               }}
-              className={`p-4 rounded-2xl border text-left transition-colors flex flex-col justify-between gap-3 group cursor-pointer ${
+              className={`min-h-[108px] sm:min-h-[132px] p-3 sm:p-4 rounded-2xl border text-left transition-colors flex flex-col justify-between gap-2 group cursor-pointer ${
                 isGameboy
-                  ? 'bg-[#8b956d] border-2 border-[#2b3820] hover:bg-[#7b855d] text-[#1e2816]'
-                  : `bg-slate-900/80 border-slate-800 ${m.hoverBorder} hover:bg-slate-900`
+                  ? 'bg-[#9ba87b] border-2 border-[#1e2816] hover:bg-[#7f8c60] text-[#1e2816]'
+                  : `bg-slate-900/95 border-slate-600/80 ${m.hoverBorder} hover:bg-slate-800/95`
               }`}
             >
               <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <span className={`text-[11px] font-mono font-bold uppercase tracking-wider ${isGameboy ? 'text-[#2b3820]' : m.accentText}`}>
+                <div className="flex items-center justify-between gap-1 mb-0.5">
+                  <span
+                    className={`text-[10px] sm:text-[11px] font-mono font-bold uppercase tracking-wider ${
+                      isGameboy ? 'text-[#1e2816]' : m.accentText
+                    }`}
+                  >
                     {rule.shortTag}
                   </span>
-                  <span className={`text-[11px] font-mono ${isGameboy ? 'text-[#2b3820]' : 'text-slate-500'}`}>
+                  <span
+                    className={`text-[10px] font-mono font-semibold ${
+                      isGameboy ? 'text-[#1e2816]' : 'text-slate-300'
+                    }`}
+                  >
                     {rule.rankedEligible ? 'Ranked' : 'Practice'}
                   </span>
                 </div>
-                <h2 className={`text-base font-bold ${isGameboy ? 'text-[#1e2816]' : 'text-slate-100 group-hover:text-white'}`}>
+                <h2
+                  className={`text-sm sm:text-base font-bold leading-snug ${
+                    isGameboy ? 'text-[#1e2816]' : 'text-white'
+                  }`}
+                >
                   {rule.label}
                 </h2>
-                <p className={`text-xs mt-1 leading-relaxed ${isGameboy ? 'text-[#2b3820]' : 'text-slate-400'}`}>
+                <p
+                  className={`text-[11px] sm:text-xs mt-0.5 leading-snug line-clamp-2 ${
+                    isGameboy ? 'text-[#1e2816]' : 'text-slate-300'
+                  }`}
+                >
                   {rule.objective}
                 </p>
               </div>
 
-              <div className={`pt-2.5 border-t flex items-center justify-between text-xs font-semibold ${
-                isGameboy ? 'border-[#2b3820]/30 text-[#1e2816]' : 'border-slate-800/80 text-slate-300 group-hover:text-cyan-300'
-              }`}>
-                <span>Play {rule.label}</span>
-                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+              <div
+                className={`pt-2 border-t flex items-center justify-between text-[11px] sm:text-xs font-bold ${
+                  isGameboy
+                    ? 'border-[#1e2816]/40 text-[#1e2816]'
+                    : 'border-slate-700 text-slate-100 group-hover:text-cyan-300'
+                }`}
+              >
+                <span>Play</span>
+                <ArrowRight
+                  className="w-3.5 h-3.5 sm:w-4 sm:h-4 transition-transform group-hover:translate-x-0.5"
+                  aria-hidden="true"
+                />
               </div>
             </button>
           );
         })}
       </section>
 
-      {/* Single Clean Quick Links Strip */}
-      <nav
-        aria-label="Quick links"
-        className="flex flex-wrap items-center justify-center gap-2 pt-1"
-      >
+      {/* High-Contrast Quick Links Strip (44px+ hitboxes, visible without scrolling) */}
+      <nav aria-label="Quick links" className="flex flex-wrap items-center justify-center gap-2">
         <button
           type="button"
           onClick={() => {
             soundEngine.playButtonClick();
             onOpenLeaderboard();
           }}
-          className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-            isGameboy
-              ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816] hover:bg-[#7b855d]'
-              : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
-          }`}
+          className={quickLinkBase}
         >
-          <Trophy className="w-3.5 h-3.5 text-amber-400" />
+          <Trophy
+            className={`w-4 h-4 ${isGameboy ? 'text-[#1e2816]' : 'text-amber-300'}`}
+            aria-hidden="true"
+          />
           <span>Leaderboard</span>
         </button>
 
         {onOpenProgression && (
           <button
+            id="home-rewards-trigger"
             type="button"
             onClick={() => {
               soundEngine.playButtonClick();
               onOpenProgression('lucky_draw');
             }}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-              isGameboy
-                ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816] hover:bg-[#7b855d]'
-                : totalRewardsReady > 0
-                ? 'bg-slate-900 hover:bg-slate-800 border-amber-500/40 text-amber-200'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
-            }`}
+            className={
+              !isGameboy && totalRewardsReady > 0
+                ? 'min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/70 text-amber-200'
+                : quickLinkBase
+            }
           >
-            <Gift className="w-3.5 h-3.5 text-amber-400" />
+            <Gift
+              className={`w-4 h-4 ${isGameboy ? 'text-[#1e2816]' : 'text-amber-300'}`}
+              aria-hidden="true"
+            />
             <span>
               Rewards Hub{totalRewardsReady > 0 ? ` (${totalRewardsReady})` : ''}
             </span>
@@ -318,13 +365,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             soundEngine.playButtonClick();
             onOpenDailyChallenge();
           }}
-          className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-            isGameboy
-              ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816] hover:bg-[#7b855d]'
-              : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
-          }`}
+          className={quickLinkBase}
         >
-          <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+          <Calendar
+            className={`w-4 h-4 ${isGameboy ? 'text-[#1e2816]' : 'text-cyan-300'}`}
+            aria-hidden="true"
+          />
           <span>{dailyChallenge.completed ? 'Daily Goal Done' : 'Daily Challenge'}</span>
         </button>
 
@@ -334,13 +380,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             soundEngine.playButtonClick();
             onOpenProfile();
           }}
-          className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-            isGameboy
-              ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816] hover:bg-[#7b855d]'
-              : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
-          }`}
+          className={quickLinkBase}
         >
-          <User className="w-3.5 h-3.5 text-slate-400" />
+          <User className="w-4 h-4" aria-hidden="true" />
           <span>Profile</span>
         </button>
 
@@ -350,13 +392,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             soundEngine.playButtonClick();
             onOpenHowToPlay();
           }}
-          className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-            isGameboy
-              ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816] hover:bg-[#7b855d]'
-              : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
-          }`}
+          className={quickLinkBase}
         >
-          <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
+          <HelpCircle className="w-4 h-4" aria-hidden="true" />
           <span>How to Play</span>
         </button>
 
@@ -367,13 +405,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               soundEngine.playButtonClick();
               onOpenFeedback();
             }}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-              isGameboy
-                ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816] hover:bg-[#7b855d]'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
-            }`}
+            className={quickLinkBase}
           >
-            <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
+            <MessageSquare
+              className={`w-4 h-4 ${isGameboy ? 'text-[#1e2816]' : 'text-cyan-300'}`}
+              aria-hidden="true"
+            />
             <span>Feedback</span>
           </button>
         )}
@@ -385,13 +422,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               soundEngine.playButtonClick();
               onOpenTerms();
             }}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-              isGameboy
-                ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816] hover:bg-[#7b855d]'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
+            className={quickLinkBase}
           >
-            <FileText className="w-3.5 h-3.5" />
+            <FileText className="w-4 h-4" aria-hidden="true" />
             <span>Terms</span>
           </button>
         )}

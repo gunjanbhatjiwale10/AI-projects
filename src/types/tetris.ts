@@ -105,7 +105,11 @@ export interface GameSettings {
   das: number; // Delayed Auto Shift (ms)
   arr: number; // Auto Repeat Rate (ms)
   touchLayout: 'compact' | 'split' | 'classic';
+  touchControlsVisibility?: 'auto' | 'always' | 'hidden';
   gestureControls: boolean;
+  highContrast?: boolean;
+  largeText?: boolean;
+  reducedMotion?: 'system' | 'on' | 'off';
   keyBindings: {
     moveLeft: string;
     moveRight: string;

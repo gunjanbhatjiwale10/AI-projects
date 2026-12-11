@@ -5,18 +5,35 @@
     --font-arcade: 'Press Start 2P', monospace;
     --font-sans: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'Space Mono', monospace;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --focus-ring: #22d3ee;
+  }
+
+  html {
+    font-size: 100%;
+    scroll-behavior: smooth;
+  }
+
+  html[data-large-text="true"] {
+    font-size: 116%;
   }
 
   body {
     font-family: var(--font-sans);
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    user-select: none;
-    -webkit-user-select: none;
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  /* Universal high-visibility keyboard focus indicator (WCAG 2.4.7) */
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2.5px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: 6px;
   }
 }
 
@@ -26,6 +43,50 @@
 
 .font-mono-arcade {
   font-family: var(--font-mono);
+}
+
+/* Safe-area padding utilities for notched / Dynamic Island / gesture-bar devices */
+.safe-pt {
+  padding-top: max(0px, env(safe-area-inset-top, 0px));
+}
+.safe-pb {
+  padding-bottom: max(0px, env(safe-area-inset-bottom, 0px));
+}
+.safe-pl {
+  padding-left: max(0px, env(safe-area-inset-left, 0px));
+}
+.safe-pr {
+  padding-right: max(0px, env(safe-area-inset-right, 0px));
+}
+.safe-px {
+  padding-left: max(0px, env(safe-area-inset-left, 0px));
+  padding-right: max(0px, env(safe-area-inset-right, 0px));
+}
+.safe-inset {
+  padding-top: max(0px, env(safe-area-inset-top, 0px));
+  padding-bottom: max(0px, env(safe-area-inset-bottom, 0px));
+  padding-left: max(0px, env(safe-area-inset-left, 0px));
+  padding-right: max(0px, env(safe-area-inset-right, 0px));
+}
+
+/* Skip-to-content accessibility link */
+.skip-to-content {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 0.875rem;
+  background-color: #020617;
+  color: #f8fafc;
+  border: 2px solid #22d3ee;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  transition: top 0.15s ease;
+}
+.skip-to-content:focus {
+  top: max(12px, env(safe-area-inset-top, 12px));
 }
 
 /* Animations */
@@ -48,6 +109,15 @@
   0% { transform: translateY(0); }
   40% { transform: translateY(3px); }
   100% { transform: translateY(0); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-fade-in {
+  animation: fade-in 0.16s ease-out;
 }
 
 .animate-screen-shake {
@@ -80,9 +150,10 @@
 
 /* ==========================================================================
    THEME ATMOSPHERIC PAGE EFFECTS
+   Note: Decorative overlays stay subtle and NEVER darken or obscure buttons.
    ========================================================================== */
 
-/* 1. Classic Arcade Retro Mode: CRT Scanlines & Curved Coin-Op Vignette */
+/* 1. Classic Arcade Retro Mode: Subtle CRT Scanlines & Edge Glow */
 .theme-arcade-effect {
   position: relative;
   background-color: #030712;
@@ -91,21 +162,20 @@
   content: " ";
   display: block;
   position: fixed;
-  top: 0; left: 0; bottom: 0; right: 0;
-  background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.3) 50%),
-              linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.03));
-  z-index: 39;
-  background-size: 100% 3px, 6px 100%;
+  inset: 0;
+  background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.16) 50%);
+  z-index: 5;
+  background-size: 100% 4px;
   pointer-events: none;
-  opacity: 0.75;
+  opacity: 0.45;
 }
 .theme-arcade-effect::after {
   content: " ";
   display: block;
   position: fixed;
-  top: 0; left: 0; bottom: 0; right: 0;
-  background: radial-gradient(circle at center, transparent 60%, rgba(0, 0, 0, 0.7) 100%);
-  z-index: 40;
+  inset: 0;
+  background: radial-gradient(circle at center, transparent 74%, rgba(0, 0, 0, 0.32) 100%);
+  z-index: 5;
   pointer-events: none;
 }
 
@@ -132,6 +202,7 @@
 
 /* 4. Game Boy LCD */
 .theme-gameboy-effect {
+  --focus-ring: #1e2816;
   background-color: #8b956d !important;
   color: #1e2816 !important;
 }
@@ -139,4 +210,78 @@
 /* 5. Cyber Neon */
 .theme-neon-effect {
   background: radial-gradient(ellipse at 50% 0%, #082f49 0%, #030712 65%, #020617 100%) fixed !important;
+}
+
+/* ==========================================================================
+   ACCESSIBILITY MODES (WCAG 2.1 AA / AAA)
+   ========================================================================== */
+
+/* High-Contrast Mode: Crisp black/white surfaces, 2px borders, yellow focus */
+html[data-high-contrast="true"] {
+  --focus-ring: #facc15;
+}
+
+html[data-high-contrast="true"] body,
+html[data-high-contrast="true"] .theme-arcade-effect,
+html[data-high-contrast="true"] .theme-midnight-effect,
+html[data-high-contrast="true"] .theme-minimal-effect,
+html[data-high-contrast="true"] .theme-neon-effect,
+html[data-high-contrast="true"] .theme-gameboy-effect {
+  background: #000000 !important;
+  background-image: none !important;
+  color: #ffffff !important;
+}
+
+html[data-high-contrast="true"] .theme-arcade-effect::before,
+html[data-high-contrast="true"] .theme-arcade-effect::after,
+html[data-high-contrast="true"] .theme-midnight-effect::before {
+  display: none !important;
+}
+
+html[data-high-contrast="true"] header,
+html[data-high-contrast="true"] footer,
+html[data-high-contrast="true"] [role="dialog"],
+html[data-high-contrast="true"] nav[aria-label="Mobile menu"] {
+  background-color: #050505 !important;
+  border-color: #ffffff !important;
+  color: #ffffff !important;
+  backdrop-filter: none !important;
+}
+
+html[data-high-contrast="true"] button,
+html[data-high-contrast="true"] a[role="button"] {
+  border-width: 2px !important;
+  border-color: #e2e8f0 !important;
+}
+
+html[data-high-contrast="true"] .text-slate-400,
+html[data-high-contrast="true"] .text-slate-500,
+html[data-high-contrast="true"] .text-slate-300 {
+  color: #f8fafc !important;
+}
+
+html[data-high-contrast="true"] .border-slate-800,
+html[data-high-contrast="true"] .border-slate-700 {
+  border-color: #cbd5e1 !important;
+}
+
+/* Reduced Motion Mode (manual override or OS preference) */
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) *,
+  html:not([data-reduced-motion="false"]) *::before,
+  html:not([data-reduced-motion="false"]) *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
