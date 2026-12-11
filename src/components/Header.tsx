@@ -5,7 +5,7 @@
 import React from 'react';
 import { GameMode, GameStatus, ThemeId, UserProfile } from '../types/tetris';
 import { AuthUser } from '../types/auth';
-import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw, Smartphone, User, Share2, LogIn, LogOut, Home, Calendar } from 'lucide-react';
+import { Volume2, VolumeX, Music, Trophy, Settings, HelpCircle, Pause, Play, RotateCcw, Smartphone, Share2, LogIn, LogOut, Calendar, MessageSquare, ShieldCheck } from 'lucide-react';
 import { soundEngine } from '../utils/soundEngine';
 import { getProviderDisplayLabel } from '../utils/auth';
 import { PixelAvatar } from './PixelAvatar';
@@ -33,6 +33,9 @@ interface HeaderProps {
   onGoHome?: () => void;
   onOpenDailyChallenge?: () => void;
   isDailyChallengeCompleted?: boolean;
+  onOpenFeedback?: () => void;
+  isAdmin?: boolean;
+  onOpenAdmin?: () => void;
   theme: ThemeId;
 }
 
@@ -59,6 +62,9 @@ export const Header: React.FC<HeaderProps> = ({
   onGoHome,
   onOpenDailyChallenge,
   isDailyChallengeCompleted,
+  onOpenFeedback,
+  isAdmin = false,
+  onOpenAdmin,
   theme,
 }) => {
   const isPlaying = gameStatus === 'playing';
@@ -305,19 +311,50 @@ export const Header: React.FC<HeaderProps> = ({
                 onOpenDailyChallenge();
               }}
               title="Today's 24-Hour Daily Challenge & Badges"
-              className={`px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+              className={`px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 isDailyChallengeCompleted
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
-                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 animate-pulse'
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25'
               }`}
             >
               <Calendar className="w-4 h-4 text-amber-400" />
               <span className="hidden sm:inline">Daily Goal</span>
-              {isDailyChallengeCompleted ? (
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              ) : (
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-              )}
+            </button>
+          )}
+
+          {/* Quick Feedback Trigger */}
+          {onOpenFeedback && (
+            <button
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onOpenFeedback();
+              }}
+              title="Send Feedback"
+              aria-label="Send Feedback"
+              className={`px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                isGameboy
+                  ? 'hover:bg-[#8b956d] text-[#1e2816]'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4 text-cyan-400" />
+              <span className="hidden md:inline">Feedback</span>
+            </button>
+          )}
+
+          {/* Admin Operations Trigger (Strictly visible only to server-verified admin operators) */}
+          {isAdmin && onOpenAdmin && (
+            <button
+              onClick={() => {
+                soundEngine.playButtonClick();
+                onOpenAdmin();
+              }}
+              title="Open Admin Operations Console"
+              aria-label="Open Admin Operations Console"
+              className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 transition-colors cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4 text-cyan-400" />
+              <span>Admin</span>
             </button>
           )}
 
@@ -328,7 +365,7 @@ export const Header: React.FC<HeaderProps> = ({
               onOpenLeaderboard();
             }}
             title="High Score Leaderboard"
-            className={`px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+            className={`px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
               isGameboy
                 ? 'bg-[#2b3820] text-[#9ba87b] hover:bg-[#1e2816]'
                 : 'bg-amber-500/10 text-amber-400 border border-amber-500/30 hover:bg-amber-500/20'

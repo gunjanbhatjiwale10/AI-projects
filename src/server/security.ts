@@ -496,20 +496,47 @@ export function requireVerifiedAccount(
   return next();
 }
 
+const DEFAULT_OWNER_ADMIN_EMAIL = 'gunjan.bhatjiwale@gmail.com';
+
 /**
- * TR-006 / Section 41: Privileged operator guard backed by Firebase custom claims
- * (`admin === true` or `role === 'admin'`). Never uses hard-coded administrator emails.
+ * Evaluates whether a cryptographically verified Firebase ID token belongs to an authorized
+ * Admin Operator. Requires `email_verified === true` and EITHER:
+ * - Firebase custom claims (`admin === true` or `role === 'admin'`), OR
+ * - Verified email matching the server-side `ADMIN_EMAILS` allowlist (defaults to app owner).
+ */
+export function isAdminOperatorUser(
+  user?: DecodedIdToken,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  if (!user?.uid || user.email_verified !== true) {
+    return false;
+  }
+  const claimed = user as DecodedIdToken & { admin?: boolean; role?: string };
+  if (claimed.admin === true || claimed.role === 'admin') {
+    return true;
+  }
+  const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
+  if (!email) return false;
+
+  const configured = (env.ADMIN_EMAILS || DEFAULT_OWNER_ADMIN_EMAIL)
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  return configured.includes(email);
+}
+
+/**
+ * TR-006 / Section 41: Privileged operator guard backed by verified Firebase ID token
+ * claims or server-configured verified admin email allowlist.
  */
 export function requireAdminOperator(
   req: AuthRequest,
   res: Response,
   next: NextFunction
 ) {
-  const user = req.user as (DecodedIdToken & { admin?: boolean; role?: string }) | undefined;
-  const isAdmin = Boolean(user?.uid && (user.admin === true || user.role === 'admin'));
-  if (!isAdmin) {
+  if (!isAdminOperatorUser(req.user)) {
     auditSecurityEvent('admin_operator_denied', {
-      uid: user?.uid,
+      uid: req.user?.uid,
       path: req.path,
     });
     return res.status(403).json({

@@ -64,6 +64,8 @@ export const NETLIFY_PERSISTED_STORE_FILES = [
   'blocato-arcade-liveops-store.json',
   'blocato-arcade-official-leaderboard.json',
   'blocato-offline-entitlements.json',
+  'blocato-arcade-celebrations-store.json',
+  'blocato-arcade-feedback-store.json',
 ] as const;
 
 export type NetlifyPersistedStoreFile = (typeof NETLIFY_PERSISTED_STORE_FILES)[number];

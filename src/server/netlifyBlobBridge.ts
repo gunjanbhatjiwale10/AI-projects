@@ -58,6 +58,8 @@ const PROGRESSION_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-progre
 const LIVEOPS_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-liveops-store.json';
 const LEADERBOARD_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-official-leaderboard.json';
 const OFFLINE_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-offline-entitlements.json';
+const CELEBRATIONS_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-celebrations-store.json';
+const FEEDBACK_STORE_FILE: NetlifyPersistedStoreFile = 'blocato-arcade-feedback-store.json';
 
 function sha256(content: string): string {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
@@ -163,6 +165,18 @@ export function resolveStoreFilesForApiPath(
 
   if (normalized.startsWith('/api/offline')) {
     return [OFFLINE_STORE_FILE, LIVEOPS_STORE_FILE, WALLET_STORE_FILE, PROGRESSION_STORE_FILE];
+  }
+
+  if (normalized === '/api/admin/me') {
+    return [];
+  }
+
+  if (normalized.startsWith('/api/celebrations') || normalized.startsWith('/api/admin/celebrations')) {
+    return [CELEBRATIONS_STORE_FILE];
+  }
+
+  if (normalized.startsWith('/api/feedback') || normalized.startsWith('/api/admin/feedback')) {
+    return [FEEDBACK_STORE_FILE];
   }
 
   return NETLIFY_PERSISTED_STORE_FILES;

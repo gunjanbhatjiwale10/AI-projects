@@ -61,6 +61,8 @@ import {
 import { syncQueue, type SyncStatusSnapshot } from './sync/syncQueue';
 import {
   claimGameCoinReward,
+  fetchActiveCelebrations,
+  fetchAdminMe,
   fetchCoinWalletWithStatus,
   fetchLiveOpsSnapshotWithStatus,
   fetchProgression,
@@ -70,6 +72,7 @@ import {
   sendTelemetryEvent,
   startCompetitiveSession,
   type ActiveCompetitiveSession,
+  type ClientCelebrationBroadcast,
   type ClientCoinRewardResponse,
   type ClientLiveOpsSnapshot,
   type ClientMilestoneStatus,
@@ -137,6 +140,8 @@ import {
   ProgressionHubModal,
   type ProgressionTab,
 } from './components/ProgressionHubModal';
+import { FeedbackModal } from './components/FeedbackModal';
+import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { Home, SlidersHorizontal, Pause, Play, RotateCcw } from 'lucide-react';
 import { getDailyChallenge, recordChallengeProgress } from './utils/dailyChallenge';
 import { DailyChallenge, Badge } from './types/challenge';
@@ -255,6 +260,25 @@ export default function App() {
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isInstallOpen, setIsInstallOpen] = useState(false);
   const [isGameDetailsOpen, setIsGameDetailsOpen] = useState(false);
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [isAdminUser, setIsAdminUser] = useState(false);
+  const [adminEmail, setAdminEmail] = useState<string | null>(null);
+  const [activeCelebrations, setActiveCelebrations] = useState<ClientCelebrationBroadcast[]>([]);
+  const [dismissedCelebrationIds, setDismissedCelebrationIds] = useState<string[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('blocato_dismissed_celebrations_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === 'string');
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return [];
+  });
   const [lastSavedScoreId, setLastSavedScoreId] = useState<string | undefined>();
   const [leaderboardRefreshToken, setLeaderboardRefreshToken] = useState<number>(0);
 
@@ -386,13 +410,17 @@ export default function App() {
     return localScores.length > 0 || hasCustomProfile;
   }, []);
 
+  const economyRefreshInFlightRef = useRef<Promise<void> | null>(null);
+
   /**
    * FIX-005 / FIX-006 / AT-UI-004 / AT-LO-003:
-   * Refreshes wallet, progression, and Live Ops while strictly preserving the last confirmed
-   * wallet balance with a stale indicator on failure (never resetting to zero) and exposing
-   * recoverable Live Ops API/corruption errors cleanly in the hub.
+   * Coalesced economy refresh that preserves the last confirmed wallet balance on failure
+   * and avoids duplicate concurrent HTTP bursts on Game Over or focus transitions.
    */
   const refreshAccountEconomySnapshots = useCallback(async () => {
+    if (economyRefreshInFlightRef.current) {
+      return economyRefreshInFlightRef.current;
+    }
     if (!currentUserRef.current) {
       setLiveOpsLoadState('unauthenticated');
       setLiveOpsLoadError(null);
@@ -403,36 +431,55 @@ export default function App() {
       setLiveOpsLoadError('Verify your account email address to access Daily Rewards and Gold Coins.');
       return;
     }
-    setLiveOpsLoadState('loading');
-    const [walletRes, prog, liveOpsRes] = await Promise.all([
-      fetchCoinWalletWithStatus(),
-      fetchProgression(),
-      fetchLiveOpsSnapshotWithStatus(),
-    ]);
 
-    if (walletRes.ok && walletRes.wallet) {
-      setWalletBalance(walletRes.wallet.balance);
-      setWalletReviveCost(walletRes.wallet.reviveCostCoins);
-      setWalletMilestones(walletRes.wallet.milestones || []);
-      setPendingSettlementCount(walletRes.wallet.pendingSettlementCount ?? 0);
-      setWalletStale(false);
-    } else {
-      // AT-UI-004: Keep last confirmed balance visible with stale/offline indicator; never reset to 0
-      setWalletStale(true);
-    }
+    const run = (async () => {
+      const prevUnlockedIds = new Set(
+        (progressionRef.current?.achievements ?? [])
+          .filter((a) => a.unlocked)
+          .map((a) => a.id)
+      );
+      setLiveOpsLoadState((prev) => (prev === 'loaded' || prev === 'already_claimed' ? prev : 'loading'));
+      const [walletRes, prog, liveOpsRes] = await Promise.all([
+        fetchCoinWalletWithStatus(),
+        fetchProgression(),
+        fetchLiveOpsSnapshotWithStatus(),
+      ]);
 
-    if (prog) {
-      setProgressionSnapshot(prog);
-    }
+      if (walletRes.ok && walletRes.wallet) {
+        setWalletBalance(walletRes.wallet.balance);
+        setWalletReviveCost(walletRes.wallet.reviveCostCoins);
+        setWalletMilestones(walletRes.wallet.milestones || []);
+        setPendingSettlementCount(walletRes.wallet.pendingSettlementCount ?? 0);
+        setWalletStale(false);
+      } else {
+        setWalletStale(true);
+      }
 
-    setLiveOpsLoadState(liveOpsRes.state);
-    if (liveOpsRes.ok && liveOpsRes.snapshot) {
-      setLiveOpsSnapshot(liveOpsRes.snapshot);
-      setLiveOpsLoadError(null);
-    } else {
-      // AT-LO-003 / AT-LO-004 / DEV-095: Expose recoverable error instead of false zero progress
-      setLiveOpsLoadError(liveOpsRes.error || null);
-    }
+      if (prog) {
+        setProgressionSnapshot(prog);
+        if (prevUnlockedIds.size > 0) {
+          const freshUnlocked = prog.achievements.filter(
+            (a) => a.unlocked && !prevUnlockedIds.has(a.id)
+          );
+          if (freshUnlocked.length > 0) {
+            setNewlyUnlockedAchievements(freshUnlocked);
+          }
+        }
+      }
+
+      setLiveOpsLoadState(liveOpsRes.state);
+      if (liveOpsRes.ok && liveOpsRes.snapshot) {
+        setLiveOpsSnapshot(liveOpsRes.snapshot);
+        setLiveOpsLoadError(null);
+      } else {
+        setLiveOpsLoadError(liveOpsRes.error || null);
+      }
+    })();
+
+    economyRefreshInFlightRef.current = run.finally(() => {
+      economyRefreshInFlightRef.current = null;
+    });
+    return economyRefreshInFlightRef.current;
   }, []);
 
   /**
@@ -514,6 +561,16 @@ export default function App() {
         setIsAuthMandatory(false);
         if (user.emailVerified) {
           void syncQueue.flush();
+          // Verify admin operator eligibility strictly on the server
+          void fetchAdminMe()
+            .then((res) => {
+              setIsAdminUser(res.ok && res.isAdmin);
+              setAdminEmail(res.ok && res.isAdmin ? res.email : null);
+            })
+            .catch(() => {
+              setIsAdminUser(false);
+              setAdminEmail(null);
+            });
           // FIX-002 / AT-RWD-013 / AT-RWD-014: Reconcile any server-pending settlements on launch/sign-in
           void reconcileRewardSettlementApi()
             .then(() => refreshAccountEconomySnapshots())
@@ -526,6 +583,9 @@ export default function App() {
               }
             })
             .catch(() => {});
+        } else {
+          setIsAdminUser(false);
+          setAdminEmail(null);
         }
         if (shouldOfferGuestMigration(needsGuestMigrationPrompt)) {
           migrationPromptShownRef.current = true;
@@ -534,6 +594,9 @@ export default function App() {
       } else {
         migrationPromptShownRef.current = false;
         prefetchedSessionRef.current = null;
+        setIsAdminUser(false);
+        setAdminEmail(null);
+        setIsAdminOpen(false);
         setWalletBalance(null);
         setWalletStale(false);
         setWalletMilestones([]);
@@ -554,9 +617,60 @@ export default function App() {
     };
   }, [refreshAccountEconomySnapshots, shouldOfferGuestMigration]);
 
+  // Fetch competitive Admin Celebration Pushes strictly on Home Screen & Game Over (never during active play)
+  const refreshActiveCelebrations = useCallback(async () => {
+    const res = await fetchActiveCelebrations();
+    if (res.ok) {
+      setActiveCelebrations(res.celebrations);
+    }
+  }, []);
+
+  useEffect(() => {
+    const showCelebrationsHere =
+      currentView === 'home' || gameStatus === 'gameover' || gameStatus === 'victory';
+    if (!showCelebrationsHere) return;
+    void refreshActiveCelebrations();
+    const interval = window.setInterval(() => {
+      void refreshActiveCelebrations();
+    }, 60 * 1000);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [currentView, gameStatus, refreshActiveCelebrations]);
+
+  const handleDismissCelebration = useCallback((id: string) => {
+    setDismissedCelebrationIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id].slice(-40);
+      try {
+        localStorage.setItem('blocato_dismissed_celebrations_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const visibleCelebration = React.useMemo(() => {
+    const now = Date.now();
+    return (
+      activeCelebrations.find(
+        (b) => b.active && b.expiresAtMs > now && !dismissedCelebrationIds.includes(b.id)
+      ) || null
+    );
+  }, [activeCelebrations, dismissedCelebrationIds]);
+
   // Android hardware Back button: close active modal, pause active game, or return Home before minimizing
   useEffect(() => {
     return registerNativeBackButtonHandler(() => {
+      if (isAdminOpen) {
+        setIsAdminOpen(false);
+        return true;
+      }
+      if (isFeedbackOpen) {
+        setIsFeedbackOpen(false);
+        return true;
+      }
       if (selectedCricketMatch) {
         setSelectedCricketMatch(null);
         return true;
@@ -620,6 +734,8 @@ export default function App() {
       return false;
     });
   }, [
+    isAdminOpen,
+    isFeedbackOpen,
     selectedCricketMatch,
     isGameDetailsOpen,
     isShareOpen,
@@ -1250,12 +1366,6 @@ export default function App() {
       const session = activeSessionRef.current;
       const mode = gameModeRef.current;
 
-      const prevUnlockedIds = new Set(
-        (progressionRef.current?.achievements ?? [])
-          .filter((a) => a.unlocked)
-          .map((a) => a.id)
-      );
-
       void syncQueue
         .enqueueScoreSubmission({
           localScoreId,
@@ -1280,41 +1390,11 @@ export default function App() {
         })
         .then(() => {
           setLeaderboardRefreshToken((n) => n + 1);
-          return Promise.all([
-            fetchProgression(),
-            fetchLiveOpsSnapshotWithStatus(),
-            fetchCoinWalletWithStatus(),
-          ]);
-        })
-        .then(([updatedProg, updatedLiveOpsRes, updatedWalletRes]) => {
-          if (updatedProg) {
-            setProgressionSnapshot(updatedProg);
-            const freshUnlocked = updatedProg.achievements.filter(
-              (a) => a.unlocked && !prevUnlockedIds.has(a.id)
-            );
-            if (freshUnlocked.length > 0) {
-              setNewlyUnlockedAchievements(freshUnlocked);
-            }
-          }
-          setLiveOpsLoadState(updatedLiveOpsRes.state);
-          if (updatedLiveOpsRes.ok && updatedLiveOpsRes.snapshot) {
-            setLiveOpsSnapshot(updatedLiveOpsRes.snapshot);
-            setLiveOpsLoadError(null);
-          } else {
-            setLiveOpsLoadError(updatedLiveOpsRes.error || null);
-          }
-          if (updatedWalletRes.ok && updatedWalletRes.wallet) {
-            setWalletBalance(updatedWalletRes.wallet.balance);
-            setWalletMilestones(updatedWalletRes.wallet.milestones || []);
-            setPendingSettlementCount(updatedWalletRes.wallet.pendingSettlementCount ?? 0);
-            setWalletStale(false);
-          } else {
-            setWalletStale(true);
-          }
+          return refreshAccountEconomySnapshots();
         })
         .catch(() => {});
     },
-    []
+    [refreshAccountEconomySnapshots]
   );
 
   // Finalize and persist local + server-verified score once (called immediately when revive is unavailable,
@@ -2158,6 +2238,9 @@ export default function App() {
             onGoHome={() => setCurrentView('home')}
             onOpenDailyChallenge={() => setIsChallengeOpen(true)}
             isDailyChallengeCompleted={dailyChallenge.completed}
+            onOpenFeedback={() => setIsFeedbackOpen(true)}
+            isAdmin={isAdminUser}
+            onOpenAdmin={() => setIsAdminOpen(true)}
             theme={settings.theme}
           />
 
@@ -2168,6 +2251,7 @@ export default function App() {
             onOpenProfile={() => setIsProfileOpen(true)}
             onOpenHowToPlay={() => setIsHelpOpen(true)}
             onOpenTerms={() => setIsTermsOpen(true)}
+            onOpenFeedback={() => setIsFeedbackOpen(true)}
             onOpenAuth={() => {
               setAuthMode('signup');
               setIsAuthMandatory(!currentUser && guestGamesCount >= 2);
@@ -2186,17 +2270,13 @@ export default function App() {
             onOpenProgression={openProgressionHub}
             claimableProgressionCount={claimableProgressionCount}
             liveOpsSummary={homeLiveOpsSummary}
+            activeCelebration={visibleCelebration}
+            onDismissCelebration={handleDismissCelebration}
+            soundEnabled={settings.soundEnabled}
           />
 
           <footer className="w-full text-center px-4 py-3 text-[10px] font-mono text-slate-500 border-t border-slate-800/40 bg-slate-950/90">
-            BLOCATO<span className="text-amber-500/80">®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved. Line wipe multipliers: 1L 1x · 2L 2x · 3L 3x · 4L 4x
-            {!syncStatus.online
-              ? ` · Offline${syncStatus.pendingCount > 0 ? ` (${syncStatus.pendingCount} queued)` : ''}`
-              : syncStatus.syncing
-              ? ' · Syncing'
-              : syncStatus.pendingCount > 0
-              ? ` · ${syncStatus.pendingCount} pending sync`
-              : ''}
+            BLOCATO<span className="text-amber-500/80">®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved.
           </footer>
         </div>
       ) : (
@@ -2680,6 +2760,14 @@ export default function App() {
           setIsAuthMandatory(true);
           setIsAuthOpen(true);
         }}
+        onOpenFeedback={() => setIsFeedbackOpen(true)}
+        activeCelebration={visibleCelebration}
+        onDismissCelebration={handleDismissCelebration}
+        onPlayCelebrationMode={(targetMode) => {
+          finalizeCurrentRunScore();
+          requestStartGame(targetMode);
+        }}
+        soundEnabled={settings.soundEnabled}
         onOpenShare={() =>
           handleOpenShare({
             playerName: userProfile.name,
@@ -2767,6 +2855,24 @@ export default function App() {
         onClose={() => setSelectedCricketMatch(null)}
         themeConfig={currentThemeConfig}
       />
+
+      <FeedbackModal
+        isOpen={isFeedbackOpen}
+        onClose={() => setIsFeedbackOpen(false)}
+        playerName={currentUser?.displayName || userProfile.name}
+        currentMode={gameMode}
+        lastScore={stats.score}
+        themeConfig={currentThemeConfig}
+      />
+
+      {isAdminUser && (
+        <AdminDashboardModal
+          isOpen={isAdminOpen}
+          onClose={() => setIsAdminOpen(false)}
+          adminEmail={adminEmail}
+          onCelebrationsChanged={() => void refreshActiveCelebrations()}
+        />
+      )}
     </div>
   );
 }

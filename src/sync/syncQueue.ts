@@ -489,6 +489,9 @@ export class SyncQueueManager {
   private autoRecoveredSignature: string | null = null;
   private retryTimer: number | null = null;
   private initialized = false;
+  private probeInFlight: Promise<void> | null = null;
+  private lastProbeSuccessAtMs = 0;
+  private static readonly PROBE_CACHE_TTL_MS = 60_000;
   private status: SyncStatusSnapshot = (() => {
     const initialFailures = loadPermanentFailuresSync();
     const initialOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -530,11 +533,13 @@ export class SyncQueueManager {
     this.initialized = true;
 
     window.addEventListener('online', () => {
+      this.lastProbeSuccessAtMs = 0;
       this.updateStatus({ online: true, lastError: null });
-      void this.probeAndMaybeAutoFlush();
+      void this.probeAndMaybeAutoFlush({ forceProbe: true });
     });
 
     window.addEventListener('offline', () => {
+      this.lastProbeSuccessAtMs = 0;
       this.updateStatus({ online: false, apiReachable: false });
     });
 
@@ -704,28 +709,61 @@ export class SyncQueueManager {
     }
   }
 
-  private async probeAndMaybeAutoFlush(): Promise<void> {
-    const health = await fetchServerHealthDiagnostics();
-    const reachable = health.ok;
-    let serverBuildId = health.buildId ?? this.status.serverBuildId;
-    let apiVersionMismatch: string | null = null;
-    if (reachable) {
-      const parity = await checkBackendDeploymentParity();
-      serverBuildId = parity.serverBuildId ?? serverBuildId;
-      if (parity.ok && !parity.compatible) {
-        apiVersionMismatch = parity.mismatchReason || 'Frontend/backend API version mismatch.';
+  private probeAndMaybeAutoFlush(options?: { forceProbe?: boolean }): Promise<void> {
+    if (this.probeInFlight) {
+      return this.probeInFlight;
+    }
+
+    const run = async () => {
+      const nowMs = Date.now();
+      const cacheFresh =
+        !options?.forceProbe &&
+        this.lastProbeSuccessAtMs > 0 &&
+        nowMs - this.lastProbeSuccessAtMs < SyncQueueManager.PROBE_CACHE_TTL_MS &&
+        this.status.apiReachable &&
+        !this.status.apiVersionMismatch;
+
+      let reachable = this.status.apiReachable;
+      let apiVersionMismatch = this.status.apiVersionMismatch;
+
+      if (!cacheFresh) {
+        const health = await fetchServerHealthDiagnostics();
+        reachable = health.ok;
+        let serverBuildId = health.buildId ?? this.status.serverBuildId;
+        apiVersionMismatch = null;
+        if (reachable) {
+          const parity = await checkBackendDeploymentParity();
+          serverBuildId = parity.serverBuildId ?? serverBuildId;
+          if (parity.ok && !parity.compatible) {
+            apiVersionMismatch = parity.mismatchReason || 'Frontend/backend API version mismatch.';
+          } else {
+            this.lastProbeSuccessAtMs = Date.now();
+          }
+        } else {
+          this.lastProbeSuccessAtMs = 0;
+        }
+        this.updateStatus({
+          apiReachable: reachable,
+          serverHealth: health,
+          serverBuildId,
+          apiVersionMismatch,
+        });
       }
-    }
-    this.updateStatus({
-      apiReachable: reachable,
-      serverHealth: health,
-      serverBuildId,
-      apiVersionMismatch,
+
+      if (reachable && !apiVersionMismatch && this.status.autoSyncEnabled) {
+        if (this.status.pendingCount > 0) {
+          await this.flush({ manual: false });
+        }
+        if (this.status.permanentFailures.length > 0) {
+          await this.maybeAutoRecoverPermanentFailures();
+        }
+      }
+    };
+
+    this.probeInFlight = run().finally(() => {
+      this.probeInFlight = null;
     });
-    if (reachable && !apiVersionMismatch && this.status.autoSyncEnabled) {
-      await this.flush({ manual: false });
-      await this.maybeAutoRecoverPermanentFailures();
-    }
+    return this.probeInFlight;
   }
 
   subscribe(listener: SyncListener): () => void {

@@ -11,12 +11,14 @@ import type { Badge } from '../types/challenge';
 import { getSavedPlayerName, setSavedPlayerName, checkIsHighScore } from '../utils/leaderboard';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
 import type {
+  ClientCelebrationBroadcast,
   ClientCoinRewardResponse,
   ClientMilestoneStatus,
   ClientRewardSettlementSummary,
 } from '../services/cloudService';
 import type { AchievementProgressView } from '../server/progressionStore';
 import type { ProgressionTab } from './ProgressionHubModal';
+import { CelebrationBanner } from './CelebrationBanner';
 import {
   Trophy,
   RotateCcw,
@@ -32,6 +34,7 @@ import {
   AlertCircle,
   Loader2,
   RefreshCw,
+  MessageSquare,
 } from 'lucide-react';
 import { ThemeConfig } from '../utils/themes';
 import { PixelAvatar } from './PixelAvatar';
@@ -71,6 +74,11 @@ interface GameOverModalProps {
   onOpenShare?: () => void;
   isGuestLimitReached?: boolean;
   onOpenAuth?: () => void;
+  onOpenFeedback?: () => void;
+  activeCelebration?: ClientCelebrationBroadcast | null;
+  onDismissCelebration?: (id: string) => void;
+  onPlayCelebrationMode?: (mode: GameMode) => void;
+  soundEnabled?: boolean;
 }
 
 export const GameOverModal: React.FC<GameOverModalProps> = ({
@@ -108,6 +116,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onOpenShare,
   isGuestLimitReached = false,
   onOpenAuth,
+  onOpenFeedback,
+  activeCelebration = null,
+  onDismissCelebration,
+  onPlayCelebrationMode,
+  soundEnabled = true,
 }) => {
   const [playerName, setPlayerName] = useState(() => userProfile?.name || getSavedPlayerName());
   const [isNewHigh, setIsNewHigh] = useState(false);
@@ -202,6 +215,19 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             : 'bg-slate-900 border-slate-800 text-slate-100'
         }`}
       >
+        {/* Competitive Admin Celebration Push Banner (compact) */}
+        {activeCelebration && onDismissCelebration && (
+          <div className="w-full mb-3">
+            <CelebrationBanner
+              celebration={activeCelebration}
+              compact={true}
+              soundEnabled={soundEnabled}
+              onPlayMode={onPlayCelebrationMode}
+              onDismiss={onDismissCelebration}
+            />
+          </div>
+        )}
+
         {/* Banner & Mode Outcome */}
         <div className="mb-1.5">
           {isVictory ? (
@@ -699,6 +725,17 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               </button>
             )}
           </div>
+
+          {onOpenFeedback && (
+            <button
+              type="button"
+              onClick={onOpenFeedback}
+              className="w-full py-2 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 bg-slate-950/70 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Send Feedback</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

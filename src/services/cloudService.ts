@@ -2653,3 +2653,394 @@ export async function fetchMyCloudScores(): Promise<ScoreEntry[]> {
     handleFirestoreError(error, OperationType.LIST, `scores?userId=${fbUser.uid}`);
   }
 }
+
+// ============================================================================
+// Competitive Celebration Pushes, Player Feedback & Admin Operations Client API
+// ============================================================================
+
+export type ClientCelebrationStyle = 'gold' | 'cyan' | 'emerald';
+
+export interface ClientCelebrationBroadcast {
+  id: string;
+  title: string;
+  message: string;
+  highlightPlayerName?: string;
+  highlightScore?: number;
+  mode?: GameMode;
+  style: ClientCelebrationStyle;
+  active: boolean;
+  createdAtMs: number;
+  expiresAtMs: number;
+  createdBy: string;
+}
+
+export type ClientFeedbackCategory = 'gameplay' | 'bug' | 'idea' | 'rewards' | 'other';
+export type ClientFeedbackStatus = 'new' | 'reviewed' | 'resolved';
+
+export interface ClientPlayerFeedbackEntry {
+  id: string;
+  userId: string | null;
+  playerName: string;
+  rating: number;
+  category: ClientFeedbackCategory;
+  message: string;
+  mode?: GameMode;
+  lastScore?: number;
+  status: ClientFeedbackStatus;
+  adminNote?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ClientAdminPlayerSummary {
+  userKey: string;
+  displayName: string;
+  bestScore: number;
+  bestMode: GameMode | null;
+  verifiedGames: number;
+  sessionsStarted: number;
+  coinBalance: number;
+  lastActiveMs: number;
+}
+
+export interface ClientAdminGlobalOverview {
+  generatedAtIso: string;
+  totalUniqueUsers: number;
+  activeUsers24h: number;
+  activeUsers7d: number;
+  totalSessionsStarted: number;
+  totalVerifiedScores: number;
+  totalGoldCoinsInCirculation: number;
+  activeCelebrationsCount: number;
+  totalFeedbackCount: number;
+  unreadFeedbackCount: number;
+  modeBreakdown: {
+    marathon: number;
+    sprint: number;
+    ultra: number;
+  };
+  recentPlayers: ClientAdminPlayerSummary[];
+}
+
+export interface ClientAdminOverviewResponse {
+  ok: boolean;
+  overview?: ClientAdminGlobalOverview;
+  health?: {
+    ok: boolean;
+    status: string;
+    service: string;
+    apiVersion: string;
+    buildId: string;
+    uptimeSec: number;
+    counters: Record<string, number>;
+    storage?: {
+      runtime?: string;
+      durableStorageActive?: boolean;
+      netlifyBlobsAvailable?: boolean;
+    };
+  };
+  usage?: Record<string, unknown>;
+  reconciliation?: {
+    checkedAtIso?: string;
+    totalSettlements?: number;
+    pendingSettlements?: number;
+    creditedSettlements?: number;
+    failedSettlements?: number;
+    invariantViolations?: number;
+  };
+  error?: string;
+}
+
+export async function fetchActiveCelebrations(): Promise<{
+  ok: boolean;
+  celebrations: ClientCelebrationBroadcast[];
+}> {
+  const endpoint = resolveApiUrl('/api/celebrations/active');
+  if (!endpoint) return { ok: false, celebrations: [] };
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    const { parsed } = await parseJsonResponseSafely<{
+      ok?: boolean;
+      celebrations?: ClientCelebrationBroadcast[];
+    }>(res);
+    if (!res.ok || !parsed?.ok || !Array.isArray(parsed.celebrations)) {
+      return { ok: false, celebrations: [] };
+    }
+    return { ok: true, celebrations: parsed.celebrations };
+  } catch {
+    return { ok: false, celebrations: [] };
+  }
+}
+
+export async function submitPlayerFeedback(params: {
+  rating: number;
+  category: ClientFeedbackCategory;
+  message: string;
+  playerName?: string;
+  mode?: GameMode;
+  lastScore?: number;
+}): Promise<{ ok: boolean; entry?: ClientPlayerFeedbackEntry; error?: string }> {
+  const endpoint = resolveApiUrl('/api/feedback');
+  if (!endpoint) return { ok: false, error: 'Feedback service is offline right now.' };
+  const token = await getActiveIdToken().catch(() => null);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const { parsed } = await parseJsonResponseSafely<{
+      ok?: boolean;
+      entry?: ClientPlayerFeedbackEntry;
+      error?: string;
+    }>(res);
+    if (!res.ok || !parsed?.ok) {
+      return { ok: false, error: parsed?.error || `Unable to send feedback (HTTP ${res.status}).` };
+    }
+    return { ok: true, entry: parsed.entry };
+  } catch {
+    return { ok: false, error: 'Network error while sending feedback. Please try again.' };
+  }
+}
+
+export async function fetchAdminMe(): Promise<{ ok: boolean; isAdmin: boolean; email: string | null }> {
+  const endpoint = resolveApiUrl('/api/admin/me');
+  if (!endpoint) return { ok: false, isAdmin: false, email: null };
+  const token = await getActiveIdToken().catch(() => null);
+  if (!token) return { ok: false, isAdmin: false, email: null };
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const { parsed } = await parseJsonResponseSafely<{
+      ok?: boolean;
+      isAdmin?: boolean;
+      email?: string | null;
+    }>(res);
+    if (!res.ok || !parsed?.ok) {
+      return { ok: false, isAdmin: false, email: null };
+    }
+    return {
+      ok: true,
+      isAdmin: Boolean(parsed.isAdmin),
+      email: parsed.email ?? null,
+    };
+  } catch {
+    return { ok: false, isAdmin: false, email: null };
+  }
+}
+
+export async function fetchAdminOverview(): Promise<ClientAdminOverviewResponse> {
+  const endpoint = resolveApiUrl('/api/admin/overview');
+  if (!endpoint) return { ok: false, error: 'Backend API unavailable.' };
+  const token = await getActiveIdToken().catch(() => null);
+  if (!token) return { ok: false, error: 'Admin sign-in required.' };
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const { parsed } = await parseJsonResponseSafely<ClientAdminOverviewResponse>(res);
+    if (!res.ok || !parsed?.ok) {
+      return { ok: false, error: parsed?.error || `Admin overview failed (HTTP ${res.status}).` };
+    }
+    return parsed;
+  } catch {
+    return { ok: false, error: 'Network error while loading admin overview.' };
+  }
+}
+
+export async function fetchAdminCelebrations(): Promise<{
+  ok: boolean;
+  broadcasts: ClientCelebrationBroadcast[];
+  error?: string;
+}> {
+  const endpoint = resolveApiUrl('/api/admin/celebrations');
+  if (!endpoint) return { ok: false, broadcasts: [], error: 'Backend API unavailable.' };
+  const token = await getActiveIdToken().catch(() => null);
+  if (!token) return { ok: false, broadcasts: [], error: 'Admin sign-in required.' };
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const { parsed } = await parseJsonResponseSafely<{
+      ok?: boolean;
+      broadcasts?: ClientCelebrationBroadcast[];
+      error?: string;
+    }>(res);
+    if (!res.ok || !parsed?.ok) {
+      return { ok: false, broadcasts: [], error: parsed?.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, broadcasts: Array.isArray(parsed.broadcasts) ? parsed.broadcasts : [] };
+  } catch {
+    return { ok: false, broadcasts: [], error: 'Network error loading broadcasts.' };
+  }
+}
+
+export async function publishAdminCelebration(params: {
+  title: string;
+  message: string;
+  highlightPlayerName?: string;
+  highlightScore?: number;
+  mode?: GameMode;
+  style?: ClientCelebrationStyle;
+  durationHours?: number;
+}): Promise<{ ok: boolean; broadcast?: ClientCelebrationBroadcast; error?: string }> {
+  const endpoint = resolveApiUrl('/api/admin/celebrations');
+  if (!endpoint) return { ok: false, error: 'Backend API unavailable.' };
+  const token = await getActiveIdToken().catch(() => null);
+  if (!token) return { ok: false, error: 'Admin sign-in required.' };
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(params),
+    });
+    const { parsed } = await parseJsonResponseSafely<{
+      ok?: boolean;
+      broadcast?: ClientCelebrationBroadcast;
+      error?: string;
+    }>(res);
+    if (!res.ok || !parsed?.ok) {
+      return { ok: false, error: parsed?.error || `Unable to publish (HTTP ${res.status}).` };
+    }
+    return { ok: true, broadcast: parsed.broadcast };
+  } catch {
+    return { ok: false, error: 'Network error publishing celebration.' };
+  }
+}
+
+export async function deleteAdminCelebration(
+  id: string,
+  hard = false
+): Promise<{ ok: boolean; error?: string }> {
+  const endpoint = resolveApiUrl(`/api/admin/celebrations/${encodeURIComponent(id)}${hard ? '?hard=true' : ''}`);
+  if (!endpoint) return { ok: false, error: 'Backend API unavailable.' };
+  const token = await getActiveIdToken().catch(() => null);
+  if (!token) return { ok: false, error: 'Admin sign-in required.' };
+  try {
+    const res = await fetch(endpoint, {
+      method: 'DELETE',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const { parsed } = await parseJsonResponseSafely<{ ok?: boolean; error?: string }>(res);
+    if (!res.ok || !parsed?.ok) {
+      return { ok: false, error: parsed?.error || `Unable to remove broadcast (HTTP ${res.status}).` };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Network error updating celebration.' };
+  }
+}
+
+export async function fetchAdminFeedback(): Promise<{
+  ok: boolean;
+  entries: ClientPlayerFeedbackEntry[];
+  counts: { total: number; new: number; reviewed: number; resolved: number };
+  error?: string;
+}> {
+  const endpoint = resolveApiUrl('/api/admin/feedback');
+  if (!endpoint) {
+    return { ok: false, entries: [], counts: { total: 0, new: 0, reviewed: 0, resolved: 0 }, error: 'Backend API unavailable.' };
+  }
+  const token = await getActiveIdToken().catch(() => null);
+  if (!token) {
+    return { ok: false, entries: [], counts: { total: 0, new: 0, reviewed: 0, resolved: 0 }, error: 'Admin sign-in required.' };
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const { parsed } = await parseJsonResponseSafely<{
+      ok?: boolean;
+      entries?: ClientPlayerFeedbackEntry[];
+      counts?: { total: number; new: number; reviewed: number; resolved: number };
+      error?: string;
+    }>(res);
+    if (!res.ok || !parsed?.ok) {
+      return {
+        ok: false,
+        entries: [],
+        counts: { total: 0, new: 0, reviewed: 0, resolved: 0 },
+        error: parsed?.error || `Unable to load feedback (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+      counts: parsed.counts || { total: 0, new: 0, reviewed: 0, resolved: 0 },
+    };
+  } catch {
+    return {
+      ok: false,
+      entries: [],
+      counts: { total: 0, new: 0, reviewed: 0, resolved: 0 },
+      error: 'Network error loading feedback inbox.',
+    };
+  }
+}
+
+export async function updateAdminFeedback(
+  id: string,
+  patch: { status?: ClientFeedbackStatus; adminNote?: string }
+): Promise<{ ok: boolean; entry?: ClientPlayerFeedbackEntry; error?: string }> {
+  const endpoint = resolveApiUrl(`/api/admin/feedback/${encodeURIComponent(id)}`);
+  if (!endpoint) return { ok: false, error: 'Backend API unavailable.' };
+  const token = await getActiveIdToken().catch(() => null);
+  if (!token) return { ok: false, error: 'Admin sign-in required.' };
+  try {
+    const res = await fetch(endpoint, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(patch),
+    });
+    const { parsed } = await parseJsonResponseSafely<{
+      ok?: boolean;
+      entry?: ClientPlayerFeedbackEntry;
+      error?: string;
+    }>(res);
+    if (!res.ok || !parsed?.ok) {
+      return { ok: false, error: parsed?.error || `Unable to update feedback (HTTP ${res.status}).` };
+    }
+    return { ok: true, entry: parsed.entry };
+  } catch {
+    return { ok: false, error: 'Network error updating feedback.' };
+  }
+}
+

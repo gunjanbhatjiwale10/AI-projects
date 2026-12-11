@@ -13,6 +13,7 @@ import {
   auditSecurityEvent,
   createRateLimiter,
   evaluateVerifiedAccountEligibility,
+  isAdminOperatorUser,
   requireAdminOperator,
   requireAuth,
   requireVerifiedAccount,
@@ -51,8 +52,18 @@ import {
 } from '../contracts/scoreSubmissionContract.ts';
 import type { SlowMotionEvent } from '../utils/gameplayEnhancements.ts';
 import type { GameMode } from '../types/tetris.ts';
+import {
+  FileBackedCelebrationsStore,
+  FileBackedFeedbackStore,
+  buildAdminGlobalOverview,
+  type CelebrationStyle,
+  type FeedbackCategory,
+  type FeedbackStatus,
+} from './adminCommunityStore.ts';
 
 const offlineEntitlementStore = new FileBackedOfflineEntitlementStore();
+const celebrationsStore = new FileBackedCelebrationsStore();
+const feedbackStore = new FileBackedFeedbackStore();
 
 process.env.DISABLE_HMR = 'true';
 
@@ -116,7 +127,7 @@ app.use('/api', (req, res, next) => {
   if (origin && (DEFAULT_MOBILE_ORIGINS.has(origin) || EXTRA_CORS_ORIGINS.has(origin))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
       'Content-Type, Authorization, X-Correlation-Id, X-Blocato-Client-Build, X-Blocato-Client-Api-Version'
@@ -244,6 +255,12 @@ const walletLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   maxRequests: 60,
   label: 'wallet_endpoints',
+});
+
+const feedbackLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 10,
+  label: 'feedback_submit',
 });
 
 const sessionReviveLimiter = createRateLimiter({
@@ -2117,6 +2134,254 @@ Requirements:
     return res.status(500).json({ error: 'Avatar generation failed. Please try again.' });
   }
 });
+
+// ============================================================================
+// Competitive Celebration Pushes, Player Feedback & Admin Operations API
+// ============================================================================
+
+app.get('/api/celebrations/active', walletLimiter, (_req, res) => {
+  try {
+    const celebrations = celebrationsStore.listActive();
+    return res.json({
+      ok: true,
+      celebrations,
+      serverTimeMs: Date.now(),
+    });
+  } catch (error) {
+    observability.record('api_error', { code: 'celebrations_active' });
+    console.error('Error loading active celebrations:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to load active celebrations.' });
+  }
+});
+
+app.post('/api/feedback', feedbackLimiter, async (req, res) => {
+  try {
+    let uid: string | null = null;
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token.length > 10) {
+        try {
+          const decoded = await verifyFirebaseIdToken(token);
+          if (decoded?.uid) {
+            uid = decoded.uid;
+          }
+        } catch {
+          // Optional auth — fall back to guest submission rather than blocking feedback
+        }
+      }
+    }
+
+    const body = req.body || {};
+    const rating = Number(body.rating);
+    const category = (typeof body.category === 'string' ? body.category.trim() : 'other') as FeedbackCategory;
+    const message = typeof body.message === 'string' ? body.message : '';
+    const playerName = typeof body.playerName === 'string' ? body.playerName : undefined;
+    const mode = typeof body.mode === 'string' && VALID_MODES.has(body.mode as GameMode)
+      ? (body.mode as GameMode)
+      : undefined;
+    const lastScore = typeof body.lastScore === 'number' && Number.isFinite(body.lastScore)
+      ? body.lastScore
+      : undefined;
+
+    const entry = feedbackStore.submitFeedback({
+      userId: uid,
+      playerName,
+      rating,
+      category,
+      message,
+      mode,
+      lastScore,
+    });
+
+    auditSecurityEvent('player_feedback_submitted', {
+      feedbackId: entry.id,
+      uid: uid || 'guest',
+      category: entry.category,
+      rating: entry.rating,
+    });
+
+    return res.status(201).json({ ok: true, entry });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to submit feedback.';
+    if (message.includes('Rating') || message.includes('characters')) {
+      return res.status(400).json({ ok: false, error: message });
+    }
+    observability.record('api_error', { code: 'feedback_submit' });
+    console.error('Error submitting player feedback:', error);
+    return res.status(500).json({ ok: false, error: 'Unable to submit feedback.' });
+  }
+});
+
+app.get('/api/admin/me', requireAuth, walletLimiter, (req: AuthRequest, res) => {
+  const isAdmin = isAdminOperatorUser(req.user);
+  return res.json({
+    ok: true,
+    isAdmin,
+    email: isAdmin ? req.user?.email ?? null : null,
+  });
+});
+
+app.get(
+  '/api/admin/overview',
+  requireAuth,
+  requireAdminOperator,
+  walletLimiter,
+  (_req: AuthRequest, res) => {
+    try {
+      const overview = buildAdminGlobalOverview({
+        celebrationsStore,
+        feedbackStore,
+      });
+      return res.json({
+        ok: true,
+        overview,
+        health: observability.getHealthSnapshot(),
+        usage: observability.getUsageAndCostReport(),
+        reconciliation: rewardSettlementService.getReconciliationReport(),
+      });
+    } catch (error) {
+      return handleStoreError(res, error, 'admin_overview', 'Unable to build admin overview.');
+    }
+  }
+);
+
+app.get(
+  '/api/admin/celebrations',
+  requireAuth,
+  requireAdminOperator,
+  walletLimiter,
+  (_req: AuthRequest, res) => {
+    try {
+      return res.json({
+        ok: true,
+        broadcasts: celebrationsStore.listAll(),
+      });
+    } catch (error) {
+      return handleStoreError(res, error, 'admin_celebrations_list', 'Unable to load celebration broadcasts.');
+    }
+  }
+);
+
+app.post(
+  '/api/admin/celebrations',
+  requireAuth,
+  requireAdminOperator,
+  walletLimiter,
+  (req: AuthRequest, res) => {
+    try {
+      const body = req.body || {};
+      const broadcast = celebrationsStore.createBroadcast({
+        title: typeof body.title === 'string' ? body.title : '',
+        message: typeof body.message === 'string' ? body.message : '',
+        highlightPlayerName:
+          typeof body.highlightPlayerName === 'string' ? body.highlightPlayerName : undefined,
+        highlightScore:
+          typeof body.highlightScore === 'number' && Number.isFinite(body.highlightScore)
+            ? body.highlightScore
+            : undefined,
+        mode:
+          typeof body.mode === 'string' && VALID_MODES.has(body.mode as GameMode)
+            ? (body.mode as GameMode)
+            : undefined,
+        style:
+          typeof body.style === 'string' ? (body.style as CelebrationStyle) : 'gold',
+        durationHours:
+          typeof body.durationHours === 'number' && Number.isFinite(body.durationHours)
+            ? body.durationHours
+            : 24,
+        createdBy: req.user?.email || req.user?.uid || 'Admin',
+      });
+
+      auditSecurityEvent('admin_celebration_published', {
+        operatorId: req.user?.uid || 'unknown',
+        broadcastId: broadcast.id,
+        style: broadcast.style,
+        mode: broadcast.mode || 'all',
+      });
+
+      return res.status(201).json({ ok: true, broadcast });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to publish celebration.';
+      if (msg.includes('characters')) {
+        return res.status(400).json({ ok: false, error: msg });
+      }
+      return handleStoreError(res, error, 'admin_celebration_create', 'Unable to publish celebration.');
+    }
+  }
+);
+
+app.delete(
+  '/api/admin/celebrations/:id',
+  requireAuth,
+  requireAdminOperator,
+  walletLimiter,
+  (req: AuthRequest, res) => {
+    try {
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const removeCompletely = req.query.hard === 'true';
+      const updated = celebrationsStore.deactivateOrDeleteBroadcast(id, removeCompletely);
+      if (!updated) {
+        return res.status(404).json({ ok: false, error: 'Celebration broadcast not found.' });
+      }
+      auditSecurityEvent('admin_celebration_removed', {
+        operatorId: req.user?.uid || 'unknown',
+        broadcastId: id,
+        hardDelete: removeCompletely,
+      });
+      return res.json({ ok: true, id, removed: removeCompletely });
+    } catch (error) {
+      return handleStoreError(res, error, 'admin_celebration_delete', 'Unable to update celebration.');
+    }
+  }
+);
+
+app.get(
+  '/api/admin/feedback',
+  requireAuth,
+  requireAdminOperator,
+  walletLimiter,
+  (_req: AuthRequest, res) => {
+    try {
+      const listing = feedbackStore.listFeedback();
+      return res.json({
+        ok: true,
+        ...listing,
+      });
+    } catch (error) {
+      return handleStoreError(res, error, 'admin_feedback_list', 'Unable to load feedback inbox.');
+    }
+  }
+);
+
+app.patch(
+  '/api/admin/feedback/:id',
+  requireAuth,
+  requireAdminOperator,
+  walletLimiter,
+  (req: AuthRequest, res) => {
+    try {
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const status =
+        typeof req.body?.status === 'string' ? (req.body.status as FeedbackStatus) : undefined;
+      const adminNote =
+        typeof req.body?.adminNote === 'string' ? req.body.adminNote : undefined;
+
+      const updated = feedbackStore.updateFeedbackStatus(id, { status, adminNote });
+      if (!updated) {
+        return res.status(404).json({ ok: false, error: 'Feedback entry not found.' });
+      }
+      auditSecurityEvent('admin_feedback_updated', {
+        operatorId: req.user?.uid || 'unknown',
+        feedbackId: id,
+        status: updated.status,
+      });
+      return res.json({ ok: true, entry: updated });
+    } catch (error) {
+      return handleStoreError(res, error, 'admin_feedback_update', 'Unable to update feedback entry.');
+    }
+  }
+);
 
 // v2.6 WS-10 (DEV-090 / DEV-094 / AT-API-002): Explicit structured JSON 404 for unknown /api/* routes
 // MUST stay registered BEFORE Vite middleware or static SPA catch-all so unknown API routes NEVER return HTML.
