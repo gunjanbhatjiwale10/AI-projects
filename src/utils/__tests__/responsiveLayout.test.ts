@@ -65,4 +65,53 @@ describe('responsiveLayout board dimension solver', () => {
     expect(resolveShowTouchControls(false, 'auto', 1440)).toBe(false);
     expect(resolveShowTouchControls(true, 'auto', 1024)).toBe(true);
   });
+
+  it('expands board height and cell size on mobile (390x844) and tablet (768x1024) when touch buttons are hidden', () => {
+    const mobileWithPads = computeResponsiveBoardMetrics({
+      stageWidth: 390,
+      stageHeight: 560,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      isTouchDevice: true,
+      touchControlsVisibility: 'auto',
+    });
+    const mobileHiddenPads = computeResponsiveBoardMetrics({
+      stageWidth: 390,
+      stageHeight: 720,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      isTouchDevice: true,
+      touchControlsVisibility: 'hidden',
+    });
+
+    expect(mobileWithPads.showBottomTouchBar).toBe(true);
+    expect(mobileHiddenPads.showBottomTouchBar).toBe(false);
+    expect(mobileHiddenPads.cellSize).toBeGreaterThan(mobileWithPads.cellSize);
+    expect(mobileHiddenPads.boardHeight).toBeGreaterThan(mobileWithPads.boardHeight);
+    expect(mobileHiddenPads.boardWidth + mobileHiddenPads.sideRailWidth * 2).toBeLessThanOrEqual(390);
+    expect(mobileHiddenPads.boardHeight).toBeLessThanOrEqual(720);
+
+    const tabletWithPads = computeResponsiveBoardMetrics({
+      stageWidth: 768,
+      stageHeight: 720,
+      viewportWidth: 768,
+      viewportHeight: 1024,
+      isTouchDevice: true,
+      touchControlsVisibility: 'auto',
+    });
+    const tabletHiddenPads = computeResponsiveBoardMetrics({
+      stageWidth: 768,
+      stageHeight: 890,
+      viewportWidth: 768,
+      viewportHeight: 1024,
+      isTouchDevice: true,
+      touchControlsVisibility: 'hidden',
+    });
+
+    expect(tabletWithPads.showBottomTouchBar).toBe(true);
+    expect(tabletHiddenPads.showBottomTouchBar).toBe(false);
+    expect(tabletHiddenPads.cellSize).toBeGreaterThan(tabletWithPads.cellSize);
+    expect(tabletHiddenPads.boardHeight).toBeGreaterThan(tabletWithPads.boardHeight);
+    expect(tabletHiddenPads.boardHeight).toBeLessThanOrEqual(890);
+  });
 });

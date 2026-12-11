@@ -113,8 +113,8 @@ export function computeResponsiveBoardMetrics(
       compactSidePanels = true;
       nextPreviewCount = 3;
     } else if (safeStageW < 520) {
-      sideRailWidth = 64;
-      horizontalGapTotal = 16;
+      sideRailWidth = showTouchControls ? 64 : 56;
+      horizontalGapTotal = showTouchControls ? 16 : 12;
       compactSidePanels = true;
       nextPreviewCount = 3;
     } else if (safeStageW < 768) {

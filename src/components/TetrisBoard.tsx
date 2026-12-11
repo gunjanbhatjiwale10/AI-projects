@@ -58,6 +58,7 @@ interface TetrisBoardProps {
   onRotateCW?: () => void;
   onHold?: () => void;
   gestureEnabled: boolean;
+  externalGestureStage?: boolean;
   onOpenShare?: () => void;
   boardWidth?: number;
   boardHeight?: number;
@@ -93,6 +94,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   onRotateCW,
   onHold,
   gestureEnabled,
+  externalGestureStage = false,
   onOpenShare,
   boardWidth,
   boardHeight,
@@ -189,10 +191,10 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
     }
   }
 
-  // Handle touch gesture listeners on the board container
+  // Handle touch gesture listeners on the board container (skipped when App attaches full-stage recognizer)
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || !gestureEnabled) return;
+    if (!el || !gestureEnabled || externalGestureStage) return;
 
     const handleTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 1) {
@@ -263,7 +265,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
       el.removeEventListener('touchmove', handleTouchMove);
       el.removeEventListener('touchend', handleTouchEnd);
     };
-  }, [gestureEnabled, onSwipeMove, onHardDrop, onSoftDrop, onRotateCW, onHold]);
+  }, [gestureEnabled, externalGestureStage, onSwipeMove, onHardDrop, onSoftDrop, onRotateCW, onHold]);
 
   const isGameboy = themeConfig.id === 'gameboy';
   const hasAmbientGlow = boardEffect === 'ambient_glow' && !isGameboy;

@@ -150,8 +150,13 @@ import {
   RotateCcw,
   Maximize2,
   Minimize2,
+  Gamepad2,
 } from 'lucide-react';
 import { useViewportFit } from './hooks/useViewportFit';
+import {
+  TouchGestureRecognizer,
+  isInteractiveTouchTarget,
+} from './utils/touchGestures';
 import { getDailyChallenge, recordChallengeProgress } from './utils/dailyChallenge';
 import { DailyChallenge, Badge } from './types/challenge';
 
@@ -265,6 +270,9 @@ export default function App() {
   // Modals & Navigation Views
   const [currentView, setCurrentView] = useState<'home' | 'game'>('home');
   const [srAnnouncement, setSrAnnouncement] = useState<string>('');
+  const [touchModeHintVisible, setTouchModeHintVisible] = useState(false);
+  const hasShownTouchHintRef = useRef(false);
+  const touchHintTimerRef = useRef<number | null>(null);
   const gameStageRef = useRef<HTMLElement | null>(null);
   const viewportFit = useViewportFit(
     gameStageRef,
@@ -914,6 +922,39 @@ export default function App() {
       return next;
     });
   };
+
+  // One-tap toggle to hide/show on-screen physical touch buttons during gameplay
+  const handleToggleOnScreenButtons = useCallback(() => {
+    const currentlyShown = viewportFit.showTouchControls;
+    const nextVisibility = currentlyShown ? 'hidden' : 'always';
+    handleUpdateSettings({
+      touchControlsVisibility: nextVisibility,
+      ...(currentlyShown ? { gestureControls: true } : {}),
+    });
+    setSrAnnouncement(
+      currentlyShown
+        ? 'On-screen buttons hidden. Full-screen touch gestures enabled.'
+        : 'On-screen touch buttons shown.'
+    );
+    if (currentlyShown && !hasShownTouchHintRef.current) {
+      hasShownTouchHintRef.current = true;
+      setTouchModeHintVisible(true);
+      if (touchHintTimerRef.current) window.clearTimeout(touchHintTimerRef.current);
+      touchHintTimerRef.current = window.setTimeout(() => {
+        setTouchModeHintVisible(false);
+      }, 2800);
+    } else if (!currentlyShown) {
+      setTouchModeHintVisible(false);
+    }
+  }, [viewportFit.showTouchControls]);
+
+  useEffect(() => {
+    return () => {
+      if (touchHintTimerRef.current) {
+        window.clearTimeout(touchHintTimerRef.current);
+      }
+    };
+  }, []);
 
   // High score for HUD
   const topScore = React.useMemo(() => {
@@ -2202,6 +2243,116 @@ export default function App() {
     holdCurrentPiece,
   ]);
 
+  // Full-Stage Touch Gesture Engine (active whenever gestureControls is on OR on-screen buttons are hidden)
+  const stageGestureEnabled =
+    currentView === 'game' &&
+    gameStatus === 'playing' &&
+    (settings.gestureControls || !viewportFit.showTouchControls);
+
+  useEffect(() => {
+    const stageEl = gameStageRef.current;
+    if (!stageEl || !stageGestureEnabled) return;
+
+    const recognizer = new TouchGestureRecognizer(viewportFit.cellSize);
+
+    const pulseHaptic = (ms: number) => {
+      if (settings.hapticFeedback && typeof navigator !== 'undefined' && navigator.vibrate) {
+        navigator.vibrate(ms);
+      }
+    };
+
+    const dispatchActions = (actions: ReturnType<TouchGestureRecognizer['handleTouchEnd']>) => {
+      for (const action of actions) {
+        if (action.type === 'move') {
+          const dir = action.steps > 0 ? 1 : -1;
+          const count = Math.abs(action.steps);
+          for (let i = 0; i < count; i++) {
+            moveHorizontal(dir);
+          }
+          pulseHaptic(8);
+        } else if (action.type === 'softDrop') {
+          for (let i = 0; i < action.steps; i++) {
+            softDrop();
+          }
+          pulseHaptic(6);
+        } else if (action.type === 'hardDrop') {
+          hardDrop();
+          pulseHaptic(18);
+        } else if (action.type === 'rotateCW') {
+          rotatePiece(1);
+          pulseHaptic(10);
+        } else if (action.type === 'hold') {
+          holdCurrentPiece();
+          pulseHaptic(14);
+        }
+      }
+    };
+
+    let trackingTouch = false;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (isInteractiveTouchTarget(e.target)) {
+        trackingTouch = false;
+        recognizer.reset();
+        return;
+      }
+      trackingTouch = true;
+      const points = Array.from(e.touches).map((t) => ({ x: t.clientX, y: t.clientY }));
+      const actions = recognizer.handleTouchStart(points, Date.now());
+      if (actions.length > 0) {
+        e.preventDefault();
+        dispatchActions(actions);
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!trackingTouch || e.touches.length !== 1) return;
+      e.preventDefault();
+      const t = e.touches[0];
+      const actions = recognizer.handleTouchMove({ x: t.clientX, y: t.clientY }, Date.now());
+      if (actions.length > 0) {
+        dispatchActions(actions);
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (!trackingTouch || e.changedTouches.length === 0) return;
+      const t = e.changedTouches[0];
+      const actions = recognizer.handleTouchEnd({ x: t.clientX, y: t.clientY }, Date.now());
+      trackingTouch = false;
+      if (actions.length > 0) {
+        e.preventDefault();
+        dispatchActions(actions);
+      }
+    };
+
+    const handleTouchCancel = () => {
+      trackingTouch = false;
+      recognizer.reset();
+    };
+
+    stageEl.addEventListener('touchstart', handleTouchStart, { passive: false });
+    stageEl.addEventListener('touchmove', handleTouchMove, { passive: false });
+    stageEl.addEventListener('touchend', handleTouchEnd, { passive: false });
+    stageEl.addEventListener('touchcancel', handleTouchCancel, { passive: true });
+
+    return () => {
+      stageEl.removeEventListener('touchstart', handleTouchStart);
+      stageEl.removeEventListener('touchmove', handleTouchMove);
+      stageEl.removeEventListener('touchend', handleTouchEnd);
+      stageEl.removeEventListener('touchcancel', handleTouchCancel);
+    };
+  }, [
+    stageGestureEnabled,
+    viewportFit.cellSize,
+    settings.hapticFeedback,
+    moveHorizontal,
+    softDrop,
+    hardDrop,
+    rotatePiece,
+    holdCurrentPiece,
+  ]);
+
   // Gravity Drop Loop (FE-001: slow-motion slows piece gravity ONLY; real-time clocks are decoupled below)
   const isSlowMotionActive = slowMotionRemainingMs > 0;
   useEffect(() => {
@@ -2491,8 +2642,41 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right: Pause, Restart, Fullscreen Toggle & Details */}
+            {/* Right: Pads Toggle, Pause, Restart, Fullscreen Toggle & Details */}
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  handleToggleOnScreenButtons();
+                }}
+                aria-label={
+                  viewportFit.showTouchControls
+                    ? 'Hide on-screen buttons for full-screen touch play'
+                    : 'Show on-screen touch buttons'
+                }
+                aria-pressed={!viewportFit.showTouchControls}
+                className={`min-h-[44px] min-w-[44px] px-2 rounded-xl border flex items-center justify-center gap-1 text-xs font-mono font-bold transition-all active:scale-95 cursor-pointer ${
+                  isGameboy
+                    ? viewportFit.showTouchControls
+                      ? 'bg-[#8b956d] hover:bg-[#7f8c60] border-[#1e2816] text-[#1e2816]'
+                      : 'bg-[#1e2816] border-[#1e2816] text-[#e4edd0]'
+                    : viewportFit.showTouchControls
+                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+                    : 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/60 text-emerald-200'
+                }`}
+                title={
+                  viewportFit.showTouchControls
+                    ? 'Hide On-Screen Buttons (Full-Screen Touch Mode)'
+                    : 'Show On-Screen Buttons'
+                }
+              >
+                <Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden md:inline">
+                  {viewportFit.showTouchControls ? 'Pads' : 'Touch'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={handleTogglePause}
@@ -2583,7 +2767,8 @@ export default function App() {
             id="main-content"
             ref={gameStageRef}
             tabIndex={-1}
-            className={`flex-1 min-h-0 flex items-center justify-center p-1 sm:p-2 w-full overflow-hidden safe-px ${
+            style={{ touchAction: stageGestureEnabled ? 'none' : undefined }}
+            className={`relative flex-1 min-h-0 flex items-center justify-center p-1 sm:p-2 w-full overflow-hidden safe-px ${
               !viewportFit.showBottomTouchBar ? 'safe-pb' : ''
             }`}
           >
@@ -2648,7 +2833,8 @@ export default function App() {
                     onSoftDrop={softDrop}
                     onRotateCW={() => rotatePiece(1)}
                     onHold={holdCurrentPiece}
-                    gestureEnabled={settings.gestureControls}
+                    gestureEnabled={settings.gestureControls || !viewportFit.showTouchControls}
+                    externalGestureStage={true}
                     onOpenShare={() => handleOpenShare()}
                     boardWidth={viewportFit.boardWidth}
                     boardHeight={viewportFit.boardHeight}
@@ -2745,7 +2931,8 @@ export default function App() {
                     onSoftDrop={softDrop}
                     onRotateCW={() => rotatePiece(1)}
                     onHold={holdCurrentPiece}
-                    gestureEnabled={settings.gestureControls}
+                    gestureEnabled={settings.gestureControls || !viewportFit.showTouchControls}
+                    externalGestureStage={true}
                     onOpenShare={() => handleOpenShare()}
                     boardWidth={viewportFit.boardWidth}
                     boardHeight={viewportFit.boardHeight}
@@ -2764,6 +2951,21 @@ export default function App() {
                     compact={viewportFit.compactSidePanels}
                   />
                 </div>
+              </div>
+            )}
+
+            {/* Non-blocking 2.8s hint shown once when entering Full-Screen Touch Mode */}
+            {touchModeHintVisible && !viewportFit.showTouchControls && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1.5 rounded-xl border text-[11px] font-mono font-semibold shadow-xl whitespace-nowrap max-w-[94vw] truncate safe-pb ${
+                  isGameboy
+                    ? 'bg-[#1e2816] border-[#1e2816] text-[#e4edd0]'
+                    : 'bg-slate-900/95 border-emerald-400/60 text-emerald-100'
+                }`}
+              >
+                Touch Mode: Swipe ◀▶ Move · Tap Rotate · Flick ▼ Drop · Flick ▲ Hold
               </div>
             )}
           </main>
@@ -2898,6 +3100,12 @@ export default function App() {
         musicEnabled={settings.musicEnabled}
         onToggleMusic={() =>
           handleUpdateSettings({ musicEnabled: !settings.musicEnabled })
+        }
+        showTouchButtons={viewportFit.showTouchControls}
+        onToggleTouchButtons={handleToggleOnScreenButtons}
+        gestureControls={settings.gestureControls}
+        onToggleGestureControls={() =>
+          handleUpdateSettings({ gestureControls: !settings.gestureControls })
         }
         themeConfig={currentThemeConfig}
         userProfile={userProfile}

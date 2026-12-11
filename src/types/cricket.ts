@@ -88,6 +88,11 @@ export interface CricketPreferences {
   updatedAt: string;
 }
 
+export interface CricketSourceLink {
+  title: string;
+  uri: string;
+}
+
 export interface CricketMatch {
   id: string;
   seriesId?: string;
@@ -116,6 +121,7 @@ export interface CricketMatch {
   lastUpdatedAt: string;
   sourceProvider: string;
   lastEvent?: CricketMatchEvent;
+  sourceUrls?: CricketSourceLink[];
 }
 
 export interface CricketFeaturedResponse {
@@ -125,6 +131,7 @@ export interface CricketFeaturedResponse {
   lastUpdatedAt: string | null;
   matches: CricketMatch[];
   providerConfigured: boolean;
+  sourceUrls?: CricketSourceLink[];
 }
 
 export interface CricketMatchSummaryResponse {
@@ -133,6 +140,8 @@ export interface CricketMatchSummaryResponse {
   lastUpdatedAt: string | null;
   match: CricketMatch | null;
   providerConfigured: boolean;
+  providerName?: string;
+  sourceUrls?: CricketSourceLink[];
 }
 
 export interface CricketSeriesListResponse {
@@ -142,6 +151,8 @@ export interface CricketSeriesListResponse {
   dataFreshness: CricketDataFreshness;
   lastUpdatedAt: string | null;
   series: CricketSeries[];
+  providerName?: string;
+  sourceUrls?: CricketSourceLink[];
 }
 
 export interface CricketSeriesMatchesResponse {
@@ -152,6 +163,8 @@ export interface CricketSeriesMatchesResponse {
   dataFreshness: CricketDataFreshness;
   lastUpdatedAt: string | null;
   matches: CricketMatch[];
+  providerName?: string;
+  sourceUrls?: CricketSourceLink[];
 }
 
 export interface CricketStatusResponse {
@@ -240,4 +253,75 @@ export function findCountryByCode(code?: string): CountryOption {
     SUPPORTED_COUNTRIES.find((c) => c.code === normalized) ||
     SUPPORTED_COUNTRIES[0]
   );
+}
+
+const COUNTRY_CRICKET_KEYWORDS: Record<string, string[]> = {
+  IN: [
+    'india',
+    'ind',
+    'mumbai',
+    'chennai',
+    'bengaluru',
+    'bangalore',
+    'kolkata',
+    'hyderabad',
+    'rajasthan',
+    'delhi',
+    'punjab',
+    'gujarat',
+    'lucknow',
+    'ahmedabad',
+    'ipl',
+  ],
+  AU: ['australia', 'aus', 'melbourne', 'sydney', 'brisbane', 'perth', 'adelaide', 'hobart'],
+  GB: ['england', 'eng', 'scotland', 'wales', 'united kingdom', 'uk'],
+  US: ['united states', 'usa', 'america'],
+  NZ: ['new zealand', 'nz', 'blackcaps', 'auckland', 'canterbury', 'wellington', 'otago'],
+  ZA: ['south africa', 'rsa', 'proteas', 'johannesburg', 'cape town', 'pretoria', 'durban'],
+  PK: ['pakistan', 'pak', 'lahore', 'karachi', 'islamabad', 'peshawar', 'multan', 'quetta'],
+  LK: ['sri lanka', 'sl', 'colombo', 'kandy', 'galle'],
+  BD: ['bangladesh', 'ban', 'dhaka', 'chattogram', 'sylhet'],
+  AF: ['afghanistan', 'afg', 'kabul'],
+  AE: ['united arab emirates', 'uae', 'dubai', 'sharjah', 'abu dhabi', 'emirates'],
+  CA: ['canada', 'can', 'toronto'],
+  SG: ['singapore', 'sgp'],
+  JP: ['japan', 'jpn'],
+  DE: ['germany', 'ger'],
+  FR: ['france', 'fra'],
+  BR: ['brazil', 'bra'],
+  IE: ['ireland', 'ire', 'dublin', 'belfast'],
+  NL: ['netherlands', 'ned', 'holland'],
+  ZW: ['zimbabwe', 'zim', 'mountaineers', 'tuskers', 'mashonaland', 'southern rocks', 'rhinos', 'harare', 'bulawayo'],
+};
+
+function matchesKeywordToken(haystack: string, keyword: string): boolean {
+  if (keyword.length <= 3) {
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^a-z])${escaped}([^a-z]|$)`, 'i').test(haystack);
+  }
+  return haystack.includes(keyword);
+}
+
+/**
+ * Determines whether a cricket match involves the player's selected country
+ * (national men's/women's/A/U19 teams or flagship domestic franchises).
+ */
+export function matchInvolvesCountry(match: CricketMatch, countryCode?: string): boolean {
+  if (!match || !countryCode) return false;
+  const code = countryCode.trim().toUpperCase();
+  const keywords = COUNTRY_CRICKET_KEYWORDS[code];
+  if (!keywords || keywords.length === 0) return false;
+
+  const haystack = [
+    match.teamA?.name || '',
+    match.teamA?.shortName || '',
+    match.teamB?.name || '',
+    match.teamB?.shortName || '',
+    match.seriesName || '',
+    match.competitionName || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  return keywords.some((kw) => matchesKeywordToken(haystack, kw));
 }

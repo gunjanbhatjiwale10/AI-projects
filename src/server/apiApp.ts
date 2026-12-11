@@ -156,17 +156,46 @@ app.use('/api', (req, res, next) => {
   return next();
 });
 
-// Lazy-load GoogleGenAI client only when GEMINI_API_KEY is configured and an AI route is invoked
+// Lazy-load GoogleGenAI clients only when GEMINI_API_KEY is configured and an AI route is invoked
 let cachedAiClient: { models: { generateContent: (args: Record<string, unknown>) => Promise<any> } } | null = null;
+let cachedTtsAiClient: { models: { generateContent: (args: Record<string, unknown>) => Promise<any> } } | null = null;
+
 async function getAiClient() {
   const apiKey = process.env.GEMINI_API_KEY || '';
   if (!apiKey) return null;
   if (cachedAiClient) return cachedAiClient;
   const { GoogleGenAI } = await import('@google/genai');
-  cachedAiClient = new GoogleGenAI({ apiKey }) as unknown as {
+  cachedAiClient = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  }) as unknown as {
     models: { generateContent: (args: Record<string, unknown>) => Promise<any> };
   };
   return cachedAiClient;
+}
+
+// speechMetadata and speechConfig require v1beta (@google/genai >= 3.0.0 defaults to v1)
+async function getTtsAiClient() {
+  const apiKey = process.env.GEMINI_API_KEY || '';
+  if (!apiKey) return null;
+  if (cachedTtsAiClient) return cachedTtsAiClient;
+  const { GoogleGenAI } = await import('@google/genai');
+  cachedTtsAiClient = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  }) as unknown as {
+    models: { generateContent: (args: Record<string, unknown>) => Promise<any> };
+  };
+  return cachedTtsAiClient;
 }
 
 const VALID_MODES = new Set<GameMode>(['marathon', 'sprint', 'ultra', 'zen']);
@@ -1670,9 +1699,11 @@ app.get('/api/cricket/status', cricketFeedLimiter, (_req, res) => {
   res.json(cricketFeedService.getTickerStatus());
 });
 
-app.get('/api/cricket/series', cricketFeedLimiter, async (_req, res) => {
+app.get('/api/cricket/series', cricketFeedLimiter, async (req, res) => {
   try {
-    const response = await cricketFeedService.getSeriesList();
+    const rawCountry = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : '';
+    const countryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : undefined;
+    const response = await cricketFeedService.getSeriesList(countryCode);
     return res.json(response);
   } catch (error) {
     observability.record('api_error', { code: 'cricket_series' });
@@ -1691,7 +1722,9 @@ app.get('/api/cricket/series', cricketFeedLimiter, async (_req, res) => {
 app.get('/api/cricket/series/:seriesId/matches', cricketFeedLimiter, async (req, res) => {
   try {
     const seriesId = typeof req.params.seriesId === 'string' ? req.params.seriesId : '';
-    const response = await cricketFeedService.getSeriesMatches(seriesId);
+    const rawCountry = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : '';
+    const countryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : undefined;
+    const response = await cricketFeedService.getSeriesMatches(seriesId, countryCode);
     if (!response.success) {
       return res.status(400).json(response);
     }
@@ -1980,8 +2013,8 @@ app.post('/api/ai-voice', aiRateLimiter, async (req, res) => {
       return res.json({ audio: cached, fromCache: true });
     }
 
-    const ai = await getAiClient();
-    if (!ai) {
+    const ttsAi = await getTtsAiClient();
+    if (!ttsAi) {
       return res.status(503).json({ error: 'Voice service is currently unavailable.' });
     }
 
@@ -1993,14 +2026,17 @@ app.post('/api/ai-voice', aiRateLimiter, async (req, res) => {
 
     const textToSay = sanitizedCustom || script.text;
 
-    const response = await ai.models.generateContent({
+    const response = await ttsAi.models.generateContent({
       model: 'gemini-3.8-flash-lite-tts',
       contents: [
         {
           role: 'user',
           parts: [
             {
-              text: `Say with ${script.style}: "${textToSay}"`,
+              text: textToSay,
+              speechMetadata: {
+                style: script.style,
+              },
             },
           ],
         },
@@ -2055,7 +2091,7 @@ Return JSON with format:
 Include frequencies in Hz. Duration in 16th notes (2 = eighth, 4 = quarter). Keep it catchy, energetic, and loopable.`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
         responseMimeType: 'application/json',
@@ -2103,7 +2139,7 @@ Requirements:
 3. Use vibrant, high-contrast arcade colors. Use "" (empty string) for transparent outer background. Ensure character features (eyes, face/mask, silhouette) are recognizable in pixel art.`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: aiPrompt,
       config: {
         responseMimeType: 'application/json',

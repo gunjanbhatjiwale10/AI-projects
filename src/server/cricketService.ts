@@ -9,14 +9,18 @@ import {
   DEFAULT_CRICKET_PREFERENCES,
   SUPPORTED_CRICKET_COMPETITIONS,
   SUPPORTED_CRICKET_TEAMS,
+  findCountryByCode,
+  matchInvolvesCountry,
   type CricketFeaturedResponse,
   type CricketMatch,
   type CricketMatchSummaryResponse,
   type CricketSeries,
   type CricketSeriesListResponse,
   type CricketSeriesMatchesResponse,
+  type CricketSourceLink,
   type CricketStatusResponse,
 } from '../types/cricket.ts';
+import { createAutoCricketAdapter } from './liveCricketAdapters.ts';
 
 export interface CricketFilterOptions {
   countryCode?: string;
@@ -141,11 +145,12 @@ export function isEligibleCricketMatch(
   return false;
 }
 
-const LIVE_FEED_FRESH_TTL_MS = 30 * 1000; // 30s central cache TTL to avoid per-client provider fan-out
+const LIVE_FEED_FRESH_TTL_MS = 45 * 1000; // 45s central cache TTL to avoid per-client provider fan-out
 const STALE_FALLBACK_TTL_MS = 15 * 60 * 1000; // 15m stale retention if provider temporarily errors
 
 interface CachedLiveSnapshot {
   matches: CricketMatch[];
+  sourceUrls: CricketSourceLink[];
   fetchedAtMs: number;
   lastUpdatedAt: string;
 }
@@ -153,6 +158,10 @@ interface CachedLiveSnapshot {
 export class CricketFeedService {
   private readonly freshCache = new BoundedTtlCache<CachedLiveSnapshot>(8, LIVE_FEED_FRESH_TTL_MS);
   private readonly staleCache = new BoundedTtlCache<CachedLiveSnapshot>(8, STALE_FALLBACK_TTL_MS);
+  private inFlightSnapshot: Promise<{
+    snapshot: CachedLiveSnapshot | null;
+    freshness: 'fresh' | 'stale' | 'unavailable';
+  }> | null = null;
 
   constructor(private adapter: CricketProviderAdapter = new UnconfiguredCricketAdapter()) {}
 
@@ -160,6 +169,7 @@ export class CricketFeedService {
     this.adapter = adapter;
     this.freshCache.clear();
     this.staleCache.clear();
+    this.inFlightSnapshot = null;
   }
 
   getProviderName(): string {
@@ -192,31 +202,54 @@ export class CricketFeedService {
       return { snapshot: fresh, freshness: 'fresh' };
     }
 
-    try {
-      const rawMatches = await this.adapter.fetchLiveMatches();
-      const nowIso = new Date().toISOString();
-      const snapshot: CachedLiveSnapshot = {
-        matches: Array.isArray(rawMatches) ? rawMatches : [],
-        fetchedAtMs: Date.now(),
-        lastUpdatedAt:
-          rawMatches.length > 0 && rawMatches[0].lastUpdatedAt
-            ? rawMatches[0].lastUpdatedAt
-            : nowIso,
-      };
-      this.freshCache.set(cacheKey, snapshot);
-      this.staleCache.set(cacheKey, snapshot);
-      return { snapshot, freshness: 'fresh' };
-    } catch (err) {
-      auditSecurityEvent('cricket_provider_fetch_failed', {
-        provider: this.adapter.name,
-        message: err instanceof Error ? err.message.slice(0, 120) : 'unknown_error',
-      });
-      const stale = this.staleCache.get(cacheKey);
-      if (stale) {
-        return { snapshot: stale, freshness: 'stale' };
-      }
-      return { snapshot: null, freshness: 'unavailable' };
+    if (this.inFlightSnapshot) {
+      return this.inFlightSnapshot;
     }
+
+    const fetchPromise = (async () => {
+      try {
+        const rawMatches = await this.adapter.fetchLiveMatches();
+        const matches = Array.isArray(rawMatches) ? rawMatches : [];
+        const nowIso = new Date().toISOString();
+        const sourceUrls: CricketSourceLink[] = [];
+        const seenUris = new Set<string>();
+        for (const m of matches) {
+          for (const src of m.sourceUrls ?? []) {
+            if (!seenUris.has(src.uri)) {
+              seenUris.add(src.uri);
+              sourceUrls.push(src);
+            }
+          }
+        }
+        const snapshot: CachedLiveSnapshot = {
+          matches,
+          sourceUrls,
+          fetchedAtMs: Date.now(),
+          lastUpdatedAt:
+            matches.length > 0 && matches[0].lastUpdatedAt
+              ? matches[0].lastUpdatedAt
+              : nowIso,
+        };
+        this.freshCache.set(cacheKey, snapshot);
+        this.staleCache.set(cacheKey, snapshot);
+        return { snapshot, freshness: 'fresh' as const };
+      } catch (err) {
+        auditSecurityEvent('cricket_provider_fetch_failed', {
+          provider: this.adapter.name,
+          message: err instanceof Error ? err.message.slice(0, 120) : 'unknown_error',
+        });
+        const stale = this.staleCache.get(cacheKey);
+        if (stale) {
+          return { snapshot: stale, freshness: 'stale' as const };
+        }
+        return { snapshot: null, freshness: 'unavailable' as const };
+      } finally {
+        this.inFlightSnapshot = null;
+      }
+    })();
+
+    this.inFlightSnapshot = fetchPromise;
+    return fetchPromise;
   }
 
   async getFeaturedMatches(options?: CricketFilterOptions): Promise<CricketFeaturedResponse> {
@@ -248,9 +281,16 @@ export class CricketFeedService {
       1,
       Math.min(5, options?.maxMatches ?? DEFAULT_CRICKET_PREFERENCES.maxTickerMatches)
     );
-    const eligible = snapshot.matches
+    let eligible = snapshot.matches
       .filter((m) => isEligibleCricketMatch(m, options))
       .slice(0, maxMatches);
+
+    // If no IPL/ICC match is live right now, surface active live matches involving the selected country
+    if (eligible.length === 0 && options?.countryCode) {
+      eligible = snapshot.matches
+        .filter((m) => m.status === 'live' && matchInvolvesCountry(m, options.countryCode))
+        .slice(0, maxMatches);
+    }
 
     return {
       success: true,
@@ -259,6 +299,7 @@ export class CricketFeedService {
       lastUpdatedAt: eligible.length > 0 ? snapshot.lastUpdatedAt : null,
       matches: eligible,
       providerConfigured: true,
+      sourceUrls: eligible.length > 0 ? snapshot.sourceUrls : undefined,
     };
   }
 
@@ -294,6 +335,8 @@ export class CricketFeedService {
         lastUpdatedAt: fromSnapshot.lastUpdatedAt || snapshot?.lastUpdatedAt || null,
         match: fromSnapshot,
         providerConfigured: true,
+        providerName: this.adapter.name,
+        sourceUrls: fromSnapshot.sourceUrls ?? snapshot?.sourceUrls,
       };
     }
 
@@ -335,7 +378,7 @@ export class CricketFeedService {
     };
   }
 
-  async getSeriesList(): Promise<CricketSeriesListResponse> {
+  async getSeriesList(countryCode?: string): Promise<CricketSeriesListResponse> {
     const featureEnabled = this.isFeatureEnabled();
     const providerConfigured = this.adapter.isConfigured();
     if (!featureEnabled || !providerConfigured) {
@@ -356,20 +399,47 @@ export class CricketFeedService {
           success: true,
           featureEnabled: true,
           providerConfigured: true,
+          providerName: this.adapter.name,
           dataFreshness: series.length > 0 ? 'fresh' : 'unavailable',
           lastUpdatedAt: new Date().toISOString(),
           series: Array.isArray(series) ? series : [],
         };
       }
 
-      // Derive series list deterministically from live matches if adapter doesn't implement fetchSeries
+      // Derive series list deterministically from live matches, putting the selected country first
       const { snapshot, freshness } = await this.getUpstreamLiveSnapshot();
+      const allMatches = snapshot?.matches ?? [];
       const map = new Map<string, CricketSeries>();
-      for (const m of snapshot?.matches ?? []) {
+
+      const cleanCountry =
+        typeof countryCode === 'string' && /^[A-Za-z]{2}$/.test(countryCode.trim())
+          ? countryCode.trim().toUpperCase()
+          : null;
+
+      if (cleanCountry) {
+        const countryMatches = allMatches.filter((m) => matchInvolvesCountry(m, cleanCountry));
+        if (countryMatches.length > 0) {
+          const countryInfo = findCountryByCode(cleanCountry);
+          const hasLive = countryMatches.some((m) => m.status === 'live');
+          map.set(`country_${cleanCountry.toLowerCase()}`, {
+            id: `country_${cleanCountry.toLowerCase()}`,
+            name: `${countryInfo.name} Matches`,
+            shortName: `${countryInfo.name}`,
+            competitionId: 'bilateral',
+            status: hasLive ? 'live' : countryMatches[0].status,
+            matchCount: countryMatches.length,
+          });
+        }
+      }
+
+      for (const m of allMatches) {
         const sid = m.seriesId || m.competitionId;
         const existing = map.get(sid);
         if (existing) {
           existing.matchCount += 1;
+          if (m.status === 'live') {
+            existing.status = 'live';
+          }
         } else {
           map.set(sid, {
             id: sid,
@@ -386,15 +456,18 @@ export class CricketFeedService {
         success: true,
         featureEnabled: true,
         providerConfigured: true,
+        providerName: this.adapter.name,
         dataFreshness: series.length > 0 ? freshness : 'unavailable',
         lastUpdatedAt: snapshot?.lastUpdatedAt ?? null,
         series,
+        sourceUrls: snapshot?.sourceUrls,
       };
     } catch {
       return {
         success: true,
         featureEnabled: true,
         providerConfigured: true,
+        providerName: this.adapter.name,
         dataFreshness: 'unavailable',
         lastUpdatedAt: null,
         series: [],
@@ -402,7 +475,10 @@ export class CricketFeedService {
     }
   }
 
-  async getSeriesMatches(seriesId: string): Promise<CricketSeriesMatchesResponse> {
+  async getSeriesMatches(
+    seriesId: string,
+    countryCode?: string
+  ): Promise<CricketSeriesMatchesResponse> {
     const cleanId = seriesId.trim();
     const featureEnabled = this.isFeatureEnabled();
     const providerConfigured = this.adapter.isConfigured();
@@ -439,6 +515,7 @@ export class CricketFeedService {
           success: true,
           featureEnabled: true,
           providerConfigured: true,
+          providerName: this.adapter.name,
           seriesId: cleanId,
           dataFreshness: list.length > 0 ? 'fresh' : 'unavailable',
           lastUpdatedAt: list[0]?.lastUpdatedAt ?? new Date().toISOString(),
@@ -447,23 +524,43 @@ export class CricketFeedService {
       }
 
       const { snapshot, freshness } = await this.getUpstreamLiveSnapshot();
-      const filtered = (snapshot?.matches ?? []).filter(
-        (m) => (m.seriesId || m.competitionId) === cleanId
-      );
+      const allMatches = snapshot?.matches ?? [];
+
+      let filtered: CricketMatch[];
+      if (cleanId.startsWith('country_') && cleanId.length === 10) {
+        const targetCode = cleanId.slice('country_'.length).toUpperCase();
+        filtered = allMatches.filter((m) => matchInvolvesCountry(m, targetCode));
+      } else {
+        filtered = allMatches.filter((m) => (m.seriesId || m.competitionId) === cleanId);
+        if (countryCode) {
+          filtered = [...filtered].sort((a, b) => {
+            const aMatch = matchInvolvesCountry(a, countryCode) ? 0 : 1;
+            const bMatch = matchInvolvesCountry(b, countryCode) ? 0 : 1;
+            if (aMatch !== bMatch) return aMatch - bMatch;
+            const aLive = a.status === 'live' ? 0 : 1;
+            const bLive = b.status === 'live' ? 0 : 1;
+            return aLive - bLive;
+          });
+        }
+      }
+
       return {
         success: true,
         featureEnabled: true,
         providerConfigured: true,
+        providerName: this.adapter.name,
         seriesId: cleanId,
         dataFreshness: filtered.length > 0 ? freshness : 'unavailable',
         lastUpdatedAt: snapshot?.lastUpdatedAt ?? null,
         matches: filtered,
+        sourceUrls: snapshot?.sourceUrls,
       };
     } catch {
       return {
         success: true,
         featureEnabled: true,
         providerConfigured: true,
+        providerName: this.adapter.name,
         seriesId: cleanId,
         dataFreshness: 'unavailable',
         lastUpdatedAt: null,
@@ -473,4 +570,7 @@ export class CricketFeedService {
   }
 }
 
-export const cricketFeedService = new CricketFeedService();
+export const cricketFeedService = new CricketFeedService(
+  createAutoCricketAdapter(process.env, { includePublicRss: true }) ??
+    new UnconfiguredCricketAdapter()
+);

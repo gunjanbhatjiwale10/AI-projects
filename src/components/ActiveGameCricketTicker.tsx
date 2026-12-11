@@ -1,28 +1,39 @@
 /**
  * Blocato® Arcade - Independent Selectable Active-Game Live Cricket Score Ticker
- * (v2.4: FE-038 / PO-006 Decision B / DEV-061..DEV-066)
+ * (v2.4: FE-038 / PO-006 Decision B / DEV-061..DEV-066 + Country-Aware Live Auto-Discovery)
  *
  * Isolation & Gameplay Safety Guarantees:
  * - Wrapped in its own React ErrorBoundary: any runtime error inside the ticker degrades cleanly
  *   and NEVER crashes, pauses, resets, or alters gameplay physics/scoring/timers.
  * - Mounted in a reserved slim strip ABOVE the gameplay board (zero board overlap).
  * - Opening the Series -> Match selector or toggling ticker visibility NEVER pauses or interrupts play.
- * - Score-region-only flash (configurable 1–2s) on confirmed score change with duplicate suppression,
- *   reconnect burst suppression, and `prefers-reduced-motion` support.
- * - Provider-confirmed event accents (`four`, `six`, `wicket`, `over_complete`) ONLY — never guessed
- *   from score deltas.
+ * - Automatically surfaces active live matches for the player's selected country first, and lets
+ *   the player switch countries or browse all world live matches right from the ticker popover.
  * - Offline/stale snapshots are visibly labelled OFFLINE or LAST UPDATED with timestamp (NEVER LIVE).
- * - Zero fabricated live scores when no commercial provider is configured.
+ * - Zero fabricated live scores when no live source is available.
  */
 
 import React, { Component, useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, Eye, EyeOff, Radio, RefreshCw, WifiOff, X } from 'lucide-react';
-import type {
-  CricketDataFreshness,
-  CricketMatch,
-  CricketPreferences,
-  CricketScoreEventType,
-  CricketSeries,
+import {
+  ChevronDown,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
+  Radio,
+  RefreshCw,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {
+  SUPPORTED_COUNTRIES,
+  findCountryByCode,
+  type CricketDataFreshness,
+  type CricketMatch,
+  type CricketPreferences,
+  type CricketScoreEventType,
+  type CricketSeries,
+  type CricketSourceLink,
 } from '../types/cricket';
 import {
   evaluateScoreFlashTransition,
@@ -89,6 +100,15 @@ function isFeatureFlagEnabled(): boolean {
   }
 }
 
+function formatProviderBadge(providerName?: string | null): string | null {
+  if (!providerName) return null;
+  const lower = providerName.toLowerCase();
+  if (lower.includes('cricapi')) return 'Live via CricketData API';
+  if (lower.includes('cricinfo')) return 'Live via ESPNcricinfo';
+  if (lower.includes('gemini')) return 'Live via Real-Time Web Search';
+  return `Live via ${providerName}`;
+}
+
 const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
   preferences,
   onUpdatePreferences,
@@ -98,9 +118,14 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
   );
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [seriesList, setSeriesList] = useState<CricketSeries[]>([]);
+  const [activeTabSeriesId, setActiveTabSeriesId] = useState<string | null>(null);
   const [seriesMatches, setSeriesMatches] = useState<CricketMatch[]>([]);
   const [providerConfigured, setProviderConfigured] = useState<boolean>(false);
+  const [providerName, setProviderName] = useState<string | null>(null);
+  const [sourceUrls, setSourceUrls] = useState<CricketSourceLink[]>([]);
   const [loadingSelector, setLoadingSelector] = useState(false);
+  const [autoLoading, setAutoLoading] = useState(false);
+  const [autoSelectedMatchId, setAutoSelectedMatchId] = useState<string | null>(null);
 
   const [selectedMatch, setSelectedMatch] = useState<CricketMatch | null>(null);
   const [freshness, setFreshness] = useState<CricketDataFreshness>('unavailable');
@@ -110,10 +135,15 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
   const wasOfflineOrInitialRef = useRef<boolean>(true);
   const lastFlashedEventIdRef = useRef<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+  const userClearedMatchRef = useRef<boolean>(false);
 
   const visible = preferences.showActiveGameTicker !== false;
+  const countryCode = (preferences.countryCode || 'IN').trim().toUpperCase();
+  const countryInfo = findCountryByCode(countryCode);
+  const countrySeriesId = `country_${countryCode.toLowerCase()}`;
   const selectedSeriesId = preferences.selectedSeriesId || null;
-  const selectedMatchId = preferences.selectedMatchId || null;
+  const pinnedMatchId = preferences.selectedMatchId || null;
+  const effectiveMatchId = pinnedMatchId || autoSelectedMatchId;
   const flashDurationMs = Math.max(1000, Math.min(2000, preferences.flashDurationMs ?? 1500));
 
   const prefersReducedMotion =
@@ -140,6 +170,9 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
     (incoming: CricketMatch | null, nextFreshness: CricketDataFreshness) => {
       if (incoming) {
         void saveCachedSelectedMatch(incoming);
+        if (incoming.sourceUrls && incoming.sourceUrls.length > 0) {
+          setSourceUrls(incoming.sourceUrls);
+        }
       }
 
       const decision = evaluateScoreFlashTransition({
@@ -178,9 +211,71 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
     };
   }, []);
 
+  // Auto-discover the top active live match for the selected country first (falls back to top live world match)
+  useEffect(() => {
+    if (!visible || pinnedMatchId || !isOnline || userClearedMatchRef.current) {
+      return;
+    }
+
+    let cancelled = false;
+    setAutoLoading(true);
+
+    const discoverTopMatch = async () => {
+      try {
+        const seriesRes = await fetchCricketSeries({ countryCode });
+        if (cancelled) return;
+        setProviderConfigured(seriesRes.providerConfigured);
+        if (seriesRes.providerName) setProviderName(seriesRes.providerName);
+        if (seriesRes.sourceUrls && seriesRes.sourceUrls.length > 0) {
+          setSourceUrls(seriesRes.sourceUrls);
+        }
+        setSeriesList(seriesRes.series);
+
+        if (!seriesRes.providerConfigured || seriesRes.series.length === 0) {
+          return;
+        }
+
+        // Strongly prefer the player's selected country series if it has an active live match
+        const countrySeries = seriesRes.series.find((s) => s.id === countrySeriesId);
+        const preferredSeries =
+          (countrySeries && countrySeries.status === 'live' ? countrySeries : null) ??
+          countrySeries ??
+          seriesRes.series.find((s) => s.status === 'live') ??
+          seriesRes.series[0];
+
+        if (!preferredSeries) return;
+        setActiveTabSeriesId(preferredSeries.id);
+
+        const matchesRes = await fetchCricketSeriesMatches(preferredSeries.id, { countryCode });
+        if (cancelled) return;
+        setSeriesMatches(matchesRes.matches);
+        if (matchesRes.providerName) setProviderName(matchesRes.providerName);
+        if (matchesRes.sourceUrls && matchesRes.sourceUrls.length > 0) {
+          setSourceUrls(matchesRes.sourceUrls);
+        }
+
+        const topMatch =
+          matchesRes.matches.find((m) => m.status === 'live') ?? matchesRes.matches[0];
+        if (topMatch) {
+          setAutoSelectedMatchId(topMatch.id);
+          applyIncomingMatch(topMatch, matchesRes.dataFreshness);
+        }
+      } finally {
+        if (!cancelled) {
+          setAutoLoading(false);
+        }
+      }
+    };
+
+    void discoverTopMatch();
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, pinnedMatchId, isOnline, countryCode, countrySeriesId, applyIncomingMatch]);
+
   // Load cached match immediately on mount/selection change, then stream or poll live updates
   useEffect(() => {
-    if (!visible || !selectedMatchId) {
+    if (!visible || !effectiveMatchId) {
       setSelectedMatch(null);
       setFreshness('unavailable');
       prevMatchRef.current = null;
@@ -192,18 +287,22 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
     wasOfflineOrInitialRef.current = true;
 
     const hydrateAndFetch = async () => {
-      const cached = await getCachedSelectedMatch(selectedMatchId);
+      const cached = await getCachedSelectedMatch(effectiveMatchId);
       if (!cancelled && cached?.match) {
-        applyIncomingMatch(cached.match, isOnline ? 'cached' : 'cached');
+        applyIncomingMatch(cached.match, 'cached');
       }
 
       if (!isOnline) {
         return;
       }
 
-      const liveRes = await fetchCricketMatchSummary(selectedMatchId, cached?.match);
+      const liveRes = await fetchCricketMatchSummary(effectiveMatchId, cached?.match);
       if (cancelled) return;
       setProviderConfigured(liveRes.providerConfigured);
+      if (liveRes.providerName) setProviderName(liveRes.providerName);
+      if (liveRes.sourceUrls && liveRes.sourceUrls.length > 0) {
+        setSourceUrls(liveRes.sourceUrls);
+      }
       if (liveRes.match) {
         applyIncomingMatch(liveRes.match, liveRes.dataFreshness);
       }
@@ -217,7 +316,7 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
 
     if (isOnline) {
       const sseUrl = resolveApiUrl(
-        `/api/cricket/stream?matchId=${encodeURIComponent(selectedMatchId)}`
+        `/api/cricket/stream?matchId=${encodeURIComponent(effectiveMatchId)}`
       );
       if (sseUrl && typeof EventSource !== 'undefined') {
         try {
@@ -246,16 +345,20 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
       }
 
       pollTimer = window.setInterval(() => {
-        void fetchCricketMatchSummary(selectedMatchId, prevMatchRef.current ?? undefined).then(
+        void fetchCricketMatchSummary(effectiveMatchId, prevMatchRef.current ?? undefined).then(
           (res) => {
             if (cancelled) return;
             setProviderConfigured(res.providerConfigured);
+            if (res.providerName) setProviderName(res.providerName);
+            if (res.sourceUrls && res.sourceUrls.length > 0) {
+              setSourceUrls(res.sourceUrls);
+            }
             if (res.match) {
               applyIncomingMatch(res.match, res.dataFreshness);
             }
           }
         );
-      }, 20000);
+      }, 30000);
     }
 
     return () => {
@@ -263,20 +366,38 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
       if (eventSource) eventSource.close();
       if (pollTimer) window.clearInterval(pollTimer);
     };
-  }, [visible, selectedMatchId, isOnline, applyIncomingMatch]);
+  }, [visible, effectiveMatchId, isOnline, applyIncomingMatch]);
 
   const loadSeriesAndMatches = useCallback(
-    async (activeSeriesId: string | null) => {
+    async (preferredSeriesId: string | null, targetCountryCode: string) => {
       setLoadingSelector(true);
       try {
-        const res = await fetchCricketSeries();
+        const res = await fetchCricketSeries({ countryCode: targetCountryCode });
         setProviderConfigured(res.providerConfigured);
+        if (res.providerName) setProviderName(res.providerName);
+        if (res.sourceUrls && res.sourceUrls.length > 0) {
+          setSourceUrls(res.sourceUrls);
+        }
         setSeriesList(res.series);
 
-        const targetSeries = activeSeriesId || res.series[0]?.id || null;
+        const targetCountryTabId = `country_${targetCountryCode.toLowerCase()}`;
+        const targetSeries =
+          preferredSeriesId && res.series.some((s) => s.id === preferredSeriesId)
+            ? preferredSeriesId
+            : res.series.find((s) => s.id === targetCountryTabId)?.id ||
+              res.series.find((s) => s.status === 'live')?.id ||
+              res.series[0]?.id ||
+              null;
+
+        setActiveTabSeriesId(targetSeries);
         if (targetSeries && res.providerConfigured) {
-          const mRes = await fetchCricketSeriesMatches(targetSeries);
+          const mRes = await fetchCricketSeriesMatches(targetSeries, {
+            countryCode: targetCountryCode,
+          });
           setSeriesMatches(mRes.matches);
+          if (mRes.sourceUrls && mRes.sourceUrls.length > 0) {
+            setSourceUrls(mRes.sourceUrls);
+          }
         } else {
           setSeriesMatches([]);
         }
@@ -291,20 +412,39 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
     const nextOpen = !selectorOpen;
     setSelectorOpen(nextOpen);
     if (nextOpen) {
-      void loadSeriesAndMatches(selectedSeriesId);
+      void loadSeriesAndMatches(activeTabSeriesId || selectedSeriesId, countryCode);
     }
   };
 
   const handleSelectSeries = (seriesId: string) => {
+    setActiveTabSeriesId(seriesId);
     onUpdatePreferences({ selectedSeriesId: seriesId });
-    void fetchCricketSeriesMatches(seriesId).then((res) => {
+    void fetchCricketSeriesMatches(seriesId, { countryCode }).then((res) => {
       setSeriesMatches(res.matches);
+      if (res.sourceUrls && res.sourceUrls.length > 0) {
+        setSourceUrls(res.sourceUrls);
+      }
     });
   };
 
-  const handleSelectMatch = (match: CricketMatch) => {
+  const handleSelectCountry = (nextCode: string) => {
+    const chosen = findCountryByCode(nextCode);
+    userClearedMatchRef.current = false;
+    setAutoSelectedMatchId(null);
     onUpdatePreferences({
-      selectedSeriesId: match.seriesId || match.competitionId,
+      countryCode: chosen.code,
+      countryName: chosen.name,
+      selectedSeriesId: `country_${chosen.code.toLowerCase()}`,
+      selectedMatchId: null,
+    });
+    void loadSeriesAndMatches(`country_${chosen.code.toLowerCase()}`, chosen.code);
+  };
+
+  const handleSelectMatch = (match: CricketMatch) => {
+    userClearedMatchRef.current = false;
+    setAutoSelectedMatchId(match.id);
+    onUpdatePreferences({
+      selectedSeriesId: activeTabSeriesId || match.seriesId || match.competitionId,
       selectedMatchId: match.id,
       showActiveGameTicker: true,
     });
@@ -321,15 +461,26 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
     isOnline,
   });
 
+  const activeSources =
+    selectedMatch?.sourceUrls && selectedMatch.sourceUrls.length > 0
+      ? selectedMatch.sourceUrls
+      : sourceUrls;
+  const providerSubtitle = formatProviderBadge(providerName);
+  const hasCountryTab = seriesList.some((s) => s.id === countrySeriesId);
+
   if (!visible) {
     return (
-      <div className="w-full max-w-4xl mx-auto px-2 pb-1 flex justify-end">
+      <div
+        data-no-gesture="true"
+        className="w-full max-w-4xl mx-auto px-2 pb-1 flex justify-end"
+      >
         <button
           type="button"
           onClick={() => onUpdatePreferences({ showActiveGameTicker: true })}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-700/60 bg-slate-900/70 px-2 py-0.5 text-[10px] font-mono text-slate-400 hover:text-cyan-200 cursor-pointer"
+          onMouseDown={(e) => e.preventDefault()}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-700/70 bg-slate-900/80 px-2.5 py-1 text-[10px] font-mono text-slate-300 hover:text-cyan-200 cursor-pointer"
         >
-          <Eye className="h-3 w-3" />
+          <Eye className="h-3 w-3" aria-hidden="true" />
           <span>Show Cricket Ticker</span>
         </button>
       </div>
@@ -338,10 +489,11 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
 
   return (
     <div
+      data-no-gesture="true"
       className="relative w-full max-w-4xl mx-auto px-2 pb-1.5 z-20"
       aria-label="Live Cricket Score Ticker"
     >
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/60 bg-slate-950/85 px-2.5 py-1 text-[11px] text-slate-200 backdrop-blur-sm">
+      <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/70 bg-slate-950/90 px-2.5 py-1 text-[11px] text-slate-200 backdrop-blur-sm">
         {/* Left: Status Badge + Compact Single-Match Score */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <span
@@ -350,13 +502,16 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                 : badge === 'OFFLINE' || badge === 'LAST_UPDATED'
                 ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                : 'bg-slate-800 text-slate-400 border border-slate-700'
+                : 'bg-slate-800 text-slate-300 border border-slate-700'
             }`}
           >
             {badge === 'OFFLINE' ? (
-              <WifiOff className="h-2.5 w-2.5" />
+              <WifiOff className="h-2.5 w-2.5" aria-hidden="true" />
             ) : (
-              <Radio className={`h-2.5 w-2.5 ${badge === 'LIVE' ? 'animate-pulse' : ''}`} />
+              <Radio
+                className={`h-2.5 w-2.5 ${badge === 'LIVE' ? 'animate-pulse' : ''}`}
+                aria-hidden="true"
+              />
             )}
             <span>{badge.replace('_', ' ')}</span>
           </span>
@@ -376,7 +531,7 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
                   {selectedMatch.teamA.score ? selectedMatch.teamA.score : '—'}
                   {selectedMatch.teamA.overs ? ` (${selectedMatch.teamA.overs})` : ''}
                 </span>
-                <span className="text-slate-500">vs</span>
+                <span className="text-slate-400">vs</span>
                 <span>
                   {selectedMatch.teamB.shortName}{' '}
                   {selectedMatch.teamB.score ? selectedMatch.teamB.score : ''}
@@ -390,15 +545,21 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
               </span>
               {(badge === 'OFFLINE' || badge === 'LAST_UPDATED') && selectedMatch.lastUpdatedAt && (
                 <span className="font-mono text-[10px] text-amber-300/90 hidden md:inline shrink-0">
-                  Updated {new Date(selectedMatch.lastUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  Updated{' '}
+                  {new Date(selectedMatch.lastUpdatedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
                 </span>
               )}
             </div>
           ) : (
-            <span className="font-mono text-[10px] text-slate-400 truncate">
-              {providerConfigured
-                ? 'Select a live cricket match to follow during play'
-                : 'Cricket Ticker · Select Match (No live provider configured)'}
+            <span className="font-mono text-[10px] text-slate-300 truncate">
+              {autoLoading
+                ? `Checking live ${countryInfo.name} cricket matches...`
+                : providerConfigured
+                ? `Select a live cricket match (${countryInfo.code})`
+                : 'Cricket Ticker · Select Match'}
             </span>
           )}
         </div>
@@ -411,8 +572,8 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
             onMouseDown={(e) => e.preventDefault()}
             className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-cyan-200 hover:border-cyan-500/50 cursor-pointer"
           >
-            <span>{selectedMatch ? 'Switch' : 'Select Match'}</span>
-            <ChevronDown className="h-3 w-3" />
+            <span>{selectedMatch ? `${countryCode} · Switch` : 'Select Match'}</span>
+            <ChevronDown className="h-3 w-3" aria-hidden="true" />
           </button>
 
           <button
@@ -421,56 +582,107 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
             onMouseDown={(e) => e.preventDefault()}
             title="Hide cricket ticker"
             aria-label="Hide cricket ticker"
-            className="rounded border border-slate-700/70 bg-slate-900 p-1 text-slate-400 hover:text-white cursor-pointer"
+            className="rounded border border-slate-700/70 bg-slate-900 p-1 text-slate-300 hover:text-white cursor-pointer"
           >
-            <EyeOff className="h-3 w-3" />
+            <EyeOff className="h-3 w-3" aria-hidden="true" />
           </button>
         </div>
       </div>
 
       {/* Lightweight Popover Selector (never pauses or resets active game) */}
       {selectorOpen && (
-        <div className="absolute right-2 top-full mt-1 w-80 max-w-[calc(100vw-1rem)] rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur-md z-30 text-xs text-slate-200">
+        <div
+          data-no-gesture="true"
+          className="absolute right-2 top-full mt-1 w-84 max-w-[calc(100vw-1rem)] rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur-md z-30 text-xs text-slate-200"
+        >
           <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-            <span className="font-bold text-slate-100">Select Cricket Match</span>
+            <div>
+              <span className="font-bold text-slate-100 block">Live Cricket Matches</span>
+              {providerSubtitle && (
+                <span className="text-[10px] font-mono text-emerald-300 block">
+                  {providerSubtitle}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => void loadSeriesAndMatches(selectedSeriesId)}
-                className="p-1 text-slate-400 hover:text-cyan-300 cursor-pointer"
-                title="Refresh series"
+                onClick={() =>
+                  void loadSeriesAndMatches(activeTabSeriesId || selectedSeriesId, countryCode)
+                }
+                onMouseDown={(e) => e.preventDefault()}
+                className="p-1.5 text-slate-300 hover:text-cyan-300 cursor-pointer"
+                title="Refresh matches"
+                aria-label="Refresh cricket matches"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${loadingSelector ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loadingSelector ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
               <button
                 type="button"
                 onClick={() => setSelectorOpen(false)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                onMouseDown={(e) => e.preventDefault()}
+                className="p-1.5 text-slate-300 hover:text-white cursor-pointer"
                 title="Close selector"
+                aria-label="Close cricket match selector"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>
 
+          {/* Selected Country Filter (instant switch without leaving gameplay) */}
+          <div className="mt-2 flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+            <label
+              htmlFor="ticker-country-select"
+              className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-300 shrink-0"
+            >
+              <Globe className="w-3 h-3 text-cyan-400" aria-hidden="true" />
+              <span>Country:</span>
+            </label>
+            <select
+              id="ticker-country-select"
+              value={countryCode}
+              onChange={(e) => handleSelectCountry(e.target.value)}
+              className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-100 focus:border-cyan-400 focus:outline-none"
+            >
+              {SUPPORTED_COUNTRIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.name} ({c.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
           {!providerConfigured ? (
-            <div className="py-3 text-[11px] text-slate-400 leading-relaxed">
-              No commercial cricket feed provider is configured on this server yet. Live match scores are never fabricated. Your game continues uninterrupted.
+            <div className="py-3 text-[11px] text-slate-300 leading-relaxed">
+              No live cricket feed source is reachable right now. Live match scores are never
+              fabricated. Your game continues uninterrupted.
             </div>
           ) : seriesList.length === 0 ? (
-            <div className="py-3 text-[11px] text-slate-400">
-              No active cricket series returned by the configured provider right now.
+            <div className="py-3 text-[11px] text-slate-300">
+              No active or live cricket matches were found right now. Tap refresh to check again.
             </div>
           ) : (
             <div className="mt-2 space-y-2">
+              {!hasCountryTab && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-1 text-[10px] text-slate-300">
+                  No active match for <strong>{countryInfo.name}</strong> right now — showing live
+                  world matches below.
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-1">
                 {seriesList.map((s) => (
                   <button
                     key={s.id}
                     type="button"
                     onClick={() => handleSelectSeries(s.id)}
+                    onMouseDown={(e) => e.preventDefault()}
                     className={`rounded-md border px-2 py-1 text-[10px] font-semibold cursor-pointer ${
-                      (selectedSeriesId || seriesList[0]?.id) === s.id
+                      (activeTabSeriesId || seriesList[0]?.id) === s.id
                         ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
                         : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:text-white'
                     }`}
@@ -480,39 +692,74 @@ const ActiveGameCricketTickerInner: React.FC<ActiveGameCricketTickerProps> = ({
                 ))}
               </div>
 
-              <div className="max-h-40 overflow-y-auto space-y-1">
+              <div className="max-h-44 overflow-y-auto space-y-1">
                 {seriesMatches.map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => handleSelectMatch(m)}
+                    onMouseDown={(e) => e.preventDefault()}
                     className={`w-full text-left rounded-lg border px-2.5 py-1.5 transition-colors cursor-pointer ${
-                      selectedMatchId === m.id
+                      effectiveMatchId === m.id
                         ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-100'
-                        : 'border-slate-800 bg-slate-950/60 hover:border-slate-700 text-slate-200'
+                        : 'border-slate-800 bg-slate-950/60 hover:border-slate-600 text-slate-200'
                     }`}
                   >
-                    <div className="flex items-center justify-between font-mono text-[11px] font-semibold">
-                      <span>
-                        {m.teamA.shortName} vs {m.teamB.shortName}
+                    <div className="flex items-center justify-between gap-2 font-mono text-[11px] font-semibold">
+                      <span className="truncate">
+                        {m.teamA.shortName}
+                        {m.teamA.score ? ` ${m.teamA.score}` : ''} vs {m.teamB.shortName}
+                        {m.teamB.score ? ` ${m.teamB.score}` : ''}
                       </span>
-                      <span className="text-[9px] uppercase text-slate-400">{m.status}</span>
+                      <span
+                        className={`text-[9px] uppercase font-bold shrink-0 ${
+                          m.status === 'live' ? 'text-emerald-300' : 'text-slate-400'
+                        }`}
+                      >
+                        {m.status}
+                      </span>
                     </div>
-                    <div className="text-[10px] text-slate-400 truncate">{m.statusText}</div>
+                    <div className="text-[10px] text-slate-300 truncate">{m.statusText}</div>
                   </button>
                 ))}
               </div>
             </div>
           )}
 
-          {selectedMatchId && (
+          {/* Official / Grounded Source Attribution */}
+          {activeSources.length > 0 && (
+            <div className="mt-2 pt-2 border-t border-slate-800 space-y-1">
+              <span className="text-[9px] uppercase tracking-wider font-mono text-slate-400 block">
+                Verified Sources
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {activeSources.slice(0, 3).map((src) => (
+                  <a
+                    key={src.uri}
+                    href={src.uri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[10px] font-mono text-cyan-300 hover:text-cyan-200 underline underline-offset-2 max-w-[240px] truncate"
+                  >
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{src.title}</span>
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {effectiveMatchId && (
             <div className="mt-2 pt-2 border-t border-slate-800 flex justify-end">
               <button
                 type="button"
                 onClick={() => {
+                  userClearedMatchRef.current = true;
+                  setAutoSelectedMatchId(null);
                   onUpdatePreferences({ selectedMatchId: null });
                   setSelectorOpen(false);
                 }}
+                onMouseDown={(e) => e.preventDefault()}
                 className="text-[10px] text-slate-400 hover:text-rose-300 cursor-pointer"
               >
                 Clear Selected Match

@@ -5,7 +5,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { X, RefreshCw } from 'lucide-react';
+import { ExternalLink, X, RefreshCw } from 'lucide-react';
 import type { CricketDataFreshness, CricketMatch } from '../types/cricket';
 import { fetchCricketMatchSummary } from '../services/cricketService';
 import type { ThemeConfig } from '../utils/themes';
@@ -161,6 +161,27 @@ export const CricketMatchSummaryModal: React.FC<CricketMatchSummaryModalProps> =
             <p className="text-[11px] font-mono text-slate-400 tabular-nums">
               Status: {freshnessLabel} · Last updated {formatDateTime(activeMatch.lastUpdatedAt)}
             </p>
+            {activeMatch.sourceUrls && activeMatch.sourceUrls.length > 0 && (
+              <div className="pt-2 border-t border-slate-800/80 space-y-1">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">
+                  Verified Sources
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {activeMatch.sourceUrls.slice(0, 4).map((src) => (
+                    <a
+                      key={src.uri}
+                      href={src.uri}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-300 hover:text-cyan-200 underline underline-offset-2"
+                    >
+                      <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>{src.title}</span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

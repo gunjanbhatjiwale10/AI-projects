@@ -219,9 +219,12 @@ export async function getCachedSelectedMatch(
 }
 
 export async function fetchCricketSeries(
-  options?: { fetchImpl?: typeof fetch }
+  options?: { countryCode?: string; fetchImpl?: typeof fetch }
 ): Promise<import('../types/cricket').CricketSeriesListResponse> {
-  const endpoint = resolveApiUrl('/api/cricket/series');
+  const query = options?.countryCode
+    ? `?country=${encodeURIComponent(options.countryCode.trim().toUpperCase())}`
+    : '';
+  const endpoint = resolveApiUrl(`/api/cricket/series${query}`);
   if (!endpoint) {
     return {
       success: true,
@@ -251,9 +254,12 @@ export async function fetchCricketSeries(
 
 export async function fetchCricketSeriesMatches(
   seriesId: string,
-  options?: { fetchImpl?: typeof fetch }
+  options?: { countryCode?: string; fetchImpl?: typeof fetch }
 ): Promise<import('../types/cricket').CricketSeriesMatchesResponse> {
-  const endpoint = resolveApiUrl(`/api/cricket/series/${encodeURIComponent(seriesId)}/matches`);
+  const query = options?.countryCode
+    ? `?country=${encodeURIComponent(options.countryCode.trim().toUpperCase())}`
+    : '';
+  const endpoint = resolveApiUrl(`/api/cricket/series/${encodeURIComponent(seriesId)}/matches${query}`);
   if (!endpoint) {
     return {
       success: true,
