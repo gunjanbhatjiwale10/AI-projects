@@ -732,6 +732,7 @@ describe('v2.6 WS-10 — Daily Rewards API, Routing & Parity', () => {
     const unauthHtml = renderToStaticMarkup(
       React.createElement(DailyLuckyDrawPanel, {
         isAuthenticated: false,
+        authEnabled: true,
         onOpenAuth: noopClick,
         liveOps: null,
         liveOpsState: 'unauthenticated',

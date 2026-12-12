@@ -36,6 +36,7 @@ import { soundEngine } from '../utils/soundEngine';
 import { getProviderDisplayLabel } from '../utils/auth';
 import { PixelAvatar } from './PixelAvatar';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
+import { RELEASE_FEATURES } from '../config/releaseFeatures';
 
 interface HeaderProps {
   currentMode: GameMode;
@@ -54,6 +55,7 @@ interface HeaderProps {
   userProfile: UserProfile;
   onOpenProfile: () => void;
   currentUser: AuthUser | null;
+  authEnabled?: boolean;
   onOpenAuth: () => void;
   onSignOut: () => void;
   onOpenShare: () => void;
@@ -87,6 +89,7 @@ export const Header: React.FC<HeaderProps> = ({
   userProfile,
   onOpenProfile,
   currentUser,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenAuth,
   onSignOut,
   onOpenShare,
@@ -361,6 +364,25 @@ export const Header: React.FC<HeaderProps> = ({
                   {currentUser.displayName}
                 </span>
               </button>
+            ) : !authEnabled ? (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playButtonClick();
+                  onOpenProfile();
+                }}
+                aria-label={`Open player profile for ${userProfile.name}`}
+                className={`min-h-[44px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${iconBtnClass}`}
+              >
+                <PixelAvatar
+                  avatar={userProfile.avatar}
+                  size="xs"
+                  bordered={false}
+                />
+                <span className="hidden sm:inline font-mono truncate max-w-[90px]">
+                  {userProfile.name}
+                </span>
+              </button>
             ) : (
               <button
                 type="button"
@@ -428,7 +450,7 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <div>
                 <h2 className="text-sm font-arcade font-bold tracking-wide">MENU</h2>
-                {currentUser && (
+                {authEnabled && currentUser ? (
                   <p
                     className={`text-[11px] font-mono mt-0.5 ${
                       isGameboy ? 'text-[#2b3820]' : 'text-slate-300'
@@ -436,7 +458,15 @@ export const Header: React.FC<HeaderProps> = ({
                   >
                     {currentUser.displayName} · {getProviderDisplayLabel(currentUser.provider)}
                   </p>
-                )}
+                ) : !authEnabled ? (
+                  <p
+                    className={`text-[11px] font-mono mt-0.5 ${
+                      isGameboy ? 'text-[#2b3820]' : 'text-slate-300'
+                    }`}
+                  >
+                    {userProfile.name} · Free to Play
+                  </p>
+                ) : null}
               </div>
               <button
                 type="button"
@@ -647,7 +677,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 )}
 
-                {currentUser && (
+                {authEnabled && currentUser && (
                   <button
                     type="button"
                     onClick={() => closeAndRun(onSignOut)}

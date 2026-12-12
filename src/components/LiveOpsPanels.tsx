@@ -36,6 +36,7 @@ import {
   type TournamentMode,
 } from '../config/liveOpsConfig';
 import { COSMETIC_SHOP_CATALOGUE } from '../config/engagementConfig';
+import { RELEASE_FEATURES } from '../config/releaseFeatures';
 
 function formatIstResetTime(resetAtMs: number): string {
   try {
@@ -66,6 +67,7 @@ function formatSprintMs(ms: number): string {
 
 interface LuckyDrawPanelProps {
   isAuthenticated: boolean;
+  authEnabled?: boolean;
   onOpenAuth: () => void;
   liveOps: LiveOpsSnapshot | null;
   liveOpsState?: LiveOpsLoadState;
@@ -78,6 +80,7 @@ interface LuckyDrawPanelProps {
 
 export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
   isAuthenticated,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenAuth,
   liveOps,
   liveOpsState,
@@ -180,14 +183,23 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
     const stateCard = (() => {
       switch (resolvedState) {
         case 'unauthenticated':
-          return {
-            badge: 'AUTHENTICATION REQUIRED',
-            tone: 'border-amber-500/35 bg-amber-500/10 text-amber-100',
-            title: 'Sign In Required for Daily Rewards',
-            body: 'Only signed-in, verified accounts can load Daily Rewards or earn Gold Coins. Guest players can play all four game modes free without a coin wallet.',
-            showSignIn: true,
-            showRetry: false,
-          };
+          return authEnabled
+            ? {
+                badge: 'AUTHENTICATION REQUIRED',
+                tone: 'border-amber-500/35 bg-amber-500/10 text-amber-100',
+                title: 'Sign In Required for Daily Rewards',
+                body: 'Only signed-in, verified accounts can load Daily Rewards or earn Gold Coins. Guest players can play all four game modes free without a coin wallet.',
+                showSignIn: true,
+                showRetry: false,
+              }
+            : {
+                badge: 'UPCOMING UPDATE',
+                tone: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-100',
+                title: 'Cloud Daily Rewards Coming Soon',
+                body: 'External accounts and Daily Rewards will launch in an upcoming update. Enjoy unlimited free play across Marathon, Sprint 40L, Ultra 2M, and Zen right now!',
+                showSignIn: false,
+                showRetry: false,
+              };
         case 'loading':
           return {
             badge: 'LOADING',
@@ -455,6 +467,7 @@ export const DailyLuckyDrawPanel: React.FC<LuckyDrawPanelProps> = ({
 
 interface SixDayStreakPanelProps {
   isAuthenticated: boolean;
+  authEnabled?: boolean;
   onOpenAuth: () => void;
   liveOps: LiveOpsSnapshot | null;
   busyKey: string | null;
@@ -463,6 +476,7 @@ interface SixDayStreakPanelProps {
 
 export const SixDayStreakPanel: React.FC<SixDayStreakPanelProps> = ({
   isAuthenticated,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenAuth,
   liveOps,
   busyKey,
@@ -506,14 +520,18 @@ export const SixDayStreakPanel: React.FC<SixDayStreakPanelProps> = ({
       {!isAuthenticated && (
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
           <p className="text-xs text-amber-200">
-            Streaks are account-level and require signed-in verified sessions. Guest streaks are not persisted.
+            {authEnabled
+              ? 'Streaks are account-level and require signed-in verified sessions. Guest streaks are not persisted.'
+              : '6-Day Cloud Play Streaks will unlock with player accounts in an upcoming update.'}
           </p>
-          <button
-            onClick={onOpenAuth}
-            className="px-3 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0"
-          >
-            Sign In
-          </button>
+          {authEnabled && (
+            <button
+              onClick={onOpenAuth}
+              className="px-3 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0"
+            >
+              Sign In
+            </button>
+          )}
         </div>
       )}
 
@@ -578,6 +596,7 @@ export const SixDayStreakPanel: React.FC<SixDayStreakPanelProps> = ({
 
 interface TreasureTrailPanelProps {
   isAuthenticated: boolean;
+  authEnabled?: boolean;
   onOpenAuth: () => void;
   liveOps: LiveOpsSnapshot | null;
   busyKey: string | null;
@@ -586,6 +605,7 @@ interface TreasureTrailPanelProps {
 
 export const TreasureTrailPanel: React.FC<TreasureTrailPanelProps> = ({
   isAuthenticated,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenAuth,
   liveOps,
   busyKey,
@@ -613,10 +633,12 @@ export const TreasureTrailPanel: React.FC<TreasureTrailPanelProps> = ({
             Treasure Trail · Linear Milestone Path ({completed}/{nodes.length})
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Cumulative verified play unlocks sequential account milestones. One-time rewards only — no paid skips or repeatable coin loops.
+            {authEnabled
+              ? 'Cumulative verified play unlocks sequential account milestones. One-time rewards only — no paid skips or repeatable coin loops.'
+              : 'Preview upcoming Treasure Trail milestones — account tracking launches in an upcoming update.'}
           </p>
         </div>
-        {!isAuthenticated && (
+        {!isAuthenticated && authEnabled && (
           <button
             onClick={onOpenAuth}
             className="px-3 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
@@ -717,6 +739,7 @@ export const TreasureTrailPanel: React.FC<TreasureTrailPanelProps> = ({
 
 interface WeeklyTournamentsPanelProps {
   isAuthenticated: boolean;
+  authEnabled?: boolean;
   onOpenAuth: () => void;
   liveOps: LiveOpsSnapshot | null;
   busyKey: string | null;
@@ -725,6 +748,7 @@ interface WeeklyTournamentsPanelProps {
 
 export const WeeklyTournamentsPanel: React.FC<WeeklyTournamentsPanelProps> = ({
   isAuthenticated,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenAuth,
   liveOps,
   busyKey,
@@ -802,13 +826,19 @@ export const WeeklyTournamentsPanel: React.FC<WeeklyTournamentsPanelProps> = ({
 
       {!isAuthenticated ? (
         <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-center space-y-2">
-          <p className="text-xs text-slate-300">Sign in and complete verified ranked runs to enter Weekly Tournaments.</p>
-          <button
-            onClick={onOpenAuth}
-            className="px-4 py-1.5 rounded-lg text-xs font-mono font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 cursor-pointer"
-          >
-            Sign In
-          </button>
+          <p className="text-xs text-slate-300">
+            {authEnabled
+              ? 'Sign in and complete verified ranked runs to enter Weekly Tournaments.'
+              : 'Weekly Online Tournaments will launch alongside player accounts in an upcoming update.'}
+          </p>
+          {authEnabled && (
+            <button
+              onClick={onOpenAuth}
+              className="px-4 py-1.5 rounded-lg text-xs font-mono font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 cursor-pointer"
+            >
+              Sign In
+            </button>
+          )}
         </div>
       ) : (
         <div className="p-4 rounded-2xl bg-slate-900/50 border border-slate-800 space-y-3">
@@ -875,6 +905,7 @@ export const WeeklyTournamentsPanel: React.FC<WeeklyTournamentsPanelProps> = ({
 
 interface SeasonalEventsPanelProps {
   isAuthenticated: boolean;
+  authEnabled?: boolean;
   onOpenAuth: () => void;
   liveOps: LiveOpsSnapshot | null;
   busyKey: string | null;
@@ -883,6 +914,7 @@ interface SeasonalEventsPanelProps {
 
 export const SeasonalEventsPanel: React.FC<SeasonalEventsPanelProps> = ({
   isAuthenticated,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenAuth,
   liveOps,
   busyKey,
@@ -907,10 +939,12 @@ export const SeasonalEventsPanel: React.FC<SeasonalEventsPanelProps> = ({
             Weekend &amp; Seasonal Events (Free Individual Challenges)
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Server-scheduled IST event windows using verified sessions only. Zero paid entry or cash prizes.
+            {authEnabled
+              ? 'Server-scheduled IST event windows using verified sessions only. Zero paid entry or cash prizes.'
+              : 'Preview seasonal event challenges — online event claiming will arrive in an upcoming update.'}
           </p>
         </div>
-        {!isAuthenticated && (
+        {!isAuthenticated && authEnabled && (
           <button
             onClick={onOpenAuth}
             className="px-3 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"

@@ -28,6 +28,7 @@ import { AuthUser } from '../types/auth';
 import type { ClientCelebrationBroadcast, ClientMilestoneStatus } from '../services/cloudService';
 import type { CricketFeaturedResponse, CricketMatch } from '../types/cricket';
 import { GAME_MODE_RULES } from '../config/gameplayConfig';
+import { RELEASE_FEATURES } from '../config/releaseFeatures';
 import type { ProgressionTab } from './ProgressionHubModal';
 import { CelebrationBanner } from './CelebrationBanner';
 
@@ -51,6 +52,7 @@ interface HomeScreenProps {
   onOpenHowToPlay: () => void;
   onOpenTerms?: () => void;
   onOpenAuth?: () => void;
+  authEnabled?: boolean;
   onOpenFeedback?: () => void;
   currentUser?: AuthUser | null;
   guestGamesPlayed?: number;
@@ -78,6 +80,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenHowToPlay,
   onOpenTerms,
   onOpenAuth,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenFeedback,
   currentUser,
   guestGamesPlayed = 0,
@@ -94,7 +97,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   soundEnabled = true,
 }) => {
   const isGameboy = themeConfig.id === 'gameboy';
-  const isGuestLimitReached = !currentUser && guestGamesPlayed >= 2;
+  const isGuestLimitReached =
+    authEnabled &&
+    RELEASE_FEATURES.enforceGuestGameLimit &&
+    !currentUser &&
+    guestGamesPlayed >= 2;
 
   const modes: {
     id: GameMode;
@@ -198,6 +205,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             >
               2/2 guest games played · Sign in to keep playing
             </button>
+          ) : !authEnabled ? (
+            <>
+              <span className="font-bold">{userProfile.name}</span>
+              <span aria-hidden="true">·</span>
+              <span>Free to Play</span>
+              {topScore > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">Best {topScore.toLocaleString()}</span>
+                </>
+              )}
+            </>
           ) : (
             <>
               <span>Guest Pass: {2 - guestGamesPlayed} of 2 free games left</span>

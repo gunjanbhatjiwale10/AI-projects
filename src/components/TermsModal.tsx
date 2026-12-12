@@ -7,6 +7,7 @@
 import React, { useState } from 'react';
 import { ThemeConfig } from '../utils/themes';
 import { soundEngine } from '../utils/soundEngine';
+import { RELEASE_FEATURES } from '../config/releaseFeatures';
 import {
   FileText,
   ShieldCheck,
@@ -98,19 +99,34 @@ export const TermsModal: React.FC<TermsModalProps> = ({
             <div className="flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
               <div>
-                <strong>Mandatory Player Agreement:</strong> You must read and agree to all terms and conditions below before starting a game. Guests receive a free 2-game pass, after which sign-up is mandatory.
+                <strong>Player Agreement:</strong>{' '}
+                {RELEASE_FEATURES.enforceGuestGameLimit
+                  ? 'You must read and agree to all terms and conditions below before starting a game. Guests receive a free 2-game pass, after which sign-up is mandatory.'
+                  : 'Blocato® Arcade is currently open Free-to-Play with unlimited gameplay across all 4 modes. Player accounts and cloud sync will arrive in an upcoming update.'}
               </div>
             </div>
           </div>
 
-          {/* Section 1: Terms of Service & Guest Limit */}
+          {/* Section 1: Terms of Service & Access */}
           <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5" />
-              <span>1. Terms of Service & 2-Game Guest Limit</span>
+              <span>
+                {RELEASE_FEATURES.enforceGuestGameLimit
+                  ? '1. Terms of Service & 2-Game Guest Limit'
+                  : '1. Terms of Service & Free-to-Play Access'}
+              </span>
             </h3>
             <p className="text-slate-400">
-              By accessing Blocato® Arcade, you agree to comply with all arcade rules. Guest players are allowed a trial of <strong>two (2) games</strong>. Following the completion of two games, player registration (sign up or sign in) is <strong>mandatory</strong>. Only authenticated candidates with verified profiles may access unlimited gameplay, daily challenges, and leaderboard ranking.
+              {RELEASE_FEATURES.enforceGuestGameLimit ? (
+                <>
+                  By accessing Blocato® Arcade, you agree to comply with all arcade rules. Guest players are allowed a trial of <strong>two (2) games</strong>. Following the completion of two games, player registration (sign up or sign in) is <strong>mandatory</strong>. Only authenticated candidates with verified profiles may access unlimited gameplay, daily challenges, and leaderboard ranking.
+                </>
+              ) : (
+                <>
+                  By accessing Blocato® Arcade, you agree to comply with all arcade rules. All four modes (Marathon, Sprint 40L, Ultra 2M, and Zen) are <strong>100% Free-to-Play</strong> with unlimited games, local high-score tracking, and custom pixel avatars saved on your device. Optional cloud accounts and global sync will be introduced in an upcoming update.
+                </>
+              )}
             </p>
           </div>
 

@@ -38,6 +38,7 @@ import {
 import { ThemeConfig } from '../utils/themes';
 import { PixelAvatar } from './PixelAvatar';
 import { soundEngine } from '../utils/soundEngine';
+import { RELEASE_FEATURES } from '../config/releaseFeatures';
 
 interface LeaderboardModalProps {
   isOpen: boolean;
@@ -68,7 +69,9 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   const defaultOfficialMode: OfficialMode =
     initialMode === 'sprint' || initialMode === 'ultra' ? initialMode : 'marathon';
 
-  const [sourceTab, setSourceTab] = useState<SourceTab>('official');
+  const [sourceTab, setSourceTab] = useState<SourceTab>(
+    RELEASE_FEATURES.externalLoginEnabled ? 'official' : 'local'
+  );
   const [officialMode, setOfficialMode] = useState<OfficialMode>(defaultOfficialMode);
   const [officialCycle, setOfficialCycle] = useState<LeaderboardCycle>('all_time');
   const [localTab, setLocalTab] = useState<GameMode | 'all'>(initialMode);
@@ -461,12 +464,16 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               <ShieldCheck className="w-7 h-7 text-slate-600 mx-auto" />
               <p className="text-sm text-slate-400">
                 {sourceTab === 'official'
-                  ? `No verified ${officialMode} scores recorded yet. Sign in and finish a run to claim #1!`
+                  ? RELEASE_FEATURES.externalLoginEnabled
+                    ? `No verified ${officialMode} scores recorded yet. Sign in and finish a run to claim #1!`
+                    : `Global cloud leaderboards will arrive in an upcoming update. Switch to Local & Legacy History to view your saved ${officialMode} scores!`
                   : 'No local scores found in this category.'}
               </p>
               {sourceTab === 'official' && (
                 <p className="text-[11px] text-slate-500 font-mono">
-                  Zen mode & unverified guest runs are excluded from official global tables.
+                  {RELEASE_FEATURES.externalLoginEnabled
+                    ? 'Zen mode & unverified guest runs are excluded from official global tables.'
+                    : 'Your local high scores are saved automatically on this device across all 4 modes.'}
                 </p>
               )}
             </div>

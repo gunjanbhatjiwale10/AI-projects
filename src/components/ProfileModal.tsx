@@ -66,6 +66,7 @@ import {
   saveCricketPreferences,
 } from '../services/cricketPreferences';
 import { resolveApiUrl } from '../utils/runtime';
+import { RELEASE_FEATURES } from '../config/releaseFeatures';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -81,6 +82,7 @@ interface ProfileModalProps {
   progression?: ProgressionSnapshot | null;
   onLiveOpsUpdated?: (snapshot: ClientLiveOpsSnapshot) => void;
   onOpenAuth?: () => void;
+  authEnabled?: boolean;
   onOpenShare?: () => void;
   onOpenDailyChallenge?: () => void;
   onAccountDeleted?: () => void;
@@ -122,6 +124,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   progression = null,
   onLiveOpsUpdated,
   onOpenAuth,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenShare,
   onOpenDailyChallenge,
   onAccountDeleted,
@@ -555,20 +558,22 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       {currentUser.emailVerified ? 'Verified' : 'Verify Email'}
                     </span>
                   </span>
+                ) : authEnabled && onOpenAuth ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAuth();
+                    }}
+                    className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1"
+                  >
+                    <LogIn className="w-3 h-3" />
+                    <span>Sign in for cloud sync</span>
+                  </button>
                 ) : (
-                  onOpenAuth && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenAuth();
-                      }}
-                      className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1"
-                    >
-                      <LogIn className="w-3 h-3" />
-                      <span>Sign in for cloud sync</span>
-                    </button>
-                  )
+                  <span className="text-[11px] text-emerald-400 font-mono">
+                    Free-to-Play · Saved on This Device
+                  </span>
                 )}
               </div>
             </div>
@@ -1263,21 +1268,34 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
               {!currentUser ? (
                 <div className="py-5 text-center space-y-3">
-                  <ShieldCheck className="w-8 h-8 text-slate-600 mx-auto" />
-                  <p className="text-slate-300">
-                    Sign in with Google, Apple, Facebook, X, or Email/Password to back up your profile across devices and submit official verified leaderboard scores.
-                  </p>
-                  {onOpenAuth && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenAuth();
-                      }}
-                      className="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs"
-                    >
-                      Sign In / Create Account
-                    </button>
+                  <ShieldCheck className="w-8 h-8 text-slate-500 mx-auto" />
+                  {authEnabled ? (
+                    <>
+                      <p className="text-slate-300">
+                        Sign in with Google, Apple, Facebook, X, or Email/Password to back up your profile across devices and submit official verified leaderboard scores.
+                      </p>
+                      {onOpenAuth && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenAuth();
+                          }}
+                          className="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs"
+                        >
+                          Sign In / Create Account
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-slate-200 font-semibold">
+                        Free-to-Play Local Profile Active
+                      </p>
+                      <p className="text-slate-400 max-w-md mx-auto">
+                        Your display name, custom pixel avatar, cricket preferences, and high scores are saved automatically on this device. Cloud accounts and cross-device sync will arrive in an upcoming update.
+                      </p>
+                    </>
                   )}
                 </div>
               ) : (

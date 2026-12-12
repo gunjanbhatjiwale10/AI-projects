@@ -10,6 +10,7 @@ import { GameMode, GameStats, UserProfile } from '../types/tetris';
 import type { Badge } from '../types/challenge';
 import { getSavedPlayerName, setSavedPlayerName, checkIsHighScore } from '../utils/leaderboard';
 import { GAME_MODE_RULES, COIN_ECONOMY_CONFIG } from '../config/gameplayConfig';
+import { RELEASE_FEATURES } from '../config/releaseFeatures';
 import type {
   ClientCelebrationBroadcast,
   ClientCoinRewardResponse,
@@ -679,7 +680,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         </div>
 
         {/* Guest limit reached notice */}
-        {isGuestLimitReached && (
+        {RELEASE_FEATURES.enforceGuestGameLimit && isGuestLimitReached && (
           <div className="w-full p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2 my-1.5 text-left">
             <Lock className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
@@ -694,21 +695,21 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isGuestLimitReached && onOpenAuth) {
+                if (RELEASE_FEATURES.enforceGuestGameLimit && isGuestLimitReached && onOpenAuth) {
                   onOpenAuth();
                 } else {
                   onPlayAgain();
                 }
               }}
               className={`min-h-[44px] py-2.5 px-4 rounded-xl font-bold flex items-center justify-center gap-2 text-sm shadow-md transition-all active:scale-95 ${
-                isGuestLimitReached
+                RELEASE_FEATURES.enforceGuestGameLimit && isGuestLimitReached
                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/25'
                   : isGameboy
                   ? 'bg-[#2b3820] text-[#9ba87b]'
                   : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
               }`}
             >
-              {isGuestLimitReached ? (
+              {RELEASE_FEATURES.enforceGuestGameLimit && isGuestLimitReached ? (
                 <>
                   <Lock className="w-4 h-4" />
                   <span>Sign In to Play</span>

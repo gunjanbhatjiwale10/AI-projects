@@ -47,6 +47,7 @@ import {
   type LiveOpsLoadState,
 } from '../services/cloudService';
 import { computeLocalModeStats } from '../utils/localProgression';
+import { RELEASE_FEATURES } from '../config/releaseFeatures';
 import {
   CollectionAlbumPanel,
   DailyLuckyDrawPanel,
@@ -85,6 +86,7 @@ interface ProgressionHubModalProps {
   initialTab?: ProgressionTab;
   onClose: () => void;
   isAuthenticated: boolean;
+  authEnabled?: boolean;
   onOpenAuth: () => void;
   coinBalance: number;
   walletStale?: boolean;
@@ -133,6 +135,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
   initialTab = 'lucky_draw',
   onClose,
   isAuthenticated,
+  authEnabled = RELEASE_FEATURES.externalLoginEnabled,
   onOpenAuth,
   coinBalance,
   walletStale = false,
@@ -625,7 +628,9 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
                 ? liveOps?.playerLevel
                   ? `Lv.${liveOps.playerLevel.level} ${liveOps.playerLevel.title} · ${liveOps.playerLevel.totalXp.toLocaleString()} XP · ${unclaimedCount} actionable`
                   : `Server-validated · ${(progression?.totalXp ?? 0).toLocaleString()} XP · ${unclaimedCount} actionable`
-                : 'Guest preview · Sign in to spin Daily Draw, track 6-Day Streak & earn verified rewards'}
+                : authEnabled
+                ? 'Guest preview · Sign in to spin Daily Draw, track 6-Day Streak & earn verified rewards'
+                : 'Free-to-Play · View local stats & preview upcoming cloud rewards'}
             </p>
             <span className="hidden sm:inline text-[11px] font-mono text-slate-400">
               Press Esc to return Home
@@ -755,18 +760,26 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
 
         {/* Guest Account Prompt */}
         {!isAuthenticated && activeTab !== 'stats' && (
-          <div className="px-4 py-2.5 bg-slate-800/70 border-b border-slate-700/80 flex items-center justify-between gap-3">
-            <p className="text-xs text-slate-300">
-              Sign in with a verified account to earn Gold Coins, track server-validated achievements, and unlock cosmetics.
-            </p>
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="shrink-0 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold transition-colors"
-            >
-              Sign In
-            </button>
-          </div>
+          authEnabled ? (
+            <div className="px-4 py-2.5 bg-slate-800/70 border-b border-slate-700/80 flex items-center justify-between gap-3">
+              <p className="text-xs text-slate-300">
+                Sign in with a verified account to earn Gold Coins, track server-validated achievements, and unlock cosmetics.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold transition-colors"
+              >
+                Sign In
+              </button>
+            </div>
+          ) : (
+            <div className="px-4 py-2.5 bg-slate-800/70 border-b border-slate-700/80 flex items-center justify-between gap-3">
+              <p className="text-xs text-slate-300">
+                Cloud Accounts, Gold Coins &amp; Online Rewards are coming in an upcoming update — enjoy unlimited free play across all 4 modes!
+              </p>
+            </div>
+          )
         )}
 
         {/* Tab Panel Content — generous bottom clearance for iOS home indicator / host overlays */}
@@ -775,6 +788,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
           {activeTab === 'lucky_draw' && (
             <DailyLuckyDrawPanel
               isAuthenticated={isAuthenticated}
+              authEnabled={authEnabled}
               onOpenAuth={onOpenAuth}
               liveOps={liveOps}
               liveOpsState={liveOpsState}
@@ -788,6 +802,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
           {activeTab === 'streak' && (
             <SixDayStreakPanel
               isAuthenticated={isAuthenticated}
+              authEnabled={authEnabled}
               onOpenAuth={onOpenAuth}
               liveOps={liveOps}
               busyKey={busyId}
@@ -798,6 +813,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
           {activeTab === 'trail' && (
             <TreasureTrailPanel
               isAuthenticated={isAuthenticated}
+              authEnabled={authEnabled}
               onOpenAuth={onOpenAuth}
               liveOps={liveOps}
               busyKey={busyId}
@@ -808,6 +824,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
           {activeTab === 'tournaments' && (
             <WeeklyTournamentsPanel
               isAuthenticated={isAuthenticated}
+              authEnabled={authEnabled}
               onOpenAuth={onOpenAuth}
               liveOps={liveOps}
               busyKey={busyId}
@@ -818,6 +835,7 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
           {activeTab === 'events' && (
             <SeasonalEventsPanel
               isAuthenticated={isAuthenticated}
+              authEnabled={authEnabled}
               onOpenAuth={onOpenAuth}
               liveOps={liveOps}
               busyKey={busyId}
@@ -1084,18 +1102,24 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
                   <div className="p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center space-y-2.5">
                     <ShieldCheck className="w-7 h-7 text-slate-500 mx-auto" />
                     <p className="text-sm font-semibold text-white">
-                      Sign in to view Verified Account Statistics
+                      {authEnabled
+                        ? 'Sign in to view Verified Account Statistics'
+                        : 'Cloud Account Statistics Coming Soon'}
                     </p>
                     <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                      Verified statistics are computed exclusively from server-replayed Marathon, Sprint 40L, and Ultra 2M runs. Switch to Local / Guest Device to view this browser&apos;s runs.
+                      {authEnabled
+                        ? "Verified statistics are computed exclusively from server-replayed Marathon, Sprint 40L, and Ultra 2M runs. Switch to Local / Guest Device to view this browser's runs."
+                        : "Cloud accounts and verified server statistics will launch in an upcoming update. Switch to Local / Guest Device to inspect all your saved runs on this device."}
                     </p>
-                    <button
-                      type="button"
-                      onClick={onOpenAuth}
-                      className="mt-1 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold"
-                    >
-                      Sign In
-                    </button>
+                    {authEnabled && (
+                      <button
+                        type="button"
+                        onClick={onOpenAuth}
+                        className="mt-1 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold"
+                      >
+                        Sign In
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -1408,7 +1432,9 @@ export const ProgressionHubModal: React.FC<ProgressionHubModalProps> = ({
                             {busyId === item.id
                               ? 'Unlocking...'
                               : !isAuthenticated
-                              ? 'Sign in'
+                              ? authEnabled
+                                ? 'Sign in'
+                                : 'Coming Soon'
                               : canAfford
                               ? `Unlock · ${item.priceCoins}`
                               : `Need ${item.priceCoins}`}

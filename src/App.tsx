@@ -85,6 +85,7 @@ import type {
   ProgressionSnapshot,
 } from './server/progressionStore';
 import { COIN_ECONOMY_CONFIG } from './config/gameplayConfig';
+import { RELEASE_FEATURES } from './config/releaseFeatures';
 import type { BoostType } from './config/v27RulesetConfig';
 import {
   applyDeterministicReviveRecovery,
@@ -393,12 +394,14 @@ export default function App() {
   activeGuestRunInProgressRef.current = activeGuestRunInProgress;
   const [isAuthMandatory, setIsAuthMandatory] = useState(false);
 
-  const isGuestHardLocked = shouldEngageGuestHardLock({
-    authHydrated,
-    isAuthenticated: Boolean(currentUser),
-    guestGamesUsed: guestGamesCount,
-    activeGuestRunInProgress,
-  });
+  const isGuestHardLocked =
+    RELEASE_FEATURES.enforceGuestGameLimit &&
+    shouldEngageGuestHardLock({
+      authHydrated,
+      isAuthenticated: Boolean(currentUser),
+      guestGamesUsed: guestGamesCount,
+      activeGuestRunInProgress,
+    });
 
   // v1.4 Gameplay Enhancements State (FE-001 Slow-Motion, FE-002 Wallet & Revive, FE-007 Pause, FE-008 Summary)
   const [pauseReason, setPauseReason] = useState<'manual' | 'background' | null>(null);
@@ -671,90 +674,107 @@ export default function App() {
     });
 
     let hydratedFlag = false;
-    const authHydrationFallbackTimer = window.setTimeout(() => {
-      if (!hydratedFlag) {
-        hydratedFlag = true;
-        setAuthHydrated(true);
-      }
-    }, 1800);
+    let authHydrationFallbackTimer: number | null = null;
+    let unsubscribeAuth = () => {};
 
-    // Reconcile guest quota monotonically across localStorage, IndexedDB, and signed server cookie
-    void reconcileAllGuestQuotaStores(guestGamesCountRef.current)
-      .then((reconciled) => {
-        if (reconciled > guestGamesCountRef.current) {
-          guestGamesCountRef.current = reconciled;
-          setGuestGamesCount(reconciled);
+    if (RELEASE_FEATURES.enforceGuestGameLimit) {
+      // Reconcile guest quota monotonically across localStorage, IndexedDB, and signed server cookie
+      void reconcileAllGuestQuotaStores(guestGamesCountRef.current)
+        .then((reconciled) => {
+          if (reconciled > guestGamesCountRef.current) {
+            guestGamesCountRef.current = reconciled;
+            setGuestGamesCount(reconciled);
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (RELEASE_FEATURES.externalLoginEnabled) {
+      authHydrationFallbackTimer = window.setTimeout(() => {
+        if (!hydratedFlag) {
+          hydratedFlag = true;
+          setAuthHydrated(true);
         }
-      })
-      .catch(() => {});
+      }, 1800);
 
-    const unsubscribeAuth = subscribeToAuthChanges(({ user, needsGuestMigrationPrompt }) => {
-      hydratedFlag = true;
-      window.clearTimeout(authHydrationFallbackTimer);
-      setAuthHydrated(true);
-      setCurrentUser(user);
-      currentUserRef.current = user;
-      const latestProfile = getUserProfile();
-      setUserProfile(latestProfile);
-      userProfileRef.current = latestProfile;
+      unsubscribeAuth = subscribeToAuthChanges(({ user, needsGuestMigrationPrompt }) => {
+        hydratedFlag = true;
+        if (authHydrationFallbackTimer !== null) {
+          window.clearTimeout(authHydrationFallbackTimer);
+        }
+        setAuthHydrated(true);
+        setCurrentUser(user);
+        currentUserRef.current = user;
+        const latestProfile = getUserProfile();
+        setUserProfile(latestProfile);
+        userProfileRef.current = latestProfile;
 
-      if (user) {
-        setIsAuthMandatory(false);
-        activeGuestRunInProgressRef.current = false;
-        setActiveGuestRunInProgress(false);
-        if (user.emailVerified) {
-          void syncQueue.flush();
-          // Verify admin operator eligibility strictly on the server
-          void fetchAdminMe()
-            .then((res) => {
-              setIsAdminUser(res.ok && res.isAdmin);
-              setAdminEmail(res.ok && res.isAdmin ? res.email : null);
-            })
-            .catch(() => {
-              setIsAdminUser(false);
-              setAdminEmail(null);
-            });
-          // FIX-002 / AT-RWD-013 / AT-RWD-014: Reconcile any server-pending settlements on launch/sign-in
-          void reconcileRewardSettlementApi()
-            .then(() => refreshAccountEconomySnapshots())
-            .catch(() => refreshAccountEconomySnapshots());
-          void loadCricketPreferencesFromCloud()
-            .then((cloudPrefs) => {
-              if (cloudPrefs) {
-                const saved = saveCricketPreferences(cloudPrefs);
-                setCricketPreferences(saved);
-              }
-            })
-            .catch(() => {});
+        if (user) {
+          setIsAuthMandatory(false);
+          activeGuestRunInProgressRef.current = false;
+          setActiveGuestRunInProgress(false);
+          if (user.emailVerified) {
+            void syncQueue.flush();
+            // Verify admin operator eligibility strictly on the server
+            void fetchAdminMe()
+              .then((res) => {
+                setIsAdminUser(res.ok && res.isAdmin);
+                setAdminEmail(res.ok && res.isAdmin ? res.email : null);
+              })
+              .catch(() => {
+                setIsAdminUser(false);
+                setAdminEmail(null);
+              });
+            // FIX-002 / AT-RWD-013 / AT-RWD-014: Reconcile any server-pending settlements on launch/sign-in
+            void reconcileRewardSettlementApi()
+              .then(() => refreshAccountEconomySnapshots())
+              .catch(() => refreshAccountEconomySnapshots());
+            void loadCricketPreferencesFromCloud()
+              .then((cloudPrefs) => {
+                if (cloudPrefs) {
+                  const saved = saveCricketPreferences(cloudPrefs);
+                  setCricketPreferences(saved);
+                }
+              })
+              .catch(() => {});
+          } else {
+            setIsAdminUser(false);
+            setAdminEmail(null);
+          }
+          if (shouldOfferGuestMigration(needsGuestMigrationPrompt)) {
+            migrationPromptShownRef.current = true;
+            setIsGuestMigrationOpen(true);
+          }
         } else {
+          migrationPromptShownRef.current = false;
+          prefetchedSessionRef.current = null;
           setIsAdminUser(false);
           setAdminEmail(null);
+          setIsAdminOpen(false);
+          setWalletBalance(null);
+          setWalletStale(false);
+          setWalletMilestones([]);
+          setLastRewardSettlement(null);
+          setPendingSettlementCount(0);
+          setProgressionSnapshot(null);
+          setLiveOpsSnapshot(null);
+          setLiveOpsLoadError(null);
+          setNewlyUnlockedAchievements([]);
         }
-        if (shouldOfferGuestMigration(needsGuestMigrationPrompt)) {
-          migrationPromptShownRef.current = true;
-          setIsGuestMigrationOpen(true);
-        }
-      } else {
-        migrationPromptShownRef.current = false;
-        prefetchedSessionRef.current = null;
-        setIsAdminUser(false);
-        setAdminEmail(null);
-        setIsAdminOpen(false);
-        setWalletBalance(null);
-        setWalletStale(false);
-        setWalletMilestones([]);
-        setLastRewardSettlement(null);
-        setPendingSettlementCount(0);
-        setProgressionSnapshot(null);
-        setLiveOpsSnapshot(null);
-        setLiveOpsLoadError(null);
-        setNewlyUnlockedAchievements([]);
-      }
-    });
+      });
+    } else {
+      // Open Free-to-Play release: skip external auth hydration & keep play unlocked
+      hydratedFlag = true;
+      setAuthHydrated(true);
+      setCurrentUser(null);
+      currentUserRef.current = null;
+    }
 
     void initNativeShell();
     return () => {
-      window.clearTimeout(authHydrationFallbackTimer);
+      if (authHydrationFallbackTimer !== null) {
+        window.clearTimeout(authHydrationFallbackTimer);
+      }
       unsubscribeSync();
       unsubscribeSettlement();
       unsubscribeAuth();
@@ -1176,8 +1196,8 @@ export default function App() {
       const effectiveMode = modeOverride || gameModeRef.current;
       gameModeRef.current = effectiveMode;
 
-      // Hard defense-in-depth guest gate: count immediately on game start and block >= 2 until signed in
-      if (!currentUserRef.current) {
+      // Hard defense-in-depth guest gate (active only when guest limit feature flag is enabled)
+      if (RELEASE_FEATURES.enforceGuestGameLimit && !currentUserRef.current) {
         const effectiveCount = reconcileMonotonicGuestCount(
           guestGamesCountRef.current,
           readSyncLocalGuestCount()
@@ -1410,8 +1430,8 @@ export default function App() {
         gameModeRef.current = targetMode;
       }
 
-      // After 2 guest runs have been started, Sign-In is strictly mandatory and non-dismissible
-      if (!currentUserRef.current) {
+      // After 2 guest runs have been started, Sign-In is mandatory (only when guest limit flag is active)
+      if (RELEASE_FEATURES.enforceGuestGameLimit && !currentUserRef.current) {
         const playedCount = reconcileMonotonicGuestCount(
           guestGamesCountRef.current,
           readSyncLocalGuestCount()
@@ -2052,17 +2072,19 @@ export default function App() {
         Boolean(currentUserRef.current?.emailVerified) &&
         Boolean(activeSessionRef.current?.sessionId);
 
-      // Mark active guest run finished: if 2/2 guest runs were consumed, isGuestHardLocked engages immediately
+      // Mark active guest run finished (reconciles quota only when guest limit is enabled)
       if (!currentUserRef.current) {
         activeGuestRunInProgressRef.current = false;
         setActiveGuestRunInProgress(false);
-        const reconciled = reconcileMonotonicGuestCount(
-          guestGamesCountRef.current,
-          readSyncLocalGuestCount()
-        );
-        if (reconciled > guestGamesCountRef.current) {
-          guestGamesCountRef.current = reconciled;
-          setGuestGamesCount(reconciled);
+        if (RELEASE_FEATURES.enforceGuestGameLimit) {
+          const reconciled = reconcileMonotonicGuestCount(
+            guestGamesCountRef.current,
+            readSyncLocalGuestCount()
+          );
+          if (reconciled > guestGamesCountRef.current) {
+            guestGamesCountRef.current = reconciled;
+            setGuestGamesCount(reconciled);
+          }
         }
       } else {
         // Avoid concurrent /api/wallet/reward + /api/sessions/verify races on the wallet ledger:
@@ -2591,12 +2613,14 @@ export default function App() {
     setProgressionSnapshot(null);
     setLiveOpsSnapshot(null);
     setNewlyUnlockedAchievements([]);
-    const reconciled = await reconcileAllGuestQuotaStores(guestGamesCountRef.current).catch(
-      () => guestGamesCountRef.current
-    );
-    if (reconciled > guestGamesCountRef.current) {
-      guestGamesCountRef.current = reconciled;
-      setGuestGamesCount(reconciled);
+    if (RELEASE_FEATURES.enforceGuestGameLimit) {
+      const reconciled = await reconcileAllGuestQuotaStores(guestGamesCountRef.current).catch(
+        () => guestGamesCountRef.current
+      );
+      if (reconciled > guestGamesCountRef.current) {
+        guestGamesCountRef.current = reconciled;
+        setGuestGamesCount(reconciled);
+      }
     }
   }, []);
 
@@ -3018,7 +3042,9 @@ export default function App() {
             userProfile={userProfile}
             onOpenProfile={() => setIsProfileOpen(true)}
             currentUser={currentUser}
+            authEnabled={RELEASE_FEATURES.externalLoginEnabled}
             onOpenAuth={() => {
+              if (!RELEASE_FEATURES.externalLoginEnabled) return;
               setAuthMode('signin');
               setIsAuthMandatory(false);
               setIsAuthOpen(true);
@@ -3049,9 +3075,13 @@ export default function App() {
             onOpenHowToPlay={() => setIsHelpOpen(true)}
             onOpenTerms={() => setIsTermsOpen(true)}
             onOpenFeedback={() => setIsFeedbackOpen(true)}
+            authEnabled={RELEASE_FEATURES.externalLoginEnabled}
             onOpenAuth={() => {
+              if (!RELEASE_FEATURES.externalLoginEnabled) return;
               setAuthMode('signup');
-              setIsAuthMandatory(!currentUser && guestGamesCount >= 2);
+              setIsAuthMandatory(
+                RELEASE_FEATURES.enforceGuestGameLimit && !currentUser && guestGamesCount >= 2
+              );
               setIsAuthOpen(true);
             }}
             currentUser={currentUser}
@@ -3583,14 +3613,15 @@ export default function App() {
 
       {/* Modals & Dialogs */}
       <AuthModal
-        isOpen={isAuthOpen || isGuestHardLocked}
+        isOpen={RELEASE_FEATURES.externalLoginEnabled && (isAuthOpen || isGuestHardLocked)}
         onClose={() => {
           // Non-dismissible when guest 2-game limit is exhausted and user is not signed in
           if (
-            isGuestHardLocked ||
-            (!currentUserRef.current &&
-              guestGamesCountRef.current >= MAX_FREE_GUEST_GAMES &&
-              !activeGuestRunInProgressRef.current)
+            RELEASE_FEATURES.enforceGuestGameLimit &&
+            (isGuestHardLocked ||
+              (!currentUserRef.current &&
+                guestGamesCountRef.current >= MAX_FREE_GUEST_GAMES &&
+                !activeGuestRunInProgressRef.current))
           ) {
             return;
           }
@@ -3627,11 +3658,11 @@ export default function App() {
         }}
         themeConfig={currentThemeConfig}
         initialMode={authMode}
-        isMandatory={isAuthMandatory || isGuestHardLocked}
+        isMandatory={RELEASE_FEATURES.enforceGuestGameLimit && (isAuthMandatory || isGuestHardLocked)}
       />
 
       <GuestMigrationModal
-        isOpen={isGuestMigrationOpen}
+        isOpen={RELEASE_FEATURES.externalLoginEnabled && isGuestMigrationOpen}
         onClose={() => {
           setIsGuestMigrationOpen(false);
           if (pendingModeStart) {
@@ -3727,10 +3758,14 @@ export default function App() {
         progression={progressionSnapshot}
         onLiveOpsUpdated={(snap) => setLiveOpsSnapshot(snap)}
         onOpenDailyChallenge={() => setIsChallengeOpen(true)}
+        authEnabled={RELEASE_FEATURES.externalLoginEnabled}
         onOpenAuth={() => {
+          if (!RELEASE_FEATURES.externalLoginEnabled) return;
           setIsProfileOpen(false);
           setAuthMode('signup');
-          setIsAuthMandatory(!currentUser && guestGamesCount >= 2);
+          setIsAuthMandatory(
+            RELEASE_FEATURES.enforceGuestGameLimit && !currentUser && guestGamesCount >= 2
+          );
           setIsAuthOpen(true);
         }}
         onAccountDeleted={() => {
@@ -3744,14 +3779,16 @@ export default function App() {
           setLiveOpsSnapshot(null);
           setIsProfileOpen(false);
           setCurrentView('home');
-          void reconcileAllGuestQuotaStores(guestGamesCountRef.current)
-            .then((reconciled) => {
-              if (reconciled > guestGamesCountRef.current) {
-                guestGamesCountRef.current = reconciled;
-                setGuestGamesCount(reconciled);
-              }
-            })
-            .catch(() => {});
+          if (RELEASE_FEATURES.enforceGuestGameLimit) {
+            void reconcileAllGuestQuotaStores(guestGamesCountRef.current)
+              .then((reconciled) => {
+                if (reconciled > guestGamesCountRef.current) {
+                  guestGamesCountRef.current = reconciled;
+                  setGuestGamesCount(reconciled);
+                }
+              })
+              .catch(() => {});
+          }
         }}
         onEmailVerifiedRefresh={async () => {
           const verified = await refreshEmailVerificationStatus();
@@ -3886,8 +3923,11 @@ export default function App() {
         onContinueRevive={() => void handleContinueWithRevive()}
         userProfile={userProfile}
         onOpenProfile={() => setIsProfileOpen(true)}
-        isGuestLimitReached={!currentUser && guestGamesCount >= 2}
+        isGuestLimitReached={
+          RELEASE_FEATURES.enforceGuestGameLimit && !currentUser && guestGamesCount >= 2
+        }
         onOpenAuth={() => {
+          if (!RELEASE_FEATURES.externalLoginEnabled) return;
           setAuthMode('signup');
           setIsAuthMandatory(true);
           setIsAuthOpen(true);
@@ -3928,7 +3968,9 @@ export default function App() {
           });
         }}
         isAuthenticated={Boolean(currentUser?.emailVerified)}
+        authEnabled={RELEASE_FEATURES.externalLoginEnabled}
         onOpenAuth={() => {
+          if (!RELEASE_FEATURES.externalLoginEnabled) return;
           setIsProgressionOpen(false);
           setAuthMode('signin');
           setIsAuthMandatory(false);
