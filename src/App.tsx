@@ -131,6 +131,15 @@ import {
   saveCricketPreferences,
 } from './services/cricketPreferences';
 import { fetchFeaturedCricketMatches } from './services/cricketService';
+import {
+  MAX_FREE_GUEST_GAMES,
+  evaluateGuestGameStart,
+  persistGuestGameStartAcrossStores,
+  readSyncLocalGuestCount,
+  reconcileAllGuestQuotaStores,
+  reconcileMonotonicGuestCount,
+  shouldEngageGuestHardLock,
+} from './utils/guestQuota';
 
 import { Header } from './components/Header';
 import { TetrisBoard } from './components/TetrisBoard';
@@ -374,15 +383,22 @@ export default function App() {
   const [isTermsOpen, setIsTermsOpen] = useState(false);
   const [pendingModeStart, setPendingModeStart] = useState<GameMode | null>(null);
 
-  // Guest games limit tracker (after 2 games, sign up / sign in is mandatory!)
-  const [guestGamesCount, setGuestGamesCount] = useState<number>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('blocato_guest_games_count_v1');
-      return stored ? parseInt(stored, 10) : 0;
-    }
-    return 0;
-  });
+  // Guest games limit tracker (2 free games consumed immediately on start; mandatory Sign-In lock thereafter)
+  const [authHydrated, setAuthHydrated] = useState(false);
+  const [guestGamesCount, setGuestGamesCount] = useState<number>(() => readSyncLocalGuestCount());
+  const guestGamesCountRef = useRef<number>(guestGamesCount);
+  guestGamesCountRef.current = guestGamesCount;
+  const [activeGuestRunInProgress, setActiveGuestRunInProgress] = useState(false);
+  const activeGuestRunInProgressRef = useRef<boolean>(false);
+  activeGuestRunInProgressRef.current = activeGuestRunInProgress;
   const [isAuthMandatory, setIsAuthMandatory] = useState(false);
+
+  const isGuestHardLocked = shouldEngageGuestHardLock({
+    authHydrated,
+    isAuthenticated: Boolean(currentUser),
+    guestGamesUsed: guestGamesCount,
+    activeGuestRunInProgress,
+  });
 
   // v1.4 Gameplay Enhancements State (FE-001 Slow-Motion, FE-002 Wallet & Revive, FE-007 Pause, FE-008 Summary)
   const [pauseReason, setPauseReason] = useState<'manual' | 'background' | null>(null);
@@ -654,7 +670,28 @@ export default function App() {
       void refreshAccountEconomySnapshots();
     });
 
+    let hydratedFlag = false;
+    const authHydrationFallbackTimer = window.setTimeout(() => {
+      if (!hydratedFlag) {
+        hydratedFlag = true;
+        setAuthHydrated(true);
+      }
+    }, 1800);
+
+    // Reconcile guest quota monotonically across localStorage, IndexedDB, and signed server cookie
+    void reconcileAllGuestQuotaStores(guestGamesCountRef.current)
+      .then((reconciled) => {
+        if (reconciled > guestGamesCountRef.current) {
+          guestGamesCountRef.current = reconciled;
+          setGuestGamesCount(reconciled);
+        }
+      })
+      .catch(() => {});
+
     const unsubscribeAuth = subscribeToAuthChanges(({ user, needsGuestMigrationPrompt }) => {
+      hydratedFlag = true;
+      window.clearTimeout(authHydrationFallbackTimer);
+      setAuthHydrated(true);
       setCurrentUser(user);
       currentUserRef.current = user;
       const latestProfile = getUserProfile();
@@ -663,6 +700,8 @@ export default function App() {
 
       if (user) {
         setIsAuthMandatory(false);
+        activeGuestRunInProgressRef.current = false;
+        setActiveGuestRunInProgress(false);
         if (user.emailVerified) {
           void syncQueue.flush();
           // Verify admin operator eligibility strictly on the server
@@ -715,6 +754,7 @@ export default function App() {
 
     void initNativeShell();
     return () => {
+      window.clearTimeout(authHydrationFallbackTimer);
       unsubscribeSync();
       unsubscribeSettlement();
       unsubscribeAuth();
@@ -823,6 +863,10 @@ export default function App() {
         setIsGuestMigrationOpen(false);
         return true;
       }
+      if (isGuestHardLocked || isAuthMandatory) {
+        // Non-dismissible mandatory Sign-In lock: Back/Escape cannot close or bypass
+        return true;
+      }
       if (isAuthOpen) {
         setIsAuthOpen(false);
         return true;
@@ -836,6 +880,8 @@ export default function App() {
           soundEngine.pauseMusic();
           return true;
         }
+        activeGuestRunInProgressRef.current = false;
+        setActiveGuestRunInProgress(false);
         setCurrentView('home');
         return true;
       }
@@ -856,6 +902,8 @@ export default function App() {
     isLeaderboardOpen,
     isChallengeOpen,
     isGuestMigrationOpen,
+    isGuestHardLocked,
+    isAuthMandatory,
     isAuthOpen,
     currentView,
   ]);
@@ -1074,11 +1122,105 @@ export default function App() {
     [ensureNextQueue]
   );
 
+  // Hard-halt any active gameplay timers/audio and engage the non-dismissible Sign-In wall
+  const haltGameplayForMandatoryAuth = useCallback(() => {
+    if (dropTimerRef.current) {
+      window.clearInterval(dropTimerRef.current);
+      dropTimerRef.current = null;
+    }
+    if (gameClockRef.current) {
+      window.clearInterval(gameClockRef.current);
+      gameClockRef.current = null;
+    }
+    if (lockTimerRef.current) {
+      window.clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+    if (lineClearTimerRef.current) {
+      window.clearTimeout(lineClearTimerRef.current);
+      lineClearTimerRef.current = null;
+    }
+    if (settleTimerRef.current) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    soundEngine.stopMusic();
+    activeGuestRunInProgressRef.current = false;
+    setActiveGuestRunInProgress(false);
+    setClearingRows([]);
+    setSettleShiftByVisibleRow(null);
+    setPauseReason(null);
+    setGameStatus('idle');
+    gameStatusRef.current = 'idle';
+    setIsGameDetailsOpen(false);
+    setIsSettingsOpen(false);
+    setIsHelpOpen(false);
+    setIsTermsOpen(false);
+    setIsProgressionOpen(false);
+    setIsLeaderboardOpen(false);
+    setIsProfileOpen(false);
+    setIsAuthMandatory(true);
+    setIsAuthOpen(true);
+  }, []);
+
+  // Automatically enforce the full-screen blocking Sign-In wall whenever guest quota is exhausted
+  useEffect(() => {
+    if (isGuestHardLocked) {
+      haltGameplayForMandatoryAuth();
+    }
+  }, [isGuestHardLocked, haltGameplayForMandatoryAuth]);
+
   // Start / Reset Game (uses server-issued 7-bag seed when available without blocking offline play)
   const handleStartGame = useCallback(
     (modeOverride?: GameMode) => {
       const effectiveMode = modeOverride || gameModeRef.current;
       gameModeRef.current = effectiveMode;
+
+      // Hard defense-in-depth guest gate: count immediately on game start and block >= 2 until signed in
+      if (!currentUserRef.current) {
+        const effectiveCount = reconcileMonotonicGuestCount(
+          guestGamesCountRef.current,
+          readSyncLocalGuestCount()
+        );
+        const decision = evaluateGuestGameStart({
+          isAuthenticated: false,
+          currentGuestGamesUsed: effectiveCount,
+        });
+
+        if (!decision.allowed) {
+          guestGamesCountRef.current = decision.nextGuestGamesUsed;
+          setGuestGamesCount(decision.nextGuestGamesUsed);
+          setPendingModeStart(effectiveMode);
+          setAuthMode('signin');
+          haltGameplayForMandatoryAuth();
+          soundEngine.playGameOver();
+          return;
+        }
+
+        // Consume this guest run immediately on start (prevents Restart / Quit / Mode Switch / Zen / Refresh bypass)
+        guestGamesCountRef.current = decision.nextGuestGamesUsed;
+        setGuestGamesCount(decision.nextGuestGamesUsed);
+        activeGuestRunInProgressRef.current = true;
+        setActiveGuestRunInProgress(true);
+
+        // Mirror synchronously to localStorage + asynchronously to IndexedDB & signed server cookie
+        void persistGuestGameStartAcrossStores(decision.nextGuestGamesUsed).then((persisted) => {
+          if (persisted.guestGamesUsed > guestGamesCountRef.current) {
+            guestGamesCountRef.current = persisted.guestGamesUsed;
+            setGuestGamesCount(persisted.guestGamesUsed);
+          }
+          // Server-authoritative anti-bypass: if signed HttpOnly cookie already recorded 2/2 runs,
+          // abort this unauthorized run immediately and lock behind Sign-In.
+          if (persisted.serverBlockedBeforeConsume && !currentUserRef.current) {
+            setPendingModeStart(effectiveMode);
+            setAuthMode('signin');
+            haltGameplayForMandatoryAuth();
+          }
+        });
+      } else {
+        activeGuestRunInProgressRef.current = false;
+        setActiveGuestRunInProgress(false);
+      }
 
       const launchRun = (session: ActiveCompetitiveSession | null) => {
         soundEngine.init();
@@ -1250,10 +1392,10 @@ export default function App() {
 
       launchRun(null);
     },
-    [ensureNextQueue, settings.musicEnabled, settings.musicMode, spawnPiece]
+    [ensureNextQueue, haltGameplayForMandatoryAuth, settings.musicEnabled, settings.musicMode, spawnPiece]
   );
 
-  // Guarded Start Game: Checks 2-game guest limitation (terms are accepted during sign in, not before)
+  // Guarded Start Game: Enforces mandatory Sign-In lock after 2 free guest games (counted on start)
   const requestStartGame = useCallback(
     (mode?: GameMode) => {
       // Ensure any completed unfinalized run (e.g. restarting from HUD/controls while on Game Over)
@@ -1268,29 +1410,30 @@ export default function App() {
         gameModeRef.current = targetMode;
       }
 
-      // After 2 games sign up is mandatory, only signed-in candidate is available to play game
-      if (!currentUser) {
-        const playedCount = parseInt(
-          (typeof window !== 'undefined' &&
-            localStorage.getItem('blocato_guest_games_count_v1')) ||
-            String(guestGamesCount),
-          10
+      // After 2 guest runs have been started, Sign-In is strictly mandatory and non-dismissible
+      if (!currentUserRef.current) {
+        const playedCount = reconcileMonotonicGuestCount(
+          guestGamesCountRef.current,
+          readSyncLocalGuestCount()
         );
+        if (playedCount > guestGamesCountRef.current) {
+          guestGamesCountRef.current = playedCount;
+          setGuestGamesCount(playedCount);
+        }
 
-        if (playedCount >= 2) {
+        if (playedCount >= MAX_FREE_GUEST_GAMES) {
           setPendingModeStart(targetMode);
-          setAuthMode('signup');
-          setIsAuthMandatory(true);
-          setIsAuthOpen(true);
+          setAuthMode('signin');
+          haltGameplayForMandatoryAuth();
           soundEngine.playGameOver();
           return;
         }
       }
 
-      // Start game directly
+      // Start game directly (handleStartGame also consumes & persists the guest quota atomically)
       handleStartGame(targetMode);
     },
-    [gameMode, currentUser, guestGamesCount, handleStartGame]
+    [gameMode, haltGameplayForMandatoryAuth, handleStartGame]
   );
 
   // Activate Mid-Game Tactical Boost / Magical Rescue Brick (v2.7: FE-040, FE-041)
@@ -1909,17 +2052,18 @@ export default function App() {
         Boolean(currentUserRef.current?.emailVerified) &&
         Boolean(activeSessionRef.current?.sessionId);
 
-      // Increment guest game count if player is not authenticated
+      // Mark active guest run finished: if 2/2 guest runs were consumed, isGuestHardLocked engages immediately
       if (!currentUserRef.current) {
-        setGuestGamesCount((prev) => {
-          const next = prev + 1;
-          try {
-            localStorage.setItem('blocato_guest_games_count_v1', String(next));
-          } catch {
-            // ignore
-          }
-          return next;
-        });
+        activeGuestRunInProgressRef.current = false;
+        setActiveGuestRunInProgress(false);
+        const reconciled = reconcileMonotonicGuestCount(
+          guestGamesCountRef.current,
+          readSyncLocalGuestCount()
+        );
+        if (reconciled > guestGamesCountRef.current) {
+          guestGamesCountRef.current = reconciled;
+          setGuestGamesCount(reconciled);
+        }
       } else {
         // Avoid concurrent /api/wallet/reward + /api/sessions/verify races on the wallet ledger:
         // - When revive is NOT offered, let `finalizeCurrentRunScore()` (`/api/sessions/verify`) be
@@ -2257,6 +2401,8 @@ export default function App() {
       settleTimerRef.current = null;
     }
     setSettleShiftByVisibleRow(null);
+    activeGuestRunInProgressRef.current = false;
+    setActiveGuestRunInProgress(false);
     soundEngine.stopMusic();
     setPauseReason(null);
     setSlowMotionRemainingMs(0);
@@ -2361,6 +2507,7 @@ export default function App() {
   // Mode Change
   const handleSelectMode = (mode: GameMode) => {
     setGameMode(mode);
+    gameModeRef.current = mode;
     setGameStatus('idle');
     gameStatusRef.current = 'idle';
     setPauseReason(null);
@@ -2371,6 +2518,8 @@ export default function App() {
     setHoldPiece(null);
     setBoard(createEmptyBoard());
     setActivePiece(null);
+    activeGuestRunInProgressRef.current = false;
+    setActiveGuestRunInProgress(false);
   };
 
   // Save Score & Open Leaderboard (View Results)
@@ -2429,17 +2578,26 @@ export default function App() {
     [stats, topScore, currentUser, userProfile, gameMode]
   );
 
-  // Sign out handler
+  // Sign out handler (re-engages mandatory Sign-In lock immediately if 2/2 guest runs already used)
   const handleSignOut = useCallback(async () => {
     soundEngine.playButtonClick();
     await signOutUser().catch(() => {});
     setCurrentUser(null);
     currentUserRef.current = null;
     activeSessionRef.current = null;
+    activeGuestRunInProgressRef.current = false;
+    setActiveGuestRunInProgress(false);
     setWalletBalance(null);
     setProgressionSnapshot(null);
     setLiveOpsSnapshot(null);
     setNewlyUnlockedAchievements([]);
+    const reconciled = await reconcileAllGuestQuotaStores(guestGamesCountRef.current).catch(
+      () => guestGamesCountRef.current
+    );
+    if (reconciled > guestGamesCountRef.current) {
+      guestGamesCountRef.current = reconciled;
+      setGuestGamesCount(reconciled);
+    }
   }, []);
 
   const openProgressionHub = useCallback((tab: ProgressionTab = 'lucky_draw') => {
@@ -2508,6 +2666,10 @@ export default function App() {
   // Keyboard Handler with Key Repeat Guard (FE-004: prevents accidental repeated Hold/HardDrop)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Block all gameplay shortcuts while mandatory Sign-In lock or AuthModal is active
+      if (isGuestHardLocked || isAuthOpen) {
+        return;
+      }
       // Ignore typing inside inputs/textareas
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
         return;
@@ -2597,10 +2759,14 @@ export default function App() {
     rotatePiece,
     holdCurrentPiece,
     handleActivateBoost,
+    isGuestHardLocked,
+    isAuthOpen,
   ]);
 
   // Full-Stage Touch Gesture Engine (active whenever gestureControls is on OR on-screen buttons are hidden)
   const stageGestureEnabled =
+    !isGuestHardLocked &&
+    !isAuthOpen &&
     currentView === 'game' &&
     gameStatus === 'playing' &&
     (settings.gestureControls || !viewportFit.showTouchControls);
@@ -3417,13 +3583,19 @@ export default function App() {
 
       {/* Modals & Dialogs */}
       <AuthModal
-        isOpen={isAuthOpen}
+        isOpen={isAuthOpen || isGuestHardLocked}
         onClose={() => {
+          // Non-dismissible when guest 2-game limit is exhausted and user is not signed in
+          if (
+            isGuestHardLocked ||
+            (!currentUserRef.current &&
+              guestGamesCountRef.current >= MAX_FREE_GUEST_GAMES &&
+              !activeGuestRunInProgressRef.current)
+          ) {
+            return;
+          }
           setIsAuthOpen(false);
           setIsAuthMandatory(false);
-          if (!currentUser && guestGamesCount >= 2) {
-            setCurrentView('home');
-          }
         }}
         onAuthSuccess={(user, needsGuestMigrationPrompt) => {
           setCurrentUser(user);
@@ -3433,6 +3605,9 @@ export default function App() {
           userProfileRef.current = updatedProfile;
           setHasAgreedToTerms(true);
           setIsAuthMandatory(false);
+          setIsAuthOpen(false);
+          activeGuestRunInProgressRef.current = false;
+          setActiveGuestRunInProgress(false);
 
           if (user.emailVerified) {
             void syncQueue.flush();
@@ -3452,7 +3627,7 @@ export default function App() {
         }}
         themeConfig={currentThemeConfig}
         initialMode={authMode}
-        isMandatory={isAuthMandatory}
+        isMandatory={isAuthMandatory || isGuestHardLocked}
       />
 
       <GuestMigrationModal
@@ -3561,12 +3736,22 @@ export default function App() {
         onAccountDeleted={() => {
           setCurrentUser(null);
           currentUserRef.current = null;
+          activeGuestRunInProgressRef.current = false;
+          setActiveGuestRunInProgress(false);
           setUserProfile(getUserProfile());
           setWalletBalance(null);
           setProgressionSnapshot(null);
           setLiveOpsSnapshot(null);
           setIsProfileOpen(false);
           setCurrentView('home');
+          void reconcileAllGuestQuotaStores(guestGamesCountRef.current)
+            .then((reconciled) => {
+              if (reconciled > guestGamesCountRef.current) {
+                guestGamesCountRef.current = reconciled;
+                setGuestGamesCount(reconciled);
+              }
+            })
+            .catch(() => {});
         }}
         onEmailVerifiedRefresh={async () => {
           const verified = await refreshEmailVerificationStatus();

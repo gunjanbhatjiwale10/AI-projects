@@ -83,7 +83,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setTab(isMandatory ? 'signup' : initialMode);
+      setTab(initialMode);
       setAgreedTerms((prev) => prev || hasAcceptedTermsLocally());
       setHighlightTerms(false);
       setError(null);
@@ -240,9 +240,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-sm animate-fade-in">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={isMandatory ? 'Sign in required to continue playing' : 'Blocato Account'}
+      data-mandatory-auth-lock={isMandatory ? 'true' : 'false'}
+      className={`fixed inset-0 flex items-center justify-center p-3 sm:p-4 animate-fade-in overflow-y-auto ${
+        isMandatory
+          ? 'z-[70] bg-slate-950/95 backdrop-blur-md'
+          : 'z-50 bg-black/85 backdrop-blur-sm'
+      }`}
+    >
       <div
-        className={`w-full max-w-md rounded-2xl flex flex-col shadow-2xl overflow-hidden border ${
+        className={`w-full max-w-md rounded-2xl flex flex-col shadow-2xl overflow-hidden border my-auto ${
           isGameboy
             ? 'bg-[#8b956d] border-[#2b3820] text-[#1e2816]'
             : 'bg-slate-900 border-slate-800 text-slate-100'
@@ -251,36 +261,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
-            <Gamepad2 className="w-5 h-5 text-cyan-400" />
+            {isMandatory ? (
+              <Lock className="w-5 h-5 text-amber-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <Gamepad2 className="w-5 h-5 text-cyan-400 shrink-0" aria-hidden="true" />
+            )}
             <div>
               <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide flex items-center">
                 BLOCATO<span className="text-cyan-400 text-xs ml-0.5">®</span> ACCOUNT
               </h2>
               <span className="text-[11px] text-slate-400 block -mt-0.5">
-                Cloud profiles · Verified official leaderboards · Cross-device sync
+                {isMandatory
+                  ? 'Free guest trial completed · Sign in to unlock unlimited play'
+                  : 'Cloud profiles · Verified official leaderboards · Cross-device sync'}
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close account modal"
-            className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors min-w-[36px] min-h-[36px] flex items-center justify-center"
-          >
-            <CloseIcon className="w-5 h-5" />
-          </button>
+          {!isMandatory && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close account modal"
+              className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center"
+            >
+              <CloseIcon className="w-5 h-5" />
+            </button>
+          )}
         </div>
 
-        {/* Mandatory Sign-In Notice after 2 Guest Games */}
+        {/* Mandatory Sign-In Lock Notice after 2 Free Guest Games */}
         {isMandatory && (
-          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-200">
-            <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-100">
+            <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <strong className="text-amber-300 block font-bold">
-                Sign-In Required After 2 Guest Games
+                2 of 2 Free Guest Games Used — Sign In Required
               </strong>
               <span>
-                You completed your 2 free guest runs. Sign in or create an account below to keep playing and submit verified scores.
+                Gameplay stays locked until you sign in or create a free account below. Unlimited modes, cloud saves, and verified leaderboards unlock immediately.
               </span>
             </div>
           </div>

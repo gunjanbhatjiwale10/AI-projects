@@ -60,6 +60,13 @@ import {
   type FeedbackCategory,
   type FeedbackStatus,
 } from './adminCommunityStore.ts';
+import {
+  MAX_FREE_GUEST_GAMES,
+  buildGuestQuotaSnapshot,
+  hasTrustedGuestQuotaMutationOrigin,
+  readGuestQuotaFromRequest,
+  setSignedGuestQuotaCookie,
+} from './guestQuota.ts';
 
 const offlineEntitlementStore = new FileBackedOfflineEntitlementStore();
 const celebrationsStore = new FileBackedCelebrationsStore();
@@ -126,11 +133,12 @@ app.use('/api', (req, res, next) => {
   const origin = req.headers.origin;
   if (origin && (DEFAULT_MOBILE_ORIGINS.has(origin) || EXTRA_CORS_ORIGINS.has(origin))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-Correlation-Id, X-Blocato-Client-Build, X-Blocato-Client-Api-Version'
+      'Content-Type, Authorization, X-Requested-With, X-Correlation-Id, X-Blocato-Client-Build, X-Blocato-Client-Api-Version'
     );
     res.setHeader(
       'Access-Control-Expose-Headers',
@@ -2447,6 +2455,96 @@ app.patch(
     }
   }
 );
+
+// Mandatory 2-Free-Guest-Game Quota Endpoints (HMAC-signed HttpOnly cookie persistence)
+const guestQuotaLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  label: 'guest_quota',
+});
+const ALL_ALLOWED_GUEST_ORIGINS = new Set<string>([
+  ...DEFAULT_MOBILE_ORIGINS,
+  ...EXTRA_CORS_ORIGINS,
+]);
+
+app.get('/api/guest-quota', guestQuotaLimiter, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const parsed = readGuestQuotaFromRequest(req);
+  if (parsed.tampered) {
+    auditSecurityEvent('guest_quota_cookie_tampered', {
+      ip: req.ip || 'unknown',
+      path: req.path,
+    });
+  }
+  const snapshot = buildGuestQuotaSnapshot(parsed.count);
+  return res.json({
+    ok: true,
+    ...snapshot,
+  });
+});
+
+app.post('/api/guest-quota/consume', guestQuotaLimiter, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasTrustedGuestQuotaMutationOrigin(req, ALL_ALLOWED_GUEST_ORIGINS)) {
+    auditSecurityEvent('guest_quota_untrusted_origin', {
+      ip: req.ip || 'unknown',
+      origin: String(req.headers.origin || ''),
+    });
+    return res.status(403).json({
+      ok: false,
+      code: 'FORBIDDEN_ORIGIN',
+      error: 'Untrusted origin for guest quota update.',
+    });
+  }
+
+  const parsed = readGuestQuotaFromRequest(req);
+  if (parsed.tampered) {
+    auditSecurityEvent('guest_quota_cookie_tampered', {
+      ip: req.ip || 'unknown',
+      path: req.path,
+    });
+  }
+
+  const rawClientCount = req.body?.clientCount;
+  const safeClientCount =
+    typeof rawClientCount === 'number' && Number.isFinite(rawClientCount)
+      ? Math.max(0, Math.min(MAX_FREE_GUEST_GAMES, Math.floor(rawClientCount)))
+      : 0;
+  const syncOnly = req.body?.syncOnly === true;
+
+  const currentHighest = Math.max(parsed.count, safeClientCount);
+
+  if (syncOnly) {
+    if (currentHighest > 0) {
+      setSignedGuestQuotaCookie(req, res, currentHighest);
+    }
+    const snapshot = buildGuestQuotaSnapshot(currentHighest);
+    return res.json({
+      ok: true,
+      allowed: !snapshot.blocked,
+      ...snapshot,
+    });
+  }
+
+  if (currentHighest >= MAX_FREE_GUEST_GAMES) {
+    setSignedGuestQuotaCookie(req, res, MAX_FREE_GUEST_GAMES);
+    const snapshot = buildGuestQuotaSnapshot(MAX_FREE_GUEST_GAMES);
+    return res.json({
+      ok: true,
+      allowed: false,
+      ...snapshot,
+    });
+  }
+
+  const nextCount = Math.min(MAX_FREE_GUEST_GAMES, currentHighest + 1);
+  setSignedGuestQuotaCookie(req, res, nextCount);
+  const snapshot = buildGuestQuotaSnapshot(nextCount);
+  return res.json({
+    ok: true,
+    allowed: true,
+    ...snapshot,
+  });
+});
 
 // v2.6 WS-10 (DEV-090 / DEV-094 / AT-API-002): Explicit structured JSON 404 for unknown /api/* routes
 // MUST stay registered BEFORE Vite middleware or static SPA catch-all so unknown API routes NEVER return HTML.
