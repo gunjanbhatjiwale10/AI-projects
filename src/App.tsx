@@ -453,6 +453,7 @@ export default function App() {
   const activeRescueMilestoneRef = useRef<number | undefined>(undefined);
   const [collapseVisualSalt, setCollapseVisualSalt] = useState<number>(1);
   const collapseVisualSaltRef = useRef<number>(1);
+  const [collapseSessionKey, setCollapseSessionKey] = useState<number>(0);
   const [settleShiftByVisibleRow, setSettleShiftByVisibleRow] = useState<
     Record<number, number> | null
   >(null);
@@ -1116,6 +1117,7 @@ export default function App() {
         setCanHold(true);
         setClearingRows([]);
         setSettleShiftByVisibleRow(null);
+        setCollapseSessionKey((k) => k + 1);
         setFloatingText(null);
         setPauseReason(null);
         setSlowMotionRemainingMs(0);
@@ -3230,6 +3232,7 @@ export default function App() {
                     quadStreak={stats.quadStreak ?? 0}
                     tripleStreak={stats.tripleStreak ?? 0}
                     collapseVisualSalt={collapseVisualSalt}
+                    collapseSessionKey={collapseSessionKey}
                     settleShiftByVisibleRow={settleShiftByVisibleRow}
                     settleDurationMs={settleDurationMs}
                     onSwipeMove={(dx) => moveHorizontal(dx)}
@@ -3335,6 +3338,7 @@ export default function App() {
                     quadStreak={stats.quadStreak ?? 0}
                     tripleStreak={stats.tripleStreak ?? 0}
                     collapseVisualSalt={collapseVisualSalt}
+                    collapseSessionKey={collapseSessionKey}
                     settleShiftByVisibleRow={settleShiftByVisibleRow}
                     settleDurationMs={settleDurationMs}
                     onSwipeMove={(dx) => moveHorizontal(dx)}

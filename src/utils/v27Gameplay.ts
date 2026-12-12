@@ -168,6 +168,25 @@ export function evaluateConsecutiveClearBonus(
 // FE-039: Presentation-Only 3D Left-to-Right Row Collapse Choreography
 // ============================================================================
 
+export interface CubeFaceColors {
+  front: string;
+  back: string;
+  top: string;
+  bottom: string;
+  left: string;
+  right: string;
+}
+
+export interface FallingCubePose {
+  x: number;
+  y: number;
+  z: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  exitedScreen: boolean;
+}
+
 export interface RowCollapseBrickSpec {
   id: string;
   boardRow: number;
@@ -176,28 +195,48 @@ export interface RowCollapseBrickSpec {
   pieceType: TetrominoType;
   /** Detachment start delay in ms (progressive left-to-right + subtle irregular jitter) */
   delayMs: number;
-  /** Tumble/fall animation duration in ms */
+  /** Off-screen tumble/fall nominal duration in ms */
   durationMs: number;
-  /** Horizontal drift px during tumble */
+  /** Reference horizontal drift px (compat + summary) */
   translateX: number;
-  /** Downward fall px during tumble */
+  /** Reference downward fall px (compat + summary) */
   translateY: number;
-  /** 3D X-axis tilt degrees */
+  /** Reference 3D X-axis tilt degrees */
   rotateX: number;
-  /** 3D Y-axis spin degrees */
+  /** Reference 3D Y-axis spin degrees */
   rotateY: number;
-  /** 3D Z-axis tumble degrees */
+  /** Reference 3D Z-axis tumble degrees */
   rotateZ: number;
   /** Visual row cascade order (0 = first row to fracture) */
   rowOrderIndex: number;
+  /** Forward Z-axis pop distance toward viewer (px) on detachment */
+  popZ: number;
+  /** Time (ms) to reach initial Z pop-out peak */
+  popPeakMs: number;
+  /** Horizontal drift velocity (px/s) while tumbling off-screen */
+  vx: number;
+  /** Initial upward micro-kick vertical velocity (px/s, negative = slight pop up before gravity) */
+  vy0: number;
+  /** Per-brick gravity multiplier applied to viewport-scaled downward acceleration */
+  gravityFactor: number;
+  /** Continuous 3D angular velocity around X-axis (deg/s, forward tumble) */
+  spinX: number;
+  /** Continuous 3D angular velocity around Y-axis (deg/s, yaw showing shaded sides) */
+  spinY: number;
+  /** Continuous 3D angular velocity around Z-axis (deg/s, roll) */
+  spinZ: number;
 }
 
 export interface RowCollapsePlan {
   clearedRowsOrdered: number[];
   bricks: RowCollapseBrickSpec[];
+  /** Hold window while the left-to-right fracture detaches from the board plane before stack settle */
   collapsePhaseMs: number;
+  /** Smooth post-collapse downward settle duration for surviving bricks above */
   settlePhaseMs: number;
   reducedMotion: boolean;
+  /** True when detached bricks launch as 6-sided 3D cubes falling off the bottom of the screen */
+  offScreen3DEnabled: boolean;
   /** AT-039-004: Explicit presentation flags verifying zero glow/particles/explosion/flash */
   effects: {
     glow: false;
@@ -206,6 +245,124 @@ export interface RowCollapsePlan {
     energyBeams: false;
     screenFlash: false;
   };
+}
+
+/**
+ * Parses a hex (`#rgb` / `#rrggbb`) or `rgb(...)` color into `[r, g, b]` 0..255.
+ */
+function parseColorToRgb(color: string): [number, number, number] {
+  const trimmed = color.trim();
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed);
+  if (hexMatch) {
+    const raw = hexMatch[1];
+    if (raw.length === 3) {
+      return [
+        parseInt(raw[0] + raw[0], 16),
+        parseInt(raw[1] + raw[1], 16),
+        parseInt(raw[2] + raw[2], 16),
+      ];
+    }
+    return [
+      parseInt(raw.slice(0, 2), 16),
+      parseInt(raw.slice(2, 4), 16),
+      parseInt(raw.slice(4, 6), 16),
+    ];
+  }
+
+  const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
+  if (rgbMatch) {
+    return [
+      Math.max(0, Math.min(255, Number(rgbMatch[1]))),
+      Math.max(0, Math.min(255, Number(rgbMatch[2]))),
+      Math.max(0, Math.min(255, Number(rgbMatch[3]))),
+    ];
+  }
+
+  // Safe neutral fallback if an exotic CSS color is supplied
+  return [56, 189, 248];
+}
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  return `#${clampByte(r).toString(16).padStart(2, '0')}${clampByte(g)
+    .toString(16)
+    .padStart(2, '0')}${clampByte(b).toString(16).padStart(2, '0')}`;
+}
+
+function shadeRgb([r, g, b]: [number, number, number], delta: number): string {
+  if (delta >= 0) {
+    return rgbToHex(
+      r + (255 - r) * delta,
+      g + (255 - g) * delta,
+      b + (255 - b) * delta
+    );
+  }
+  const factor = 1 + delta;
+  return rgbToHex(r * factor, g * factor, b * factor);
+}
+
+/**
+ * Generates six directional luminance-calibrated face colors for a true 6-sided 3D cube
+ * from the active theme's original piece color (FE-039.3).
+ */
+export function compute3DCubeFaceColors(primaryColor: string): CubeFaceColors {
+  const rgb = parseColorToRgb(primaryColor);
+  return {
+    front: rgbToHex(rgb[0], rgb[1], rgb[2]),
+    top: shadeRgb(rgb, 0.24),
+    left: shadeRgb(rgb, -0.14),
+    right: shadeRgb(rgb, -0.28),
+    bottom: shadeRgb(rgb, -0.42),
+    back: shadeRgb(rgb, -0.22),
+  };
+}
+
+/**
+ * Evaluates a falling 6-sided 3D cube's world-space transform at `elapsedSinceDetachMs`.
+ * - Pops forward toward the viewer (`+Z`) so 3D depth & shaded sides are immediately legible.
+ * - Accelerates cleanly under viewport-scaled gravity past the bottom edge of the screen.
+ * - Pure deterministic presentation math; zero rigid-body engine overhead (FE-039.10).
+ */
+export function evaluateFallingCubePose(
+  spec: RowCollapseBrickSpec,
+  elapsedSinceDetachMs: number,
+  viewportHeight: number,
+  originY: number,
+  cellHeight: number
+): FallingCubePose {
+  const clampedMs = Math.max(0, elapsedSinceDetachMs);
+  const t = clampedMs / 1000;
+  const safeViewportH = Math.max(360, viewportHeight);
+  const g = Math.max(1950, safeViewportH * 2.65) * spec.gravityFactor;
+
+  const x = spec.vx * t;
+  const y = spec.vy0 * t + 0.5 * g * t * t;
+
+  let z = 0;
+  if (spec.popZ > 0) {
+    const peakMs = Math.max(60, spec.popPeakMs);
+    if (clampedMs <= peakMs) {
+      const u = clampedMs / peakMs;
+      // Snappy ease-out pop forward toward viewer
+      z = spec.popZ * (1 - (1 - u) * (1 - u));
+    } else {
+      const afterPeakSec = (clampedMs - peakMs) / 1000;
+      // Continue gently drifting toward viewer as it plunges off the bottom edge, clamped safely below camera plane
+      z = Math.min(340, spec.popZ + afterPeakSec * 82);
+    }
+  }
+
+  const rx = spec.spinX * t;
+  const ry = spec.spinY * t;
+  const rz = spec.spinZ * t;
+
+  const exitThresholdY = safeViewportH + Math.max(96, cellHeight * 2.6);
+  const exitedScreen = originY + y > exitThresholdY;
+
+  return { x, y, z, rx, ry, rz, exitedScreen };
 }
 
 /**
@@ -227,8 +384,10 @@ function visualHash01(row: number, col: number, salt: number): number {
  * - ONLY includes bricks belonging to `clearedRows` (FE-039.4).
  * - Progressive left-to-right detachment (`col 0..9`) with subtle irregular jitter so multiple
  *   bricks tumble concurrently (NOT simultaneous burst, NOT strict serial one-by-one queue).
+ * - Detached bricks pop forward toward the viewer (`popZ > 0`), tumble across 3 axes, and carry
+ *   ballistic velocities sufficient to fall completely outside the bottom edge of the screen.
  * - Multi-row clears use stable `bottom_to_top` ordering so lower rows detach first cleanly.
- * - Reduced-motion mode uses a simplified fade with zero 3D rotation.
+ * - Reduced-motion mode uses a simplified fade with zero 3D rotation or off-screen motion.
  * - Zero glow, explosions, particles, beams, or screen flashes.
  */
 export function buildRowCollapsePlan(
@@ -273,6 +432,14 @@ export function buildRowCollapsePlan(
           rotateY: 0,
           rotateZ: 0,
           rowOrderIndex,
+          popZ: 0,
+          popPeakMs: 0,
+          vx: 0,
+          vy0: 0,
+          gravityFactor: 0,
+          spinX: 0,
+          spinY: 0,
+          spinZ: 0,
         });
         continue;
       }
@@ -282,17 +449,32 @@ export function buildRowCollapsePlan(
       const hRy = visualHash01(boardRow, col, salt + 3);
       const hRz = visualHash01(boardRow, col, salt + 4);
       const hTx = visualHash01(boardRow, col, salt + 5);
+      const hPop = visualHash01(boardRow, col, salt + 6);
+      const hGrav = visualHash01(boardRow, col, salt + 7);
 
       // Progressive left-to-right base delay + subtle irregular variation (keeps overall L->R fracture clear)
       const jitterMs = col === 0 ? 0 : Math.round(hDelay * cfg.maxJitterMs);
       const delayMs = rowOffsetMs + col * cfg.baseColumnStaggerMs + jitterMs;
 
-      // Slight natural horizontal drift (skewing gently outward/leftward as the row fractures)
-      const translateX = Math.round((hTx - 0.56) * 26);
-      const translateY = Math.round(78 + hRx * 38);
-      const rotateX = Math.round(42 + hRx * 52); // forward pitch tumble
-      const rotateY = Math.round((hRy - 0.5) * 84); // subtle 3D yaw turn
-      const rotateZ = Math.round((hRz - 0.5) * 62); // natural roll
+      // Forward pop-out toward viewer (slightly deeper for lower rows so multi-row cascades layer cleanly)
+      const popRange = cfg.maxPopZPx - cfg.minPopZPx;
+      const popZ = Math.round(cfg.minPopZPx + hPop * popRange + (3 - Math.min(3, rowOrderIndex)) * 6);
+      const popPeakMs = Math.round(115 + hPop * 50);
+
+      // Gentle outward spread from board center + slight natural randomness so row visibly breaks apart
+      const centerBias = (col - (BOARD_COLS - 1) / 2) * 14;
+      const vx = Math.round(centerBias + (hTx - 0.5) * 90);
+      // Slight upward micro-kick so cube pops loose before accelerating downward off-screen
+      const vy0 = -Math.round(85 + hRx * 95);
+      const gravityFactor = Number((0.94 + hGrav * 0.18).toFixed(3));
+
+      // Continuous 3D tumble velocities (deg/s) — forward pitch + yaw + roll reveal all 6 shaded faces
+      const spinX = Math.round(235 + hRx * 170);
+      const spinY = Math.round((hRy >= 0.5 ? 1 : -1) * (95 + Math.abs(hRy - 0.5) * 260));
+      const spinZ = Math.round((hRz - 0.5) * 260);
+
+      const durationMs = cfg.brickFallDurationMs;
+      const nominalSec = durationMs / 1000;
 
       bricks.push({
         id: `${boardRow}-${col}`,
@@ -301,25 +483,33 @@ export function buildRowCollapsePlan(
         col,
         pieceType: cellVal,
         delayMs,
-        durationMs: cfg.brickFallDurationMs,
-        translateX,
-        translateY,
-        rotateX,
-        rotateY,
-        rotateZ,
+        durationMs,
+        translateX: Math.round(vx * nominalSec),
+        translateY: Math.round(vy0 * nominalSec + 0.5 * 2200 * gravityFactor * nominalSec * nominalSec),
+        rotateX: Math.round(spinX * nominalSec),
+        rotateY: Math.round(spinY * nominalSec),
+        rotateZ: Math.round(spinZ * nominalSec),
         rowOrderIndex,
+        popZ,
+        popPeakMs,
+        vx,
+        vy0,
+        gravityFactor,
+        spinX,
+        spinY,
+        spinZ,
       });
     }
   });
 
-  const maxBrickEndMs = bricks.reduce(
-    (max, b) => Math.max(max, b.delayMs + b.durationMs),
-    0
-  );
+  // Decoupled pacing: board holds cleared rows only until the rightmost brick detaches clearly,
+  // then surviving stack settles immediately while detached 3D cubes finish falling off-screen.
+  const maxDelayMs = bricks.reduce((max, b) => Math.max(max, b.delayMs), 0);
+  const detachHoldMs = maxDelayMs + 195;
 
   const collapsePhaseMs = reducedMotion
     ? cfg.reducedMotionCollapseMs
-    : Math.max(cfg.collapsePhaseMs, Math.min(650, maxBrickEndMs));
+    : Math.max(cfg.collapsePhaseMs, Math.min(620, detachHoldMs));
 
   return {
     clearedRowsOrdered,
@@ -327,6 +517,7 @@ export function buildRowCollapsePlan(
     collapsePhaseMs,
     settlePhaseMs: reducedMotion ? 0 : cfg.settlePhaseMs,
     reducedMotion,
+    offScreen3DEnabled: !reducedMotion,
     effects: {
       glow: false,
       explosion: false,

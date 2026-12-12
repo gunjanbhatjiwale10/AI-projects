@@ -36,10 +36,12 @@ import {
   activateBoostInState,
   applyStackShieldRecovery,
   buildRowCollapsePlan,
+  compute3DCubeFaceColors,
   computeDeterministicRescueMilestones,
   createInitialBoostSessionState,
   createInitialConsecutiveStreakState,
   evaluateConsecutiveClearBonus,
+  evaluateFallingCubePose,
   getOccupiedVisibleStackHeight,
   getRescueBrickGhostPosition,
   lockRescueBrickToMatrix,
@@ -175,14 +177,50 @@ describe('v2.7 FE-039: 3D Left-to-Right Row Collapse (AT-039-001..008)', () => {
     expect(plan1.clearedRowsOrdered).toEqual(plan2.clearedRowsOrdered);
     expect(plan1.bricks.length).toBe(BOARD_COLS * 3);
 
-    // Reduced-motion simplified fade preserves row-only brick list with shortened timing and zero rotation tumble
+    // Reduced-motion simplified fade preserves row-only brick list with shortened timing and zero rotation/off-screen 3D
     const reducedPlan = buildRowCollapsePlan(board, rows, { reducedMotion: true, visualSalt: 5 });
     expect(reducedPlan.reducedMotion).toBe(true);
+    expect(reducedPlan.offScreen3DEnabled).toBe(false);
     expect(reducedPlan.collapsePhaseMs).toBeLessThanOrEqual(200);
     expect(reducedPlan.settlePhaseMs).toBe(0);
-    expect(reducedPlan.bricks.every((b) => b.rotateX === 0 && b.rotateY === 0 && b.rotateZ === 0)).toBe(
-      true
-    );
+    expect(
+      reducedPlan.bricks.every(
+        (b) => b.rotateX === 0 && b.rotateY === 0 && b.rotateZ === 0 && b.popZ === 0
+      )
+    ).toBe(true);
+  });
+
+  it('Off-screen 3D falling cubes: generates 6 shaded cube faces, pops forward toward viewer, tumbles, and exits completely below viewport on all devices', () => {
+    const targetRow = BOARD_TOTAL_ROWS - 1;
+    const board = buildBoardWithFilledRows([targetRow]);
+    const plan = buildRowCollapsePlan(board, [targetRow], {
+      reducedMotion: false,
+      visualSalt: 21,
+    });
+
+    expect(plan.offScreen3DEnabled).toBe(true);
+
+    // 6-sided cube shading produces distinct directional face tones from theme primary color
+    const faces = compute3DCubeFaceColors('#06b6d4');
+    expect(faces.front).toBe('#06b6d4');
+    expect(new Set(Object.values(faces)).size).toBe(6);
+
+    // Every detached brick pops forward toward the viewer, tumbles in 3D, and cleanly exits below screen
+    for (const viewportHeight of [667, 1024, 1200]) {
+      const originY = Math.round(viewportHeight * 0.25);
+      for (const brick of plan.bricks) {
+        expect(brick.popZ).toBeGreaterThanOrEqual(50);
+
+        const earlyPose = evaluateFallingCubePose(brick, 90, viewportHeight, originY, 28);
+        expect(earlyPose.z).toBeGreaterThan(20);
+        expect(earlyPose.exitedScreen).toBe(false);
+        expect(Math.abs(earlyPose.rx) + Math.abs(earlyPose.ry) + Math.abs(earlyPose.rz)).toBeGreaterThan(15);
+
+        const endPose = evaluateFallingCubePose(brick, 1400, viewportHeight, originY, 28);
+        expect(endPose.exitedScreen).toBe(true);
+        expect(originY + endPose.y).toBeGreaterThan(viewportHeight + 70);
+      }
+    }
   });
 });
 

@@ -4,7 +4,7 @@
  * screen shake, and floating combo notifications.
  */
 
-import React, { useRef, useEffect, useMemo } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useMemo, useState, useCallback } from 'react';
 import {
   ActivePiece,
   BoardMatrix,
@@ -17,7 +17,17 @@ import { BOARD_COLS, BUFFER_ROWS, TETROMINO_SHAPES } from '../utils/tetrisLogic'
 import { ThemeConfig } from '../utils/themes';
 import type { CosmeticBlockSkinId, CosmeticBoardEffectId } from '../config/engagementConfig';
 import type { GhostPaceComparison } from '../utils/leaderboardCycles';
-import { buildRowCollapsePlan, type RowCollapseBrickSpec } from '../utils/v27Gameplay';
+import {
+  buildRowCollapsePlan,
+  compute3DCubeFaceColors,
+  type RowCollapseBrickSpec,
+} from '../utils/v27Gameplay';
+import { V27_ROW_COLLAPSE_VISUAL_CONFIG } from '../config/v27RulesetConfig';
+import {
+  Falling3DBricksPortal,
+  type Falling3DCubeInstance,
+  type Falling3DWave,
+} from './Falling3DBricksPortal';
 import {
   Flame,
   Home,
@@ -50,8 +60,9 @@ interface TetrisBoardProps {
   slowMotionRemainingMs?: number;
   /** v2.7 FE-041: Unified active gravity modifier label (Time Freeze / Slow Gravity / Milestone Slow-Mo) */
   activeGravityEffect?: 'normal' | 'milestone_slow_mo' | 'slow_gravity' | 'time_freeze';
-  /** v2.7 FE-039: Presentation-only visual salt & post-collapse stack settle shift map */
+  /** v2.7 FE-039: Presentation-only visual salt, session reset nonce & post-collapse stack settle shift map */
   collapseVisualSalt?: number;
+  collapseSessionKey?: number;
   settleShiftByVisibleRow?: Record<number, number> | null;
   settleDurationMs?: number;
   // v2.0 Engagement & Personalization (FE-011, FE-013, FE-014 — visual only)
@@ -97,6 +108,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   slowMotionRemainingMs = 0,
   activeGravityEffect = 'normal',
   collapseVisualSalt = 17,
+  collapseSessionKey = 0,
   settleShiftByVisibleRow = null,
   settleDurationMs = 220,
   blockSkin = 'standard',
@@ -121,8 +133,30 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   showGridLines = true,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const matrixRef = useRef<HTMLDivElement>(null);
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const touchLastMoveRef = useRef<number>(0);
+
+  // FE-039: Active off-screen 6-sided 3D falling brick waves (presentation-only)
+  const [active3DWaves, setActive3DWaves] = useState<Falling3DWave[]>([]);
+  const lastSpawnedWaveSaltRef = useRef<number>(-1);
+
+  const handleWaveComplete = useCallback((waveId: string) => {
+    setActive3DWaves((prev) => prev.filter((w) => w.id !== waveId));
+  }, []);
+
+  // Flush any mid-air falling 3D cubes on session restart, mode switch, idle state, or reducedMotion toggle
+  useEffect(() => {
+    setActive3DWaves([]);
+    lastSpawnedWaveSaltRef.current = -1;
+  }, [collapseSessionKey, gameMode, reducedMotion]);
+
+  useEffect(() => {
+    if (gameStatus === 'idle') {
+      setActive3DWaves([]);
+      lastSpawnedWaveSaltRef.current = -1;
+    }
+  }, [gameStatus]);
 
   // FE-039 / TECH-001: Pure presentation-only 3D Left-to-Right Row Collapse plan (zero board mutation)
   const collapsePlan = useMemo(() => {
@@ -142,6 +176,99 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
     }
     return map;
   }, [collapsePlan]);
+
+  // Measure live board cell coordinates right before paint and launch an unclipped 6-sided 3D cube wave
+  useLayoutEffect(() => {
+    if (
+      reducedMotion ||
+      clearingRows.length === 0 ||
+      !collapsePlan ||
+      !collapsePlan.offScreen3DEnabled ||
+      collapsePlan.bricks.length === 0
+    ) {
+      return;
+    }
+
+    if (lastSpawnedWaveSaltRef.current === collapseVisualSalt) {
+      return;
+    }
+
+    const matrixEl = matrixRef.current;
+    if (!matrixEl) return;
+
+    lastSpawnedWaveSaltRef.current = collapseVisualSalt;
+    const matrixRect = matrixEl.getBoundingClientRect();
+    const borderLeft = matrixEl.clientLeft || 2;
+    const borderTop = matrixEl.clientTop || 2;
+    const innerWidth = matrixEl.clientWidth || Math.max(100, matrixRect.width - borderLeft * 2);
+    const innerHeight = matrixEl.clientHeight || Math.max(200, matrixRect.height - borderTop * 2);
+    const fallbackCellW = (innerWidth - (BOARD_COLS - 1)) / BOARD_COLS;
+    const fallbackCellH = (innerHeight - 19) / 20;
+
+    const waveId = `wave-${collapseSessionKey}-${collapseVisualSalt}`;
+    const bricks: Falling3DCubeInstance[] = [];
+
+    for (const spec of collapsePlan.bricks) {
+      const cellKey = `${spec.visibleRow}-${spec.col}`;
+      const cellEl = matrixEl.querySelector<HTMLElement>(`[data-cell-key="${cellKey}"]`);
+      const cellRect = cellEl?.getBoundingClientRect();
+
+      const originX =
+        cellRect && cellRect.width > 0
+          ? cellRect.left
+          : matrixRect.left + borderLeft + spec.col * (fallbackCellW + 1);
+      const originY =
+        cellRect && cellRect.height > 0
+          ? cellRect.top
+          : matrixRect.top + borderTop + spec.visibleRow * (fallbackCellH + 1);
+      const width = cellRect && cellRect.width > 0 ? cellRect.width : fallbackCellW;
+      const height = cellRect && cellRect.height > 0 ? cellRect.height : fallbackCellH;
+      const depth = Math.max(12, Math.round(Math.min(width, height)));
+
+      const pieceColor = themeConfig.colors[spec.pieceType]?.primary ?? '#38bdf8';
+      const faceColors = compute3DCubeFaceColors(pieceColor);
+
+      bricks.push({
+        key: `${waveId}-${spec.id}`,
+        originX,
+        originY,
+        width,
+        height,
+        depth,
+        faceColors,
+        highContrast,
+        spec,
+      });
+    }
+
+    if (bricks.length === 0) return;
+
+    const newWave: Falling3DWave = {
+      id: waveId,
+      perspectiveOriginX: matrixRect.left + matrixRect.width / 2,
+      perspectiveOriginY: matrixRect.top + matrixRect.height * 0.48,
+      bricks,
+    };
+
+    setActive3DWaves((prev) => {
+      const combined = [...prev, newWave];
+      const maxCubes = V27_ROW_COLLAPSE_VISUAL_CONFIG.maxConcurrent3DCubes;
+      let total = combined.reduce((sum, w) => sum + w.bricks.length, 0);
+      while (combined.length > 1 && total > maxCubes) {
+        const dropped = combined.shift();
+        if (dropped) total -= dropped.bricks.length;
+      }
+      return combined;
+    });
+  }, [
+    clearingRows.length,
+    collapsePlan,
+    collapseSessionKey,
+    collapseVisualSalt,
+    highContrast,
+    reducedMotion,
+    themeConfig,
+  ]);
 
   // Compute composite visible grid (20 rows x 10 cols)
   // Rows 4 to 23 of total 24 rows
@@ -520,6 +647,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
 
       {/* 10 x 20 Matrix Grid */}
       <div
+        ref={matrixRef}
         role="img"
         aria-label={`Blocato game board in ${gameMode} mode, status ${gameStatus}`}
         className="grid grid-cols-10 gap-[1px] relative rounded overflow-hidden touch-none"
@@ -538,7 +666,6 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
               ? '#2b3820'
               : 'rgba(56, 189, 248, 0.35)'
           }`,
-          perspective: '560px',
         }}
       >
         {/* Optional Cosmetic CRT Scanlines Overlay (FE-013, purely visual) */}
@@ -558,26 +685,26 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
             const cellKey = `${rIdx}-${cIdx}`;
             const pieceColor = cell.type ? themeConfig.colors[cell.type] : null;
 
-            // FE-039: 3D Left-to-Right Row Collapse (row-only detachment, original color & geometry, ZERO glow/particles/flash)
+            // FE-039: 3D Left-to-Right Row Collapse handoff (row-only scope, ZERO glow/particles/flash)
+            // Standard mode: 2D cell stays solid until delayMs, then hands off instantaneously to the
+            // 6-sided 3D cube popping forward and tumbling off the bottom of the screen in Falling3DBricksPortal.
+            // Reduced motion: shortened 160ms in-place clean fade with zero 3D off-screen motion.
             if (cell.isClearing && pieceColor) {
               const brickSpec = collapseBrickMap.get(cellKey);
               const collapseStyle = brickSpec
                 ? ({
                     backgroundColor: pieceColor.primary,
                     boxShadow: 'none',
-                    '--tx': `${brickSpec.translateX}px`,
-                    '--ty': `${brickSpec.translateY}px`,
-                    '--rx': `${brickSpec.rotateX}deg`,
-                    '--ry': `${brickSpec.rotateY}deg`,
-                    '--rz': `${brickSpec.rotateZ}deg`,
                     '--delay': `${brickSpec.delayMs}ms`,
                     '--dur': `${brickSpec.durationMs}ms`,
+                    animationPlayState: gameStatus === 'paused' ? 'paused' : 'running',
                   } as React.CSSProperties)
                 : { backgroundColor: pieceColor.primary, boxShadow: 'none' };
 
               return (
                 <div
                   key={cellKey}
+                  data-cell-key={cellKey}
                   className="w-full h-full relative rounded-xs"
                   style={{
                     backgroundColor: highContrast ? '#09090b' : themeConfig.emptyCellBg,
@@ -592,7 +719,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
                     data-row-collapse="true"
                     data-collapse-col={cIdx}
                     className={`w-full h-full relative rounded-xs ${
-                      reducedMotion ? 'animate-row-collapse-reduced' : 'animate-row-collapse-3d'
+                      reducedMotion ? 'animate-row-collapse-reduced' : 'animate-row-detach-handoff'
                     }`}
                     style={collapseStyle}
                   >
@@ -823,6 +950,13 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Viewport-Level Unclipped 6-Sided 3D Falling Bricks Overlay (FE-039) */}
+      <Falling3DBricksPortal
+        waves={active3DWaves}
+        isPaused={gameStatus === 'paused'}
+        onWaveComplete={handleWaveComplete}
+      />
     </div>
   );
 };

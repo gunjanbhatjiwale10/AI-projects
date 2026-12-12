@@ -199,7 +199,7 @@ export const V27_RESCUE_BRICK_CONFIG: Readonly<RescueBrickRulesConfig> = Object.
 });
 
 export interface RowCollapseVisualConfig {
-  /** FE-039.9 tuning target: 450–650 ms row collapse phase */
+  /** FE-039.9 tuning target: 450–650 ms row detachment phase before surviving stack settles */
   collapsePhaseMs: number;
   /** FE-039.9 tuning target: 180–300 ms board settling phase after cleared row removal */
   settlePhaseMs: number;
@@ -209,8 +209,13 @@ export interface RowCollapseVisualConfig {
   baseColumnStaggerMs: number;
   /** Maximum subtle irregular per-brick delay variation in ms */
   maxJitterMs: number;
-  /** Individual brick fall animation duration in ms (shorter than total phase so cascade overlaps cleanly) */
+  /** Individual brick off-screen fall tail duration target in ms (runs independently after stack settles) */
   brickFallDurationMs: number;
+  /** Forward Z pop-out range toward viewer (px) when a 3D cube detaches from the board plane */
+  minPopZPx: number;
+  maxPopZPx: number;
+  /** Maximum concurrent falling 3D cubes kept in the viewport overlay for 60fps mobile stability */
+  maxConcurrent3DCubes: number;
   /** OPEN-007 / FE-039.8: Stable repeatable multi-row ordering */
   multiRowOrdering: 'bottom_to_top';
   /** Delay offset between simultaneous cleared rows in ms */
@@ -224,14 +229,17 @@ export interface RowCollapseVisualConfig {
 }
 
 export const V27_ROW_COLLAPSE_VISUAL_CONFIG: Readonly<RowCollapseVisualConfig> = Object.freeze({
-  collapsePhaseMs: 540,
+  collapsePhaseMs: 460,
   settlePhaseMs: 220,
   reducedMotionCollapseMs: 160,
   baseColumnStaggerMs: 26,
-  maxJitterMs: 18,
-  brickFallDurationMs: 320,
+  maxJitterMs: 16,
+  brickFallDurationMs: 880,
+  minPopZPx: 54,
+  maxPopZPx: 118,
+  maxConcurrent3DCubes: 60,
   multiRowOrdering: 'bottom_to_top',
-  multiRowOffsetMs: 42,
+  multiRowOffsetMs: 46,
   allowGlow: false,
   allowExplosion: false,
   allowParticles: false,

@@ -99,33 +99,11 @@
   100% { transform: translate(0, 0); }
 }
 
-@keyframes blocato-row-collapse-3d {
+@keyframes blocato-row-detach-handoff {
   0% {
-    transform: perspective(560px) translate3d(0px, 0px, 0px) rotateX(0deg) rotateY(0deg) rotateZ(0deg);
     opacity: 1;
-  }
-  20% {
-    transform: perspective(560px)
-      translate3d(calc(var(--tx, 0px) * 0.16), 5px, 8px)
-      rotateX(calc(var(--rx, 45deg) * 0.28))
-      rotateY(calc(var(--ry, 12deg) * 0.28))
-      rotateZ(calc(var(--rz, 10deg) * 0.25));
-    opacity: 1;
-  }
-  68% {
-    transform: perspective(560px)
-      translate3d(calc(var(--tx, 0px) * 0.72), calc(var(--ty, 88px) * 0.64), 2px)
-      rotateX(calc(var(--rx, 45deg) * 0.8))
-      rotateY(calc(var(--ry, 12deg) * 0.8))
-      rotateZ(calc(var(--rz, 10deg) * 0.8));
-    opacity: 0.9;
   }
   100% {
-    transform: perspective(560px)
-      translate3d(var(--tx, 0px), var(--ty, 88px), -20px)
-      rotateX(var(--rx, 45deg))
-      rotateY(var(--ry, 12deg))
-      rotateZ(var(--rz, 10deg));
     opacity: 0;
   }
 }
@@ -167,14 +145,11 @@
   animation: screen-shake-subtle 0.15s ease-out;
 }
 
-.animate-row-collapse-3d {
-  will-change: transform, opacity;
-  transform-style: preserve-3d;
-  backface-visibility: visible;
-  animation-name: blocato-row-collapse-3d;
-  animation-duration: var(--dur, 320ms);
+.animate-row-detach-handoff {
+  animation-name: blocato-row-detach-handoff;
+  animation-duration: 1ms;
   animation-delay: var(--delay, 0ms);
-  animation-timing-function: cubic-bezier(0.32, 0.04, 0.68, 0.96);
+  animation-timing-function: steps(1, end);
   animation-fill-mode: forwards;
 }
 
