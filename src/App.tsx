@@ -85,13 +85,32 @@ import type {
   ProgressionSnapshot,
 } from './server/progressionStore';
 import { COIN_ECONOMY_CONFIG } from './config/gameplayConfig';
+import type { BoostType } from './config/v27RulesetConfig';
 import {
   applyDeterministicReviveRecovery,
-  applySlowMotionToDropInterval,
   evaluateSlowMotionMilestone,
   executeHoldTransition,
   type SlowMotionEvent,
 } from './utils/gameplayEnhancements';
+import {
+  activateBoostInState,
+  applyStackShieldRecovery,
+  buildRowCollapsePlan,
+  createInitialBoostSessionState,
+  createInitialConsecutiveStreakState,
+  createRescueActivePiece,
+  evaluateConsecutiveClearBonus,
+  getRescueBrickGhostPosition,
+  hasStackDangerHeight,
+  isValidRescueBrickPosition,
+  lockRescueBrickToMatrix,
+  resolveUnifiedGravityModifier,
+  syncSeededRescueMilestones,
+  tickBoostSessionState,
+  type BoostSessionState,
+  type ConsecutiveClearStreakState,
+  type RescueBrickEvent,
+} from './utils/v27Gameplay';
 import {
   buildGhostCheckpointsFromRun,
   evaluateGhostPaceDelta,
@@ -135,6 +154,7 @@ import { TermsModal } from './components/TermsModal';
 import { GameDetailsModal } from './components/GameDetailsModal';
 import { CricketMatchSummaryModal } from './components/CricketMatchSummaryModal';
 import { ActiveGameCricketTicker } from './components/ActiveGameCricketTicker';
+import { MidGameBoostBar } from './components/MidGameBoostBar';
 import { refreshSignedOfflineBootstrap } from './services/offlineConfigService';
 import {
   ProgressionHubModal,
@@ -208,6 +228,13 @@ const INITIAL_STATS: GameStatsType = {
   maxCombo: 0,
   piecesDropped: 0,
   timeElapsed: 0,
+  consecutiveBonusTotal: 0,
+  quadStreak: 0,
+  tripleStreak: 0,
+  maxQuadStreak: 0,
+  maxTripleStreak: 0,
+  rescueBricksUsed: 0,
+  boostsUsed: 0,
 };
 
 export default function App() {
@@ -410,6 +437,27 @@ export default function App() {
   const slowMotionFactorRef = useRef<number>(1);
   const triggeredSlowMoMilestonesRef = useRef<number[]>([]);
   const slowMotionEventsRef = useRef<SlowMotionEvent[]>([]);
+  // v2.7 Gameplay Enhancements State & Refs (FE-039..FE-042)
+  const [boostState, setBoostState] = useState<BoostSessionState>(() =>
+    createInitialBoostSessionState('marathon', 1)
+  );
+  const boostStateRef = useRef<BoostSessionState>(boostState);
+  boostStateRef.current = boostState;
+  const streakStateRef = useRef<ConsecutiveClearStreakState>(
+    createInitialConsecutiveStreakState()
+  );
+  const rescueBrickEventsRef = useRef<RescueBrickEvent[]>([]);
+  const standardPiecesLockedRef = useRef<number>(0);
+  const suspendedStandardPieceRef = useRef<TetrominoType | null>(null);
+  const activeRescueSourceRef = useRef<'seeded_milestone' | 'gap_repair_boost' | null>(null);
+  const activeRescueMilestoneRef = useRef<number | undefined>(undefined);
+  const [collapseVisualSalt, setCollapseVisualSalt] = useState<number>(1);
+  const collapseVisualSaltRef = useRef<number>(1);
+  const [settleShiftByVisibleRow, setSettleShiftByVisibleRow] = useState<
+    Record<number, number> | null
+  >(null);
+  const [settleDurationMs, setSettleDurationMs] = useState<number>(220);
+  const settleTimerRef = useRef<number | null>(null);
   const reviveUsedRef = useRef<boolean>(false);
   const reviveTransactionIdRef = useRef<string | null>(null);
   const pendingRevivePieceTypeRef = useRef<TetrominoType | null>(null);
@@ -985,12 +1033,17 @@ export default function App() {
     setNextQueueDisplay([...nextQueueRef.current]);
   }, []);
 
-  // Spawn next piece
+  // Spawn next piece (or restore a suspended standard piece after a Rescue Brick locks)
   const spawnPiece = useCallback(
-    (fromHold = false) => {
-      ensureNextQueue();
-      const type = nextQueueRef.current.shift()!;
-      setNextQueueDisplay([...nextQueueRef.current]);
+    (fromHold = false, overridePieceType?: TetrominoType) => {
+      let type: TetrominoType;
+      if (overridePieceType) {
+        type = overridePieceType;
+      } else {
+        ensureNextQueue();
+        type = nextQueueRef.current.shift()!;
+        setNextQueueDisplay([...nextQueueRef.current]);
+      }
 
       const pos = getSpawnPosition(type);
       const piece: ActivePiece = {
@@ -1050,6 +1103,10 @@ export default function App() {
           window.clearTimeout(lineClearTimerRef.current);
           lineClearTimerRef.current = null;
         }
+        if (settleTimerRef.current) {
+          window.clearTimeout(settleTimerRef.current);
+          settleTimerRef.current = null;
+        }
 
         const empty = createEmptyBoard();
         setBoard(empty);
@@ -1058,6 +1115,7 @@ export default function App() {
         setHoldPiece(null);
         setCanHold(true);
         setClearingRows([]);
+        setSettleShiftByVisibleRow(null);
         setFloatingText(null);
         setPauseReason(null);
         setSlowMotionRemainingMs(0);
@@ -1065,6 +1123,18 @@ export default function App() {
         slowMotionFactorRef.current = 1;
         triggeredSlowMoMilestonesRef.current = [];
         slowMotionEventsRef.current = [];
+
+        // Reset v2.7 mid-game boosts, deterministic Rescue Brick schedule & consecutive streak state
+        const runSeed = session?.seed ?? Math.floor(Math.random() * 0x7fffffff);
+        const initialBoosts = createInitialBoostSessionState(effectiveMode, runSeed);
+        setBoostState(initialBoosts);
+        boostStateRef.current = initialBoosts;
+        streakStateRef.current = createInitialConsecutiveStreakState();
+        rescueBrickEventsRef.current = [];
+        standardPiecesLockedRef.current = 0;
+        suspendedStandardPieceRef.current = null;
+        activeRescueSourceRef.current = null;
+        activeRescueMilestoneRef.current = undefined;
 
         // Reset revive & summary metadata for clean session
         reviveUsedRef.current = false;
@@ -1221,7 +1291,116 @@ export default function App() {
     [gameMode, currentUser, guestGamesCount, handleStartGame]
   );
 
-  // Lock Active Piece and Process Clears
+  // Activate Mid-Game Tactical Boost / Magical Rescue Brick (v2.7: FE-040, FE-041)
+  const handleActivateBoost = useCallback((boostType: BoostType) => {
+    if (gameStatusRef.current !== 'playing') return;
+    if (clearingRows.length > 0) return;
+
+    const elapsedMs = Math.max(
+      0,
+      Date.now() - gameStartTimeRef.current - pausedDurationMsRef.current
+    );
+    const result = activateBoostInState({
+      state: boostStateRef.current,
+      boostType,
+      elapsedMs,
+      placementSeq: placementsRef.current.length,
+      board: boardRef.current,
+      isMilestoneSlowMoActive: slowMotionRemainingRef.current > 0,
+      isRescueBrickCurrentlyActive: Boolean(activePieceRef.current?.isRescueBrick),
+    });
+
+    if (!result.allowed) {
+      const reasonMessages: Record<string, string> = {
+        ON_COOLDOWN: 'BOOST ON COOLDOWN',
+        NO_USES_REMAINING: 'NO USES LEFT THIS RUN',
+        GRAVITY_MODIFIER_ALREADY_ACTIVE: 'GRAVITY EFFECT ALREADY ACTIVE',
+        STACK_NOT_IN_DANGER_ZONE: 'AVAILABLE IN DANGER ZONE ONLY',
+        RESCUE_BRICK_ALREADY_ACTIVE: 'RESCUE BRICK ALREADY ACTIVE',
+        RESCUE_BRICK_CAP_REACHED: 'MAX RESCUE BRICKS USED',
+        ACTIVATION_WINDOW_NOT_OPEN: 'WAIT BEFORE ACTIVATING',
+        BOOST_DISABLED: 'BOOST UNAVAILABLE',
+      };
+      triggerBanner(
+        'BOOST READY CHECK',
+        reasonMessages[result.reasonCode] || 'CANNOT ACTIVATE YET',
+        '#94a3b8'
+      );
+      sendTelemetryEvent('boost_rejected', {
+        mode: gameModeRef.current,
+        code: result.reasonCode,
+      });
+      return;
+    }
+
+    setBoostState(result.nextState);
+    boostStateRef.current = result.nextState;
+    soundEngine.playLevelUp();
+
+    if (!result.usedSeededRescueCharge) {
+      setStats((prev) => ({
+        ...prev,
+        boostsUsed: (prev.boostsUsed ?? 0) + 1,
+      }));
+    }
+
+    if (boostType === 'slow_gravity') {
+      triggerBanner('SLOW GRAVITY!', '8s · 0.5x DROP SPEED', '#38bdf8');
+      setSrAnnouncement('Slow Gravity boost activated for 8 seconds');
+    } else if (boostType === 'time_freeze') {
+      triggerBanner('TIME FREEZE!', '4s GRAVITY PAUSED', '#818cf8');
+      setSrAnnouncement('Time Freeze boost activated for 4 seconds');
+    } else if (boostType === 'stack_shield') {
+      const recovery = applyStackShieldRecovery(
+        boardRef.current,
+        activePieceRef.current?.type
+      );
+      setBoard(recovery.board);
+      boardRef.current = recovery.board;
+      triggerBanner('STACK SHIELD!', 'TOP 3 ROWS CLEARED · 0 PTS', '#f59e0b');
+      setSrAnnouncement('Stack Shield cleared the top 3 occupied rows');
+    } else if (boostType === 'gap_repair') {
+      const currentPiece = activePieceRef.current;
+      if (currentPiece && !currentPiece.isRescueBrick) {
+        suspendedStandardPieceRef.current = currentPiece.type;
+      }
+      activeRescueSourceRef.current = result.usedSeededRescueCharge
+        ? 'seeded_milestone'
+        : 'gap_repair_boost';
+      activeRescueMilestoneRef.current = result.usedSeededRescueCharge
+        ? result.nextState.seededRescueMilestones[result.nextState.seededRescueUsed - 1]
+        : undefined;
+
+      if (lockTimerRef.current) {
+        window.clearTimeout(lockTimerRef.current);
+        lockTimerRef.current = null;
+      }
+      const rescuePiece = createRescueActivePiece();
+      if (!isValidRescueBrickPosition(boardRef.current, rescuePiece.position)) {
+        // Fallback: if spawn cell is blocked, restore suspended piece instead of trapping
+        const restoreType = suspendedStandardPieceRef.current;
+        suspendedStandardPieceRef.current = null;
+        if (restoreType) {
+          spawnPiece(false, restoreType);
+        }
+        return;
+      }
+      setActivePiece(rescuePiece);
+      activePieceRef.current = rescuePiece;
+      lockResetsCountRef.current = 0;
+      lastMoveWasRotateRef.current = false;
+      triggerBanner('RESCUE BRICK!', '1x1 PRECISION REPAIR · 0 SPAWN PTS', '#34d399');
+      setSrAnnouncement('Magical Rescue Brick spawned');
+      sendTelemetryEvent('rescue_brick_spawned', { mode: gameModeRef.current });
+    }
+
+    sendTelemetryEvent('boost_activated', {
+      mode: gameModeRef.current,
+      code: boostType,
+    });
+  }, [clearingRows.length, spawnPiece]);
+
+  // Lock Active Piece and Process Clears (FE-039 3D Collapse, FE-040 Rescue Brick, FE-042 Streak Bonus)
   const lockActivePiece = useCallback(() => {
     const piece = activePieceRef.current;
     if (!piece) return;
@@ -1231,15 +1410,16 @@ export default function App() {
       lockTimerRef.current = null;
     }
 
+    const isRescue = Boolean(piece.isRescueBrick);
     const currentBoard = boardRef.current;
-    const isTSpin = isTSpinMove(
-      currentBoard,
-      piece,
-      lastMoveWasRotateRef.current
-    );
+    const isTSpin = isRescue
+      ? false
+      : isTSpinMove(currentBoard, piece, lastMoveWasRotateRef.current);
 
-    // Lock into board
-    const newBoard = lockPieceToMatrix(currentBoard, piece);
+    // Lock into board (1x1 cell for Rescue Brick, standard 4-cell piece otherwise)
+    const newBoard = isRescue
+      ? lockRescueBrickToMatrix(currentBoard, piece.position)
+      : lockPieceToMatrix(currentBoard, piece);
     setActivePiece(null);
     activePieceRef.current = null;
 
@@ -1252,17 +1432,61 @@ export default function App() {
       0,
       Date.now() - gameStartTimeRef.current - pausedDurationMsRef.current
     );
+    const placementSeq = placementsRef.current.length;
     placementsRef.current.push({
-      seq: placementsRef.current.length,
-      pieceType: piece.type,
-      rotation: piece.rotation,
+      seq: placementSeq,
+      pieceType: isRescue ? 'O' : piece.type,
+      rotation: isRescue ? 0 : piece.rotation,
       x: piece.position.x,
       y: piece.position.y,
-      usedHold: usedHoldThisPieceRef.current,
+      usedHold: isRescue ? false : usedHoldThisPieceRef.current,
       isTSpin,
       elapsedMs: lockElapsedMs,
+      ...(isRescue ? { isRescueBrick: true } : {}),
     });
     usedHoldThisPieceRef.current = false;
+
+    if (isRescue) {
+      rescueBrickEventsRef.current.push({
+        seq: rescueBrickEventsRef.current.length,
+        placementSeq,
+        source: activeRescueSourceRef.current ?? 'gap_repair_boost',
+        ...(typeof activeRescueMilestoneRef.current === 'number'
+          ? { milestoneStandardPieces: activeRescueMilestoneRef.current }
+          : {}),
+        x: piece.position.x,
+        y: piece.position.y,
+        elapsedMs: lockElapsedMs,
+      });
+      activeRescueSourceRef.current = null;
+      activeRescueMilestoneRef.current = undefined;
+      sendTelemetryEvent('rescue_brick_placed', { mode: gameModeRef.current });
+    } else {
+      standardPiecesLockedRef.current += 1;
+      const synced = syncSeededRescueMilestones(
+        boostStateRef.current,
+        standardPiecesLockedRef.current
+      );
+      if (synced.newlyUnlockedCount > 0) {
+        setBoostState(synced.nextState);
+        boostStateRef.current = synced.nextState;
+        triggerBanner(
+          'RESCUE BRICK READY!',
+          'PRESS [3] OR TAP RESCUE FOR 1x1 REPAIR',
+          '#34d399'
+        );
+      }
+    }
+
+    // Evaluate FE-042 Additive Consecutive-Clear Scoring Bonus OUTSIDE StrictMode updater
+    const streakEval = evaluateConsecutiveClearBonus(linesCount, streakStateRef.current);
+    streakStateRef.current = streakEval.nextState;
+    if (streakEval.bonusAwarded > 0) {
+      sendTelemetryEvent('consecutive_streak_bonus', {
+        mode: gameModeRef.current,
+        code: `${streakEval.streakType}_x${streakEval.streakLength}`,
+      });
+    }
 
     piecesSinceLastClearRef.current += 1;
     if (linesCount >= 1 && linesCount <= 4) {
@@ -1276,6 +1500,7 @@ export default function App() {
       piecesSinceLastClearRef.current = 0;
 
       // Evaluate FE-001 score-milestone slow-motion power-up OUTSIDE StrictMode updater
+      // FE-041.4: unified non-stacking check against Slow Gravity and Time Freeze boosts
       const prevSnap = statsRef.current;
       const projectedCombo = prevSnap.combo + 1;
       const { points: projectedPoints } = calculateScore(
@@ -1285,13 +1510,17 @@ export default function App() {
         prevSnap.backToBack,
         projectedCombo
       );
-      const projectedScore = prevSnap.score + projectedPoints;
+      const projectedScore = prevSnap.score + projectedPoints + streakEval.bonusAwarded;
+      const anyGravityModifierActive =
+        slowMotionRemainingRef.current > 0 ||
+        boostStateRef.current.slots.slow_gravity.activeRemainingMs > 0 ||
+        boostStateRef.current.slots.time_freeze.activeRemainingMs > 0;
       const slowMoEval = evaluateSlowMotionMilestone({
         mode: gameModeRef.current,
         score: projectedScore,
         triggeredMilestones: triggeredSlowMoMilestonesRef.current,
         activationsCount: slowMotionEventsRef.current.length,
-        isCurrentlyActive: slowMotionRemainingRef.current > 0,
+        isCurrentlyActive: anyGravityModifierActive,
       });
       triggeredSlowMoMilestonesRef.current = slowMoEval.nextTriggeredMilestones;
       if (slowMoEval.shouldActivate && slowMoEval.milestoneScore !== null) {
@@ -1312,7 +1541,7 @@ export default function App() {
       }
     }
 
-    // Update stats
+    // Update stats (FE-042.1: existing calculateScore is untouched; streakEval.bonusAwarded is strictly additive)
     setStats((prev) => {
       const newLines = prev.lines + linesCount;
       const newLevel =
@@ -1331,7 +1560,7 @@ export default function App() {
 
       const nextStats: GameStatsType = {
         ...prev,
-        score: prev.score + points,
+        score: prev.score + points + streakEval.bonusAwarded,
         lines: newLines,
         level: newLevel,
         combo: newCombo,
@@ -1343,17 +1572,35 @@ export default function App() {
         tSpins: prev.tSpins + (isTSpin ? 1 : 0),
         maxCombo: Math.max(prev.maxCombo, newCombo),
         piecesDropped: prev.piecesDropped + 1,
+        consecutiveBonusTotal: streakEval.nextState.totalConsecutiveBonus,
+        quadStreak: streakEval.nextState.quadStreak,
+        tripleStreak: streakEval.nextState.tripleStreak,
+        maxQuadStreak: streakEval.nextState.maxQuadStreak,
+        maxTripleStreak: streakEval.nextState.maxTripleStreak,
+        rescueBricksUsed: (prev.rescueBricksUsed ?? 0) + (isRescue ? 1 : 0),
       };
 
-      // Sound & Banner Feedback for Line Wipes (1x, 2x, 3x, 4x Multipliers)
+      // Sound & Banner Feedback for Line Wipes + Separate Additive Streak Bonus Callout (FE-042.11)
       if (linesCount > 0) {
         soundEngine.playClear(linesCount, linesCount === 4, isTSpin);
-        if (linesCount === 4) {
+        if (streakEval.bonusAwarded > 0 && streakEval.label) {
+          if (linesCount === 4) {
+            triggerScreenShake();
+            soundEngine.playAIVoice(prev.backToBack ? 'back_to_back' : 'tetris');
+          }
+          triggerBanner(
+            `${streakEval.label}!`,
+            `BASE +${points.toLocaleString()} · STREAK BONUS +${streakEval.bonusAwarded.toLocaleString()}`,
+            streakEval.streakType === 'quad' ? '#fbbf24' : '#c084fc'
+          );
+        } else if (linesCount === 4) {
           triggerScreenShake();
           soundEngine.playAIVoice(prev.backToBack ? 'back_to_back' : 'tetris');
           triggerBanner(
             'QUAD BLOCATO (4x)!',
-            prev.backToBack ? `4x WIPE · BACK-TO-BACK +50% (+${points.toLocaleString()} PTS)` : `4x LINE WIPE (+${points.toLocaleString()} PTS)`,
+            prev.backToBack
+              ? `4x WIPE · BACK-TO-BACK +50% (+${points.toLocaleString()} PTS)`
+              : `4x LINE WIPE (+${points.toLocaleString()} PTS)`,
             '#eab308'
           );
         } else if (linesCount === 3) {
@@ -1383,11 +1630,13 @@ export default function App() {
           );
         }
 
-        if (newCombo > 2) {
-          soundEngine.playAIVoice('combo');
-          triggerBanner(`COMBO x${newCombo}!`, `+${points.toLocaleString()} PTS`, '#38bdf8');
-        } else if (newCombo > 1) {
-          triggerBanner(`COMBO x${newCombo}!`, `+${points.toLocaleString()} PTS`, '#38bdf8');
+        if (streakEval.bonusAwarded === 0) {
+          if (newCombo > 2) {
+            soundEngine.playAIVoice('combo');
+            triggerBanner(`COMBO x${newCombo}!`, `+${points.toLocaleString()} PTS`, '#38bdf8');
+          } else if (newCombo > 1) {
+            triggerBanner(`COMBO x${newCombo}!`, `+${points.toLocaleString()} PTS`, '#38bdf8');
+          }
         }
       }
 
@@ -1431,28 +1680,85 @@ export default function App() {
       return nextStats;
     });
 
+    const spawnAfterLock = () => {
+      if (isRescue && suspendedStandardPieceRef.current) {
+        const restoreType = suspendedStandardPieceRef.current;
+        suspendedStandardPieceRef.current = null;
+        spawnPiece(false, restoreType);
+      } else {
+        spawnPiece();
+      }
+    };
+
     if (linesCount > 0) {
-      // Trigger flash animation (cancellable on pause/navigation)
+      // FE-039: Presentation-only 3D Left-to-Right Row Collapse (row-only scope; bricks above stay intact until settle)
+      const nextSalt = collapseVisualSaltRef.current + 1;
+      collapseVisualSaltRef.current = nextSalt;
+      setCollapseVisualSalt(nextSalt);
+      const collapsePlan = buildRowCollapsePlan(newBoard, completedLines, {
+        reducedMotion: isReducedMotion,
+        visualSalt: nextSalt,
+      });
+
+      setBoard(newBoard);
+      boardRef.current = newBoard;
       setClearingRows(completedLines);
+      setSettleShiftByVisibleRow(null);
+      sendTelemetryEvent('row_collapse_rendered', { mode: gameModeRef.current });
+
       if (lineClearTimerRef.current) {
         window.clearTimeout(lineClearTimerRef.current);
       }
+      if (settleTimerRef.current) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+
       lineClearTimerRef.current = window.setTimeout(() => {
         lineClearTimerRef.current = null;
         const clearedBoard = clearLinesFromMatrix(newBoard, completedLines);
+
+        // Compute per-visible-row post-collapse settle shift for surviving bricks above cleared rows
+        const completedSet = new Set(completedLines);
+        const shiftMap: Record<number, number> = {};
+        for (let origR = 0; origR < BOARD_TOTAL_ROWS; origR++) {
+          if (completedSet.has(origR)) continue;
+          let clearedBelow = 0;
+          for (const cr of completedLines) {
+            if (cr > origR) clearedBelow += 1;
+          }
+          if (clearedBelow > 0) {
+            const destR = origR + clearedBelow;
+            const visibleRow = destR - BUFFER_ROWS;
+            if (visibleRow >= 0 && destR < BOARD_TOTAL_ROWS) {
+              shiftMap[visibleRow] = clearedBelow;
+            }
+          }
+        }
+
         setBoard(clearedBoard);
         boardRef.current = clearedBoard;
         setClearingRows([]);
-        if (gameStatusRef.current === 'playing') {
-          spawnPiece();
+
+        if (collapsePlan.settlePhaseMs > 0 && Object.keys(shiftMap).length > 0) {
+          setSettleDurationMs(collapsePlan.settlePhaseMs);
+          setSettleShiftByVisibleRow(shiftMap);
+          settleTimerRef.current = window.setTimeout(() => {
+            settleTimerRef.current = null;
+            setSettleShiftByVisibleRow(null);
+          }, collapsePlan.settlePhaseMs);
         }
-      }, 180);
+
+        if (gameStatusRef.current === 'playing') {
+          spawnAfterLock();
+        }
+      }, collapsePlan.collapsePhaseMs);
     } else {
       setBoard(newBoard);
       boardRef.current = newBoard;
-      spawnPiece();
+      spawnAfterLock();
     }
-  }, [gameMode, spawnPiece]);
+  }, [gameMode, isReducedMotion, spawnPiece]);
 
   // Enqueue server-verified score submission at most once per run (idempotent + offline-safe)
   const enqueueVerifiedScoreForRun = useCallback(
@@ -1488,6 +1794,11 @@ export default function App() {
           events: [...clearEventsRef.current],
           placements: session?.seed ? [...placementsRef.current] : undefined,
           slowMotionEvents: [...slowMotionEventsRef.current],
+          boostEvents: [...boostStateRef.current.events],
+          rescueBrickEvents: [...rescueBrickEventsRef.current],
+          claimedConsecutiveBonus: latestStats.consecutiveBonusTotal ?? 0,
+          claimedMaxQuadStreak: latestStats.maxQuadStreak ?? 0,
+          claimedMaxTripleStreak: latestStats.maxTripleStreak ?? 0,
           claimedRevived: reviveUsedRef.current,
           isVictory,
           offlineFallback: !session,
@@ -1576,6 +1887,11 @@ export default function App() {
         window.clearTimeout(lineClearTimerRef.current);
         lineClearTimerRef.current = null;
       }
+      if (settleTimerRef.current) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+      setSettleShiftByVisibleRow(null);
       slowMotionRemainingRef.current = 0;
       setSlowMotionRemainingMs(0);
 
@@ -1689,7 +2005,10 @@ export default function App() {
     if (!piece || gameStatusRef.current !== 'playing') return false;
 
     const nextPos: Point = { x: piece.position.x, y: piece.position.y + 1 };
-    if (isValidPosition(boardRef.current, piece.type, piece.rotation, nextPos)) {
+    const valid = piece.isRescueBrick
+      ? isValidRescueBrickPosition(boardRef.current, nextPos)
+      : isValidPosition(boardRef.current, piece.type, piece.rotation, nextPos);
+    if (valid) {
       setActivePiece({ ...piece, position: nextPos });
       lastMoveWasRotateRef.current = false;
       soundEngine.playSoftDrop();
@@ -1710,7 +2029,9 @@ export default function App() {
     const piece = activePieceRef.current;
     if (!piece || gameStatusRef.current !== 'playing') return;
 
-    const ghost = getGhostPosition(boardRef.current, piece);
+    const ghost = piece.isRescueBrick
+      ? getRescueBrickGhostPosition(boardRef.current, piece.position)
+      : getGhostPosition(boardRef.current, piece);
 
     setActivePiece({ ...piece, position: ghost });
     activePieceRef.current = { ...piece, position: ghost };
@@ -1726,16 +2047,21 @@ export default function App() {
     if (!piece || gameStatusRef.current !== 'playing') return;
 
     const nextPos: Point = { x: piece.position.x + dx, y: piece.position.y };
-    if (isValidPosition(boardRef.current, piece.type, piece.rotation, nextPos)) {
+    const valid = piece.isRescueBrick
+      ? isValidRescueBrickPosition(boardRef.current, nextPos)
+      : isValidPosition(boardRef.current, piece.type, piece.rotation, nextPos);
+    if (valid) {
       setActivePiece({ ...piece, position: nextPos });
       lastMoveWasRotateRef.current = false;
       soundEngine.playMove();
 
       // Lock delay reset rule: if on floor, reset lock delay timer up to 15 times
-      const isGrounded = !isValidPosition(boardRef.current, piece.type, piece.rotation, {
-        x: nextPos.x,
-        y: nextPos.y + 1,
-      });
+      const isGrounded = piece.isRescueBrick
+        ? !isValidRescueBrickPosition(boardRef.current, { x: nextPos.x, y: nextPos.y + 1 })
+        : !isValidPosition(boardRef.current, piece.type, piece.rotation, {
+            x: nextPos.x,
+            y: nextPos.y + 1,
+          });
 
       if (isGrounded && lockResetsCountRef.current < 15) {
         lockResetsCountRef.current++;
@@ -1749,10 +2075,11 @@ export default function App() {
     }
   }, [lockActivePiece]);
 
-  // Rotate Piece
+  // Rotate Piece (FE-040.3: 1x1 Magical Rescue Brick does not rotate)
   const rotatePiece = useCallback((direction: 1 | -1) => {
     const piece = activePieceRef.current;
     if (!piece || gameStatusRef.current !== 'playing') return;
+    if (piece.isRescueBrick) return;
 
     const rotated = tryRotate(boardRef.current, piece, direction);
     if (rotated) {
@@ -1787,10 +2114,15 @@ export default function App() {
     }
   }, [lockActivePiece]);
 
-  // Hold Piece (FE-004 hardened: one per piece, queue integrity, and spawn collision check on swap)
+  // Hold Piece (FE-004 hardened + FE-040.3/OPEN-001: Rescue Brick cannot be held)
   const holdCurrentPiece = useCallback(() => {
     const piece = activePieceRef.current;
-    if (!piece || !canHold || gameStatusRef.current !== 'playing') return;
+    if (!piece || gameStatusRef.current !== 'playing') return;
+    if (piece.isRescueBrick) {
+      triggerBanner('RESCUE BRICK', 'CANNOT BE HELD · PLACE TO REPAIR', '#34d399');
+      return;
+    }
+    if (!canHold) return;
 
     const result = executeHoldTransition({
       board: boardRef.current,
@@ -1918,6 +2250,11 @@ export default function App() {
       window.clearTimeout(lineClearTimerRef.current);
       lineClearTimerRef.current = null;
     }
+    if (settleTimerRef.current) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    setSettleShiftByVisibleRow(null);
     soundEngine.stopMusic();
     setPauseReason(null);
     setSlowMotionRemainingMs(0);
@@ -2227,6 +2564,22 @@ export default function App() {
         e.preventDefault();
         if (e.repeat) return;
         holdCurrentPiece();
+      } else if (e.code === 'Digit1') {
+        e.preventDefault();
+        if (e.repeat) return;
+        handleActivateBoost('slow_gravity');
+      } else if (e.code === 'Digit2') {
+        e.preventDefault();
+        if (e.repeat) return;
+        handleActivateBoost('stack_shield');
+      } else if (e.code === 'Digit3') {
+        e.preventDefault();
+        if (e.repeat) return;
+        handleActivateBoost('gap_repair');
+      } else if (e.code === 'Digit4') {
+        e.preventDefault();
+        if (e.repeat) return;
+        handleActivateBoost('time_freeze');
       }
     };
 
@@ -2241,6 +2594,7 @@ export default function App() {
     softDrop,
     rotatePiece,
     holdCurrentPiece,
+    handleActivateBoost,
   ]);
 
   // Full-Stage Touch Gesture Engine (active whenever gestureControls is on OR on-screen buttons are hidden)
@@ -2353,21 +2707,28 @@ export default function App() {
     holdCurrentPiece,
   ]);
 
-  // Gravity Drop Loop (FE-001: slow-motion slows piece gravity ONLY; real-time clocks are decoupled below)
-  const isSlowMotionActive = slowMotionRemainingMs > 0;
+  // Unified Gravity Modifier (FE-001 milestone slow-mo + FE-041 Slow Gravity & Time Freeze — single non-stacking controller)
+  const unifiedGravity = React.useMemo(
+    () =>
+      resolveUnifiedGravityModifier({
+        baseDropIntervalMs: getDropInterval(stats.level, gameMode),
+        milestoneSlowMoRemainingMs: slowMotionRemainingMs,
+        milestoneSlowMoFactor: slowMotionFactorRef.current,
+        boostState,
+      }),
+    [stats.level, gameMode, slowMotionRemainingMs, boostState]
+  );
+
+  // Gravity Drop Loop (real-time clocks remain decoupled below; Time Freeze pauses gravity only)
   useEffect(() => {
     if (gameStatus !== 'playing') return;
-
-    const baseInterval = getDropInterval(stats.level, gameMode);
-    const effectiveInterval = applySlowMotionToDropInterval(
-      baseInterval,
-      isSlowMotionActive,
-      slowMotionFactorRef.current
-    );
+    if (unifiedGravity.effectiveDropIntervalMs === null) {
+      return;
+    }
 
     dropTimerRef.current = window.setInterval(() => {
       softDrop();
-    }, effectiveInterval);
+    }, unifiedGravity.effectiveDropIntervalMs);
 
     return () => {
       if (dropTimerRef.current) {
@@ -2375,16 +2736,16 @@ export default function App() {
         dropTimerRef.current = null;
       }
     };
-  }, [gameStatus, stats.level, gameMode, isSlowMotionActive, softDrop]);
+  }, [gameStatus, unifiedGravity.effectiveDropIntervalMs, softDrop]);
 
-  // Real-Time Active-Play Clock & Slow-Motion Countdown Loop (FE-001 & FE-007: frozen during pause, NEVER slowed by slow-mo)
+  // Real-Time Active-Play Clock, Slow-Motion & v2.7 Boost Countdown Loop (FE-001, FE-007, FE-041)
   useEffect(() => {
     if (gameStatus !== 'playing') return;
 
     gameClockRef.current = window.setInterval(() => {
       const dt = 100;
 
-      // Advance slow-motion countdown in real time; auto-expire cleanly without stacking
+      // Advance milestone slow-motion countdown in real time; auto-expire cleanly without stacking
       if (slowMotionRemainingRef.current > 0) {
         const nextSlow = Math.max(0, slowMotionRemainingRef.current - dt);
         slowMotionRemainingRef.current = nextSlow;
@@ -2392,6 +2753,18 @@ export default function App() {
         if (nextSlow === 0) {
           slowMotionFactorRef.current = 1;
           triggerBanner('SPEED NORMAL', 'SLOW MOTION ENDED', '#94a3b8');
+        }
+      }
+
+      // Advance v2.7 mid-game boost active timers & cooldowns in real time
+      const tickedBoosts = tickBoostSessionState(boostStateRef.current, dt);
+      if (tickedBoosts.nextState !== boostStateRef.current) {
+        boostStateRef.current = tickedBoosts.nextState;
+        setBoostState(tickedBoosts.nextState);
+        if (tickedBoosts.expiredBoosts.includes('time_freeze')) {
+          triggerBanner('GRAVITY RESUMED', 'TIME FREEZE ENDED', '#94a3b8');
+        } else if (tickedBoosts.expiredBoosts.includes('slow_gravity')) {
+          triggerBanner('SPEED NORMAL', 'SLOW GRAVITY ENDED', '#94a3b8');
         }
       }
 
@@ -2418,13 +2791,18 @@ export default function App() {
     };
   }, [gameStatus, gameMode]);
 
-  // Compute Ghost Piece Position
+  // Compute Ghost Piece Position (supports both standard pieces and 1x1 Magical Rescue Brick)
   const ghostPos = React.useMemo(() => {
     if (!settings.ghostPiece || !activePiece || gameStatus !== 'playing') {
       return null;
     }
+    if (activePiece.isRescueBrick) {
+      return getRescueBrickGhostPosition(board, activePiece.position);
+    }
     return getGhostPosition(board, activePiece);
   }, [settings.ghostPiece, activePiece, board, gameStatus]);
+
+  const stackInDangerZone = React.useMemo(() => hasStackDangerHeight(board), [board]);
 
   const currentThemeConfig = THEMES[settings.theme];
   const isGameboy = settings.theme === 'gameboy';
@@ -2762,6 +3140,26 @@ export default function App() {
             }}
           />
 
+          {/* v2.7 Equal-Opportunity Mid-Game Boost & Rescue Brick Strip (FE-040, FE-041) */}
+          <div
+            className={`w-full shrink-0 py-1 px-2 border-b safe-px ${
+              isGameboy
+                ? 'border-[#1e2816]/40 bg-[#9ba87b]/90'
+                : 'border-slate-800/80 bg-slate-950/90'
+            }`}
+          >
+            <MidGameBoostBar
+              boostState={boostState}
+              isPlaying={gameStatus === 'playing'}
+              isMilestoneSlowMoActive={slowMotionRemainingMs > 0}
+              isRescueBrickActive={Boolean(activePiece?.isRescueBrick)}
+              hasDangerHeight={stackInDangerZone}
+              themeConfig={currentThemeConfig}
+              compact={viewportFit.layoutMode !== 'desktop_full'}
+              onActivateBoost={handleActivateBoost}
+            />
+          </div>
+
           {/* Measured Adaptive Playfield Stage */}
           <main
             id="main-content"
@@ -2822,12 +3220,18 @@ export default function App() {
                     onRestartGame={() => requestStartGame(gameMode)}
                     onReturnMainMenu={handleReturnToMainMenu}
                     pauseReason={pauseReason}
-                    slowMotionRemainingMs={slowMotionRemainingMs}
+                    slowMotionRemainingMs={unifiedGravity.remainingMs}
+                    activeGravityEffect={unifiedGravity.activeEffect}
                     blockSkin={progressionSnapshot?.equippedCosmetics.blockSkin ?? 'standard'}
                     boardEffect={progressionSnapshot?.equippedCosmetics.boardEffect ?? 'none'}
                     ghostComparison={liveGhostComparison}
                     comboCount={stats.combo}
                     isBackToBack={stats.backToBack}
+                    quadStreak={stats.quadStreak ?? 0}
+                    tripleStreak={stats.tripleStreak ?? 0}
+                    collapseVisualSalt={collapseVisualSalt}
+                    settleShiftByVisibleRow={settleShiftByVisibleRow}
+                    settleDurationMs={settleDurationMs}
                     onSwipeMove={(dx) => moveHorizontal(dx)}
                     onHardDrop={hardDrop}
                     onSoftDrop={softDrop}
@@ -2899,6 +3303,7 @@ export default function App() {
                       <span>↓ Soft Drop</span>
                       <span>Space Slam</span>
                       <span>C Hold · P Pause</span>
+                      <span>1–4 Boosts</span>
                     </div>
                   )}
                 </div>
@@ -2920,12 +3325,18 @@ export default function App() {
                     onRestartGame={() => requestStartGame(gameMode)}
                     onReturnMainMenu={handleReturnToMainMenu}
                     pauseReason={pauseReason}
-                    slowMotionRemainingMs={slowMotionRemainingMs}
+                    slowMotionRemainingMs={unifiedGravity.remainingMs}
+                    activeGravityEffect={unifiedGravity.activeEffect}
                     blockSkin={progressionSnapshot?.equippedCosmetics.blockSkin ?? 'standard'}
                     boardEffect={progressionSnapshot?.equippedCosmetics.boardEffect ?? 'none'}
                     ghostComparison={liveGhostComparison}
                     comboCount={stats.combo}
                     isBackToBack={stats.backToBack}
+                    quadStreak={stats.quadStreak ?? 0}
+                    tripleStreak={stats.tripleStreak ?? 0}
+                    collapseVisualSalt={collapseVisualSalt}
+                    settleShiftByVisibleRow={settleShiftByVisibleRow}
+                    settleDurationMs={settleDurationMs}
                     onSwipeMove={(dx) => moveHorizontal(dx)}
                     onHardDrop={hardDrop}
                     onSoftDrop={softDrop}

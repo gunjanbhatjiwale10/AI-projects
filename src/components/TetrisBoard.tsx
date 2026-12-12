@@ -4,7 +4,7 @@
  * screen shake, and floating combo notifications.
  */
 
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useMemo } from 'react';
 import {
   ActivePiece,
   BoardMatrix,
@@ -13,10 +13,11 @@ import {
   Point,
   TetrominoType,
 } from '../types/tetris';
-import { BOARD_COLS, BOARD_TOTAL_ROWS, BUFFER_ROWS, TETROMINO_SHAPES } from '../utils/tetrisLogic';
-import { THEMES, ThemeConfig } from '../utils/themes';
+import { BOARD_COLS, BUFFER_ROWS, TETROMINO_SHAPES } from '../utils/tetrisLogic';
+import { ThemeConfig } from '../utils/themes';
 import type { CosmeticBlockSkinId, CosmeticBoardEffectId } from '../config/engagementConfig';
 import type { GhostPaceComparison } from '../utils/leaderboardCycles';
+import { buildRowCollapsePlan, type RowCollapseBrickSpec } from '../utils/v27Gameplay';
 import {
   Flame,
   Home,
@@ -24,6 +25,8 @@ import {
   Play,
   RotateCcw,
   Share2,
+  Snowflake,
+  Sparkles,
   Timer,
   TrendingDown,
   TrendingUp,
@@ -45,12 +48,21 @@ interface TetrisBoardProps {
   onReturnMainMenu?: () => void;
   pauseReason?: 'manual' | 'background' | null;
   slowMotionRemainingMs?: number;
+  /** v2.7 FE-041: Unified active gravity modifier label (Time Freeze / Slow Gravity / Milestone Slow-Mo) */
+  activeGravityEffect?: 'normal' | 'milestone_slow_mo' | 'slow_gravity' | 'time_freeze';
+  /** v2.7 FE-039: Presentation-only visual salt & post-collapse stack settle shift map */
+  collapseVisualSalt?: number;
+  settleShiftByVisibleRow?: Record<number, number> | null;
+  settleDurationMs?: number;
   // v2.0 Engagement & Personalization (FE-011, FE-013, FE-014 — visual only)
   blockSkin?: CosmeticBlockSkinId;
   boardEffect?: CosmeticBoardEffectId;
   ghostComparison?: GhostPaceComparison | null;
   comboCount?: number;
   isBackToBack?: boolean;
+  /** v2.7 FE-042: Active consecutive high-value streak display */
+  quadStreak?: number;
+  tripleStreak?: number;
   // Touch gestures handlers
   onSwipeMove?: (dx: number) => void;
   onHardDrop?: () => void;
@@ -83,11 +95,17 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   onReturnMainMenu,
   pauseReason,
   slowMotionRemainingMs = 0,
+  activeGravityEffect = 'normal',
+  collapseVisualSalt = 17,
+  settleShiftByVisibleRow = null,
+  settleDurationMs = 220,
   blockSkin = 'standard',
   boardEffect = 'none',
   ghostComparison = null,
   comboCount = 0,
   isBackToBack = false,
+  quadStreak = 0,
+  tripleStreak = 0,
   onSwipeMove,
   onHardDrop,
   onSoftDrop,
@@ -106,6 +124,25 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const touchLastMoveRef = useRef<number>(0);
 
+  // FE-039 / TECH-001: Pure presentation-only 3D Left-to-Right Row Collapse plan (zero board mutation)
+  const collapsePlan = useMemo(() => {
+    if (clearingRows.length === 0) return null;
+    return buildRowCollapsePlan(board, clearingRows, {
+      reducedMotion,
+      visualSalt: collapseVisualSalt,
+    });
+  }, [board, clearingRows, reducedMotion, collapseVisualSalt]);
+
+  const collapseBrickMap = useMemo(() => {
+    const map = new Map<string, RowCollapseBrickSpec>();
+    if (collapsePlan) {
+      for (const b of collapsePlan.bricks) {
+        map.set(`${b.visibleRow}-${b.col}`, b);
+      }
+    }
+    return map;
+  }, [collapsePlan]);
+
   // Compute composite visible grid (20 rows x 10 cols)
   // Rows 4 to 23 of total 24 rows
   const visibleRowsCount = 20;
@@ -117,12 +154,14 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
     isGhost: boolean;
     isActive: boolean;
     isClearing: boolean;
+    isRescue: boolean;
   }[][] = Array.from({ length: visibleRowsCount }, () =>
     Array.from({ length: BOARD_COLS }, () => ({
       type: null,
       isGhost: false,
       isActive: false,
       isClearing: false,
+      isRescue: false,
     }))
   );
 
@@ -139,29 +178,51 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
           isGhost: false,
           isActive: false,
           isClearing: isRowClearing,
+          isRescue: false,
         };
       }
     }
   }
 
-  // 2. Overlay ghost piece
+  // 2. Overlay ghost piece (supports both standard tetrominoes and 1x1 Magical Rescue Brick)
   if (ghostPos && activePiece && gameStatus === 'playing') {
-    const shape = TETROMINO_SHAPES[activePiece.type][activePiece.rotation];
-    const size = shape.length;
-    for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size; c++) {
-        if (shape[r][c]) {
-          const targetY = ghostPos.y + r - startRow;
-          const targetX = ghostPos.x + c;
-          if (targetY >= 0 && targetY < visibleRowsCount && targetX >= 0 && targetX < BOARD_COLS) {
-            // Only draw ghost on empty cells
-            if (!renderCells[targetY][targetX].type) {
-              renderCells[targetY][targetX] = {
-                type: activePiece.type,
-                isGhost: true,
-                isActive: false,
-                isClearing: false,
-              };
+    if (activePiece.isRescueBrick) {
+      const targetY = ghostPos.y - startRow;
+      const targetX = ghostPos.x;
+      if (
+        targetY >= 0 &&
+        targetY < visibleRowsCount &&
+        targetX >= 0 &&
+        targetX < BOARD_COLS &&
+        !renderCells[targetY][targetX].type
+      ) {
+        renderCells[targetY][targetX] = {
+          type: activePiece.type,
+          isGhost: true,
+          isActive: false,
+          isClearing: false,
+          isRescue: true,
+        };
+      }
+    } else {
+      const shape = TETROMINO_SHAPES[activePiece.type][activePiece.rotation];
+      const size = shape.length;
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          if (shape[r][c]) {
+            const targetY = ghostPos.y + r - startRow;
+            const targetX = ghostPos.x + c;
+            if (targetY >= 0 && targetY < visibleRowsCount && targetX >= 0 && targetX < BOARD_COLS) {
+              // Only draw ghost on empty cells
+              if (!renderCells[targetY][targetX].type) {
+                renderCells[targetY][targetX] = {
+                  type: activePiece.type,
+                  isGhost: true,
+                  isActive: false,
+                  isClearing: false,
+                  isRescue: false,
+                };
+              }
             }
           }
         }
@@ -169,22 +230,37 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
     }
   }
 
-  // 3. Overlay active piece
+  // 3. Overlay active piece (supports both standard tetrominoes and 1x1 Magical Rescue Brick)
   if (activePiece && (gameStatus === 'playing' || gameStatus === 'paused')) {
-    const shape = TETROMINO_SHAPES[activePiece.type][activePiece.rotation];
-    const size = shape.length;
-    for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size; c++) {
-        if (shape[r][c]) {
-          const targetY = activePiece.position.y + r - startRow;
-          const targetX = activePiece.position.x + c;
-          if (targetY >= 0 && targetY < visibleRowsCount && targetX >= 0 && targetX < BOARD_COLS) {
-            renderCells[targetY][targetX] = {
-              type: activePiece.type,
-              isGhost: false,
-              isActive: true,
-              isClearing: false,
-            };
+    if (activePiece.isRescueBrick) {
+      const targetY = activePiece.position.y - startRow;
+      const targetX = activePiece.position.x;
+      if (targetY >= 0 && targetY < visibleRowsCount && targetX >= 0 && targetX < BOARD_COLS) {
+        renderCells[targetY][targetX] = {
+          type: activePiece.type,
+          isGhost: false,
+          isActive: true,
+          isClearing: false,
+          isRescue: true,
+        };
+      }
+    } else {
+      const shape = TETROMINO_SHAPES[activePiece.type][activePiece.rotation];
+      const size = shape.length;
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          if (shape[r][c]) {
+            const targetY = activePiece.position.y + r - startRow;
+            const targetX = activePiece.position.x + c;
+            if (targetY >= 0 && targetY < visibleRowsCount && targetX >= 0 && targetX < BOARD_COLS) {
+              renderCells[targetY][targetX] = {
+                type: activePiece.type,
+                isGhost: false,
+                isActive: true,
+                isClearing: false,
+                isRescue: false,
+              };
+            }
           }
         }
       }
@@ -271,21 +347,26 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
   const hasAmbientGlow = boardEffect === 'ambient_glow' && !isGameboy;
   const hasScanlines = boardEffect === 'scanlines' && !isGameboy;
 
+  const cellPx = boardHeight ? Math.max(12, Math.round(boardHeight / visibleRowsCount)) : 24;
+
   const renderBlockCell = (
     key: string,
     primary: string,
     glow: string | undefined,
-    isActiveCell: boolean
+    isActiveCell: boolean,
+    extraStyle?: React.CSSProperties,
+    extraClassName?: string
   ) => {
     if (blockSkin === 'wireframe' && !isGameboy) {
       return (
         <div
           key={key}
-          className={`w-full h-full relative rounded-xs ${isActiveCell ? 'transition-transform' : ''}`}
+          className={`w-full h-full relative rounded-xs ${isActiveCell ? 'transition-transform' : ''} ${extraClassName ?? ''}`}
           style={{
             backgroundColor: 'rgba(2, 6, 23, 0.85)',
             border: `2px solid ${primary}`,
             boxShadow: isActiveCell && glow ? `inset 0 0 6px ${glow}, 0 0 8px ${glow}` : `inset 0 0 4px ${primary}66`,
+            ...extraStyle,
           }}
         >
           <div
@@ -306,11 +387,12 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
     return (
       <div
         key={key}
-        className={`w-full h-full relative rounded-xs ${isActiveCell ? 'transition-transform' : ''}`}
+        className={`w-full h-full relative rounded-xs ${isActiveCell ? 'transition-transform' : ''} ${extraClassName ?? ''}`}
         style={{
           backgroundColor: primary,
           backgroundImage: skinOverlay,
           boxShadow: isActiveCell && glow ? `0 0 8px ${glow}` : undefined,
+          ...extraStyle,
         }}
       >
         <div
@@ -322,6 +404,46 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
           className={`absolute inset-0 border-b border-r ${
             isActiveCell ? 'border-black/40' : 'border-black/50'
           } pointer-events-none rounded-xs`}
+        />
+      </div>
+    );
+  };
+
+  /** FE-040.3: Visually distinguishable 1x1 Magical Rescue Brick */
+  const renderRescueBrickCell = (key: string, isGhostCell: boolean) => {
+    if (isGhostCell) {
+      return (
+        <div
+          key={key}
+          aria-label="Rescue Brick target cell"
+          className="w-full h-full relative rounded-xs flex items-center justify-center"
+          style={{
+            border: `2px dashed ${isGameboy ? '#1e2816' : '#34d399'}`,
+            backgroundColor: isGameboy ? 'rgba(30, 40, 22, 0.22)' : 'rgba(16, 185, 129, 0.16)',
+          }}
+        >
+          <div
+            className="w-1.5 h-1.5 rotate-45"
+            style={{ backgroundColor: isGameboy ? '#1e2816' : '#6ee7b7' }}
+          />
+        </div>
+      );
+    }
+    return (
+      <div
+        key={key}
+        data-rescue-brick="true"
+        className="w-full h-full relative rounded-xs flex items-center justify-center"
+        style={{
+          background: isGameboy
+            ? '#1e2816'
+            : 'linear-gradient(135deg, #34d399 0%, #fbbf24 100%)',
+          border: `1.5px solid ${isGameboy ? '#e4edd0' : '#fef3c7'}`,
+        }}
+      >
+        <div
+          className="w-[44%] h-[44%] rotate-45 rounded-[1px]"
+          style={{ backgroundColor: isGameboy ? '#e4edd0' : '#064e3b' }}
         />
       </div>
     );
@@ -341,9 +463,13 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
       }`}
       style={{ touchAction: 'none' }}
     >
-      {/* Unobtrusive Top Status Row (FE-011 Live Streak + FE-014 PB Ghost Pace — never overlaps falling pieces) */}
+      {/* Unobtrusive Top Status Row (FE-011 Live Streak, FE-042 Quad/Triple Streak, FE-014 PB Ghost Pace) */}
       {gameStatus === 'playing' &&
-        (Boolean(ghostComparison?.hasGhost) || comboCount >= 2 || isBackToBack) && (
+        (Boolean(ghostComparison?.hasGhost) ||
+          comboCount >= 2 ||
+          isBackToBack ||
+          quadStreak >= 1 ||
+          tripleStreak >= 1) && (
           <div className="w-full mb-1.5 px-1 flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono">
             {ghostComparison?.hasGhost ? (
               <div
@@ -370,7 +496,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
               <span />
             )}
 
-            {(comboCount >= 2 || isBackToBack) && (
+            {(comboCount >= 2 || isBackToBack || quadStreak >= 1 || tripleStreak >= 1) && (
               <div
                 role="status"
                 aria-live="polite"
@@ -379,6 +505,8 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
                 <Flame className="w-3 h-3 text-orange-400 shrink-0" aria-hidden="true" />
                 <span>
                   {[
+                    quadStreak >= 1 ? `Quad x${quadStreak}` : null,
+                    tripleStreak >= 1 ? `Triple x${tripleStreak}` : null,
                     comboCount >= 2 ? `Combo x${comboCount}` : null,
                     isBackToBack ? 'B2B' : null,
                   ]
@@ -410,6 +538,7 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
               ? '#2b3820'
               : 'rgba(56, 189, 248, 0.35)'
           }`,
+          perspective: '560px',
         }}
       >
         {/* Optional Cosmetic CRT Scanlines Overlay (FE-013, purely visual) */}
@@ -426,26 +555,66 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
 
         {renderCells.map((row, rIdx) =>
           row.map((cell, cIdx) => {
+            const cellKey = `${rIdx}-${cIdx}`;
             const pieceColor = cell.type ? themeConfig.colors[cell.type] : null;
 
-            if (cell.isClearing) {
+            // FE-039: 3D Left-to-Right Row Collapse (row-only detachment, original color & geometry, ZERO glow/particles/flash)
+            if (cell.isClearing && pieceColor) {
+              const brickSpec = collapseBrickMap.get(cellKey);
+              const collapseStyle = brickSpec
+                ? ({
+                    backgroundColor: pieceColor.primary,
+                    boxShadow: 'none',
+                    '--tx': `${brickSpec.translateX}px`,
+                    '--ty': `${brickSpec.translateY}px`,
+                    '--rx': `${brickSpec.rotateX}deg`,
+                    '--ry': `${brickSpec.rotateY}deg`,
+                    '--rz': `${brickSpec.rotateZ}deg`,
+                    '--delay': `${brickSpec.delayMs}ms`,
+                    '--dur': `${brickSpec.durationMs}ms`,
+                  } as React.CSSProperties)
+                : { backgroundColor: pieceColor.primary, boxShadow: 'none' };
+
               return (
                 <div
-                  key={`${rIdx}-${cIdx}`}
-                  className="w-full h-full animate-flash-line rounded-xs"
-                  style={{ backgroundColor: '#ffffff' }}
-                />
+                  key={cellKey}
+                  className="w-full h-full relative rounded-xs"
+                  style={{
+                    backgroundColor: highContrast ? '#09090b' : themeConfig.emptyCellBg,
+                    border: showGridLines
+                      ? `0.5px solid ${
+                          highContrast ? 'rgba(255, 255, 255, 0.22)' : themeConfig.gridLineColor
+                        }`
+                      : 'none',
+                  }}
+                >
+                  <div
+                    data-row-collapse="true"
+                    data-collapse-col={cIdx}
+                    className={`w-full h-full relative rounded-xs ${
+                      reducedMotion ? 'animate-row-collapse-reduced' : 'animate-row-collapse-3d'
+                    }`}
+                    style={collapseStyle}
+                  >
+                    <div className="absolute inset-0 border-t border-l border-white/35 pointer-events-none rounded-xs" />
+                    <div className="absolute inset-0 border-b border-r border-black/50 pointer-events-none rounded-xs" />
+                  </div>
+                </div>
               );
             }
 
+            if (cell.isRescue && (cell.isActive || cell.isGhost)) {
+              return renderRescueBrickCell(cellKey, cell.isGhost);
+            }
+
             if (cell.isActive && pieceColor) {
-              return renderBlockCell(`${rIdx}-${cIdx}`, pieceColor.primary, pieceColor.glow, true);
+              return renderBlockCell(cellKey, pieceColor.primary, pieceColor.glow, true);
             }
 
             if (cell.isGhost && pieceColor) {
               return (
                 <div
-                  key={`${rIdx}-${cIdx}`}
+                  key={cellKey}
                   className="w-full h-full relative rounded-xs"
                   style={{
                     border: `1.5px dashed ${pieceColor.primary}`,
@@ -456,13 +625,30 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
             }
 
             if (cell.type && pieceColor) {
-              return renderBlockCell(`${rIdx}-${cIdx}`, pieceColor.primary, pieceColor.glow, false);
+              // FE-039.4 / AT-039-005: Smooth downward settle ONLY after the collapse phase finishes
+              const settleRows = !reducedMotion ? settleShiftByVisibleRow?.[rIdx] ?? 0 : 0;
+              const settleStyle =
+                settleRows > 0
+                  ? ({
+                      '--settle-from': `${-settleRows * cellPx}px`,
+                      '--settle-dur': `${settleDurationMs}ms`,
+                    } as React.CSSProperties)
+                  : undefined;
+
+              return renderBlockCell(
+                cellKey,
+                pieceColor.primary,
+                pieceColor.glow,
+                false,
+                settleStyle,
+                settleRows > 0 ? 'animate-stack-settle' : undefined
+              );
             }
 
             // Empty background cell
             return (
               <div
-                key={`${rIdx}-${cIdx}`}
+                key={cellKey}
                 className="w-full h-full rounded-xs"
                 style={{
                   backgroundColor: highContrast ? '#09090b' : themeConfig.emptyCellBg,
@@ -477,16 +663,39 @@ export const TetrisBoard: React.FC<TetrisBoardProps> = ({
           })
         )}
 
-        {/* Active Slow-Motion Gravity Indicator (FE-001: Gravity Only, Clocks Unaffected) */}
-        {slowMotionRemainingMs > 0 && gameStatus === 'playing' && (
+        {/* Active Rescue Brick Precision Notice (FE-040.3) */}
+        {activePiece?.isRescueBrick && gameStatus === 'playing' && (
           <div
             role="status"
             aria-live="polite"
-            className="absolute top-2 inset-x-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-slate-950/90 border border-cyan-400/70 text-cyan-200 text-[11px] font-mono font-bold z-20 pointer-events-none shadow-lg shadow-cyan-500/20"
+            className="absolute top-2 inset-x-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-slate-950/90 border border-emerald-400/70 text-emerald-200 text-[11px] font-mono font-bold z-20 pointer-events-none"
+          >
+            <span className="inline-flex items-center gap-1 text-emerald-300">
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              RESCUE BRICK (1x1)
+            </span>
+            <span className="text-[10px] text-amber-200">DROP TO PATCH GAP</span>
+          </div>
+        )}
+
+        {/* Unified Gravity Modifier Indicator (FE-001 Slow-Motion + FE-041 Slow Gravity / Time Freeze) */}
+        {slowMotionRemainingMs > 0 && !activePiece?.isRescueBrick && gameStatus === 'playing' && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`absolute top-2 inset-x-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-slate-950/90 border text-[11px] font-mono font-bold z-20 pointer-events-none shadow-lg ${
+              activeGravityEffect === 'time_freeze'
+                ? 'border-sky-300/80 text-sky-100 shadow-sky-500/20'
+                : 'border-cyan-400/70 text-cyan-200 shadow-cyan-500/20'
+            }`}
           >
             <span className="inline-flex items-center gap-1 text-cyan-300">
-              <Timer className="w-3.5 h-3.5" aria-hidden="true" />
-              SLOW GRAVITY
+              {activeGravityEffect === 'time_freeze' ? (
+                <Snowflake className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+              ) : (
+                <Timer className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              {activeGravityEffect === 'time_freeze' ? 'TIME FREEZE' : 'SLOW GRAVITY'}
             </span>
             <span className="tabular-nums text-white">
               {(slowMotionRemainingMs / 1000).toFixed(1)}s

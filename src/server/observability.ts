@@ -70,6 +70,13 @@ export type AllowedTelemetryEvent =
   | 'cricket_match_selected'
   | 'cricket_score_flashed'
   | 'cricket_offline_fallback'
+  | 'row_collapse_rendered'
+  | 'boost_activated'
+  | 'boost_rejected'
+  | 'rescue_brick_spawned'
+  | 'rescue_brick_placed'
+  | 'consecutive_streak_bonus'
+  | 'replay_mismatch'
   | 'account_data_exported'
   | 'client_error'
   | 'api_error';
@@ -123,6 +130,13 @@ export const ALLOWED_TELEMETRY_EVENTS = new Set<AllowedTelemetryEvent>([
   'cricket_match_selected',
   'cricket_score_flashed',
   'cricket_offline_fallback',
+  'row_collapse_rendered',
+  'boost_activated',
+  'boost_rejected',
+  'rescue_brick_spawned',
+  'rescue_brick_placed',
+  'consecutive_streak_bonus',
+  'replay_mismatch',
   'account_data_exported',
   'client_error',
   'api_error',
@@ -231,6 +245,13 @@ class ObservabilityService {
     cricket_match_selected: 0,
     cricket_score_flashed: 0,
     cricket_offline_fallback: 0,
+    row_collapse_rendered: 0,
+    boost_activated: 0,
+    boost_rejected: 0,
+    rescue_brick_spawned: 0,
+    rescue_brick_placed: 0,
+    consecutive_streak_bonus: 0,
+    replay_mismatch: 0,
     account_data_exported: 0,
     client_error: 0,
     api_error: 0,

@@ -448,6 +448,44 @@ export const GameDetailsModal: React.FC<GameDetailsModalProps> = ({
                 </strong>
               </div>
             </div>
+
+            {/* v2.7 Additive Streak Bonus & Tactical Metrics (FE-042.11) */}
+            <div
+              className={`grid grid-cols-3 gap-2 text-[10px] font-mono pt-1 border-t ${
+                isGameboy ? 'border-[#1e2816]/40 text-[#1e2816]' : 'border-slate-800/60 text-slate-300'
+              }`}
+            >
+              <div
+                className={`flex justify-between p-1.5 rounded ${
+                  isGameboy ? 'bg-[#8b956d]' : 'bg-slate-900/60'
+                }`}
+              >
+                <span>Streak +:</span>
+                <strong className={isGameboy ? 'text-[#1e2816]' : 'text-amber-300'}>
+                  +{(stats.consecutiveBonusTotal ?? 0).toLocaleString()}
+                </strong>
+              </div>
+              <div
+                className={`flex justify-between p-1.5 rounded ${
+                  isGameboy ? 'bg-[#8b956d]' : 'bg-slate-900/60'
+                }`}
+              >
+                <span>Quad/Trip:</span>
+                <strong className={isGameboy ? 'text-[#1e2816]' : 'text-purple-300'}>
+                  {stats.quadStreak ?? 0}/{stats.tripleStreak ?? 0}
+                </strong>
+              </div>
+              <div
+                className={`flex justify-between p-1.5 rounded ${
+                  isGameboy ? 'bg-[#8b956d]' : 'bg-slate-900/60'
+                }`}
+              >
+                <span>Rescue:</span>
+                <strong className={isGameboy ? 'text-[#1e2816]' : 'text-emerald-300'}>
+                  {stats.rescueBricksUsed ?? 0}
+                </strong>
+              </div>
+            </div>
           </div>
 
           {/* 4. Game Mode Switcher */}

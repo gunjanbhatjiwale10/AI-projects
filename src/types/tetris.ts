@@ -21,6 +21,8 @@ export interface ActivePiece {
   type: TetrominoType;
   rotation: Rotation;
   position: Point; // Top-left anchor in the 24x10 grid
+  /** v2.7 FE-040: True when this active piece is a 1x1 Magical Rescue Brick */
+  isRescueBrick?: boolean;
 }
 
 export type GameMode = 'marathon' | 'sprint' | 'ultra' | 'zen';
@@ -61,6 +63,10 @@ export interface ScoreEntry {
   validationStatus?: ScoreValidationStatus;
   reasonCodes?: string[];
   rulesetVersion?: string;
+  scoringConfigVersion?: string;
+  boostConfigVersion?: string;
+  rescueBrickConfigVersion?: string;
+  consecutiveBonusTotal?: number;
   revived?: boolean;
   reviveCount?: number;
   reviveTransactionId?: string;
@@ -137,4 +143,12 @@ export interface GameStats {
   maxCombo: number;
   piecesDropped: number;
   timeElapsed: number; // milliseconds
+  /** v2.7 FE-042: Separately tracked additive consecutive-clear streak metrics */
+  consecutiveBonusTotal?: number;
+  quadStreak?: number;
+  tripleStreak?: number;
+  maxQuadStreak?: number;
+  maxTripleStreak?: number;
+  rescueBricksUsed?: number;
+  boostsUsed?: number;
 }

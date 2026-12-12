@@ -16,9 +16,11 @@
 import type { GameMode, Rotation, TetrominoType } from '../types/tetris.ts';
 import type { ClearEvent, PiecePlacement } from '../server/antiCheat.ts';
 import type { SlowMotionEvent } from '../utils/gameplayEnhancements.ts';
+import type { BoostActivationEvent, RescueBrickEvent } from '../utils/v27Gameplay.ts';
 
 export const SCORE_SUBMISSION_SCHEMA_VERSION = 'score-submit-v2.6' as const;
 export const SUPPORTED_SCORE_SUBMISSION_SCHEMA_VERSIONS = [
+  'score-submit-v2.7',
   'score-submit-v2.6',
   'score-submit-v2.5',
   'legacy-v1',
@@ -84,6 +86,11 @@ export interface CanonicalScoreSubmissionRequest {
   events: ClearEvent[];
   placements?: PiecePlacement[];
   slowMotionEvents?: SlowMotionEvent[];
+  boostEvents?: BoostActivationEvent[];
+  rescueBrickEvents?: RescueBrickEvent[];
+  claimedConsecutiveBonus?: number;
+  claimedMaxQuadStreak?: number;
+  claimedMaxTripleStreak?: number;
   claimedRevived?: boolean;
   isVictory: boolean;
   offlineFallback?: boolean;
@@ -646,6 +653,48 @@ export function validateScoreSubmissionRequest(
     }
   }
 
+  // 17. v2.7 boostEvents & rescueBrickEvents arrays (optional, bounded)
+  let boostEvents: BoostActivationEvent[] | undefined;
+  if (body.boostEvents !== undefined) {
+    if (!Array.isArray(body.boostEvents) || body.boostEvents.length > 50) {
+      issues.push({
+        field: 'boostEvents',
+        constraint: 'array (max 50 items)',
+        code: 'INVALID_BOOST_EVENTS',
+        message: 'boostEvents must be a bounded array when provided.',
+      });
+    } else {
+      boostEvents = body.boostEvents as BoostActivationEvent[];
+    }
+  }
+
+  let rescueBrickEvents: RescueBrickEvent[] | undefined;
+  if (body.rescueBrickEvents !== undefined) {
+    if (!Array.isArray(body.rescueBrickEvents) || body.rescueBrickEvents.length > 20) {
+      issues.push({
+        field: 'rescueBrickEvents',
+        constraint: 'array (max 20 items)',
+        code: 'INVALID_RESCUE_BRICK_EVENTS',
+        message: 'rescueBrickEvents must be a bounded array when provided.',
+      });
+    } else {
+      rescueBrickEvents = body.rescueBrickEvents as RescueBrickEvent[];
+    }
+  }
+
+  const claimedConsecutiveBonus =
+    body.claimedConsecutiveBonus !== undefined
+      ? checkNumeric('claimedConsecutiveBonus', false, 0, SCORE_SUBMISSION_LIMITS.maxScore, 0)
+      : undefined;
+  const claimedMaxQuadStreak =
+    body.claimedMaxQuadStreak !== undefined
+      ? checkNumeric('claimedMaxQuadStreak', false, 0, 1000, 0)
+      : undefined;
+  const claimedMaxTripleStreak =
+    body.claimedMaxTripleStreak !== undefined
+      ? checkNumeric('claimedMaxTripleStreak', false, 0, 1000, 0)
+      : undefined;
+
   if (issues.length > 0) {
     return { valid: false, issues };
   }
@@ -670,6 +719,11 @@ export function validateScoreSubmissionRequest(
       events,
       placements,
       slowMotionEvents,
+      boostEvents,
+      rescueBrickEvents,
+      claimedConsecutiveBonus,
+      claimedMaxQuadStreak,
+      claimedMaxTripleStreak,
       claimedRevived,
       isVictory,
       offlineFallback,
@@ -822,6 +876,14 @@ export function redactSubmissionPayload(payload: unknown): Record<string, unknow
     }
     if (k === 'slowMotionEvents' && Array.isArray(v)) {
       out.slowMotionEventsCount = v.length;
+      continue;
+    }
+    if (k === 'boostEvents' && Array.isArray(v)) {
+      out.boostEventsCount = v.length;
+      continue;
+    }
+    if (k === 'rescueBrickEvents' && Array.isArray(v)) {
+      out.rescueBrickEventsCount = v.length;
       continue;
     }
     if (k === 'playerName') {

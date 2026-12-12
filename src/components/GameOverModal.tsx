@@ -325,6 +325,50 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         </div>
 
+        {/* v2.7 Additive Consecutive-Clear Bonus & Tactical Breakdown (FE-042.11) */}
+        {((stats.consecutiveBonusTotal ?? 0) > 0 ||
+          (stats.maxQuadStreak ?? 0) >= 2 ||
+          (stats.maxTripleStreak ?? 0) >= 2 ||
+          (stats.rescueBricksUsed ?? 0) > 0 ||
+          (stats.boostsUsed ?? 0) > 0) && (
+          <div className="w-full p-2.5 rounded-xl bg-slate-950/70 border border-cyan-500/25 my-1 text-left font-mono text-[11px] space-y-1.5">
+            <div className="flex items-center justify-between text-cyan-300 font-bold uppercase text-[10px] tracking-wider">
+              <span>Score Breakdown (v2.7)</span>
+              <span>Additive Layer</span>
+            </div>
+            <div className="flex items-center justify-between text-slate-300">
+              <span>Base Gameplay Score</span>
+              <span className="font-bold tabular-nums text-slate-100">
+                {Math.max(0, stats.score - (stats.consecutiveBonusTotal ?? 0)).toLocaleString()}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-amber-300">
+              <span>Consecutive Streak Bonus</span>
+              <span className="font-bold tabular-nums">
+                +{(stats.consecutiveBonusTotal ?? 0).toLocaleString()}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 border-t border-slate-800/80 text-[10px] text-slate-300">
+              <div className="flex items-center justify-between bg-slate-900/70 px-2 py-1 rounded">
+                <span>Quad Max</span>
+                <strong className="text-amber-300">x{stats.maxQuadStreak ?? 0}</strong>
+              </div>
+              <div className="flex items-center justify-between bg-slate-900/70 px-2 py-1 rounded">
+                <span>Triple Max</span>
+                <strong className="text-purple-300">x{stats.maxTripleStreak ?? 0}</strong>
+              </div>
+              <div className="flex items-center justify-between bg-slate-900/70 px-2 py-1 rounded">
+                <span>Rescue</span>
+                <strong className="text-emerald-300">{stats.rescueBricksUsed ?? 0}</strong>
+              </div>
+              <div className="flex items-center justify-between bg-slate-900/70 px-2 py-1 rounded">
+                <span>Boosts</span>
+                <strong className="text-cyan-300">{stats.boostsUsed ?? 0}</strong>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Free-to-Play Milestone & Gameplay Retention Gold Coin Wallet (v1.6 + v2.5 FIX-005 / AT-UI-001..004) */}
         <div className="w-full p-3 rounded-xl bg-slate-950/70 border border-amber-500/25 my-2 text-left">
           <div className="flex items-center justify-between gap-2">

@@ -366,6 +366,9 @@ app.post('/api/sessions/start', requireAuth, sessionStartLimiter, (req: AuthRequ
       seed: session.seed,
       mode: session.mode,
       rulesetVersion: session.rulesetVersion,
+      scoringConfigVersion: session.scoringConfigVersion,
+      boostConfigVersion: session.boostConfigVersion,
+      rescueBrickConfigVersion: session.rescueBrickConfigVersion,
       startedAtMs: session.startedAtMs,
       expiresAtMs: session.expiresAtMs,
     });
@@ -445,14 +448,30 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
       events,
       placements,
       slowMotionEvents,
+      boostEvents: normalized.boostEvents,
+      rescueBrickEvents: normalized.rescueBrickEvents,
+      claimedConsecutiveBonus: normalized.claimedConsecutiveBonus,
+      claimedMaxQuadStreak: normalized.claimedMaxQuadStreak,
+      claimedMaxTripleStreak: normalized.claimedMaxTripleStreak,
       claimedRevived: Boolean(normalized.claimedRevived),
       isVictory: Boolean(normalized.isVictory),
       offlineFallback: Boolean(normalized.offlineFallback),
     });
 
+    const hasReplayMismatchReason = result.reasonCodes.some(
+      (code) =>
+        code.includes('MISMATCH') ||
+        code.includes('FORGED_') ||
+        code.includes('RESCUE_BRICK_') ||
+        code.includes('BOOST_')
+    );
+
     if (!result.accepted) {
       res.locals.validationCode = result.reasonCodes[0] || 'REPLAY_REJECTED';
       observability.record('replay_rejected', { mode, code: result.reasonCodes[0] });
+      if (hasReplayMismatchReason) {
+        observability.record('replay_mismatch', { mode, code: result.reasonCodes[0] });
+      }
       observability.recordScoreSubmissionOutcome({
         accepted: false,
         mode,
@@ -477,6 +496,9 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     if (result.validationStatus === 'flagged') {
       res.locals.validationCode = result.reasonCodes[0] || 'FLAGGED_SUBMISSION';
       observability.record('replay_rejected', { mode, code: result.reasonCodes[0] || 'flagged' });
+      if (hasReplayMismatchReason) {
+        observability.record('replay_mismatch', { mode, code: result.reasonCodes[0] || 'flagged' });
+      }
       observability.recordScoreSubmissionOutcome({
         accepted: false,
         mode,
@@ -502,6 +524,9 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
     }
 
     observability.record('replay_verified', { mode });
+    if ((result.consecutiveBonusTotal ?? 0) > 0) {
+      observability.record('consecutive_streak_bonus', { mode });
+    }
     observability.recordScoreSubmissionOutcome({ accepted: true, mode });
 
     // Record server-authoritative progression, achievements, daily missions & PB ghost (FE-009, FE-010, FE-012, FE-014, TR-003)
@@ -559,7 +584,7 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
           ? req.body.date
           : new Date().toISOString().slice(0, 10);
 
-      // DEV-011 / BR-002: Persist verified official score exclusively in trusted backend store
+      // DEV-011 / BR-002 / COMP-006: Persist verified official score with v2.7 ruleset version stamps
       if (result.validationStatus === 'verified') {
         officialLeaderboardStore.recordVerifiedScore({
           sessionId: result.sessionId,
@@ -573,6 +598,10 @@ app.post('/api/sessions/verify', requireAuth, sessionVerifyLimiter, (req: AuthRe
           elapsedMs: result.elapsedMs,
           verificationSignature: result.verificationSignature,
           rulesetVersion: result.rulesetVersion,
+          scoringConfigVersion: result.scoringConfigVersion,
+          boostConfigVersion: result.boostConfigVersion,
+          rescueBrickConfigVersion: result.rescueBrickConfigVersion,
+          consecutiveBonusTotal: result.consecutiveBonusTotal,
           date: verifiedDate,
           revived: Boolean(result.revived),
           reviveCount: result.reviveCount ?? 0,

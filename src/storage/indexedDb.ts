@@ -15,6 +15,7 @@ import type { GameSettings, ScoreEntry, UserProfile } from '../types/tetris';
 import type { DailyChallenge } from '../types/challenge';
 import type { ClearEvent, PiecePlacement } from '../server/antiCheat';
 import type { SlowMotionEvent } from '../utils/gameplayEnhancements';
+import type { BoostActivationEvent, RescueBrickEvent } from '../utils/v27Gameplay';
 
 const DB_NAME = 'blocato_arcade_db';
 const DB_VERSION = 2;
@@ -137,6 +138,11 @@ export interface QueuedScorePayload {
   events: ClearEvent[];
   placements?: PiecePlacement[];
   slowMotionEvents?: SlowMotionEvent[];
+  boostEvents?: BoostActivationEvent[];
+  rescueBrickEvents?: RescueBrickEvent[];
+  claimedConsecutiveBonus?: number;
+  claimedMaxQuadStreak?: number;
+  claimedMaxTripleStreak?: number;
   claimedRevived?: boolean;
   isVictory: boolean;
   offlineFallback?: boolean;

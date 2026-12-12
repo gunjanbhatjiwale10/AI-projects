@@ -42,6 +42,10 @@ export interface OfficialScoreRecord {
   validationStatus: 'verified';
   verificationSignature: string;
   rulesetVersion: string;
+  scoringConfigVersion?: string;
+  boostConfigVersion?: string;
+  rescueBrickConfigVersion?: string;
+  consecutiveBonusTotal?: number;
   date: string;
   createdAtMs: number;
   revived: boolean;
@@ -72,6 +76,10 @@ export interface SaveOfficialScoreInput {
   elapsedMs: number;
   verificationSignature: string;
   rulesetVersion: string;
+  scoringConfigVersion?: string;
+  boostConfigVersion?: string;
+  rescueBrickConfigVersion?: string;
+  consecutiveBonusTotal?: number;
   date: string;
   revived?: boolean;
   reviveCount?: number;
@@ -143,7 +151,19 @@ function saveScoreInState(
     elapsedMs: Math.max(0, Math.min(86_400_000, Math.round(input.elapsedMs))),
     validationStatus: 'verified',
     verificationSignature: input.verificationSignature,
-    rulesetVersion: input.rulesetVersion.slice(0, 32) || 'line-wipe-v1',
+    rulesetVersion: input.rulesetVersion.slice(0, 32) || 'v2.7.0',
+    ...(input.scoringConfigVersion
+      ? { scoringConfigVersion: input.scoringConfigVersion.slice(0, 48) }
+      : {}),
+    ...(input.boostConfigVersion
+      ? { boostConfigVersion: input.boostConfigVersion.slice(0, 48) }
+      : {}),
+    ...(input.rescueBrickConfigVersion
+      ? { rescueBrickConfigVersion: input.rescueBrickConfigVersion.slice(0, 48) }
+      : {}),
+    ...(typeof input.consecutiveBonusTotal === 'number'
+      ? { consecutiveBonusTotal: Math.max(0, Math.round(input.consecutiveBonusTotal)) }
+      : {}),
     date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(input.date)
       ? input.date
       : new Date(input.createdAtMs ?? Date.now()).toISOString().split('T')[0],

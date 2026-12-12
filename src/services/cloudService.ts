@@ -30,6 +30,7 @@ import { CHALLENGE_POOL } from '../utils/dailyChallenge';
 import { resolveProfileConflict, type CloudProfileSnapshot } from '../sync/conflictResolution';
 import type { ClearEvent, PiecePlacement, VerificationResult } from '../server/antiCheat';
 import type { SlowMotionEvent } from '../utils/gameplayEnhancements';
+import type { BoostActivationEvent, RescueBrickEvent } from '../utils/v27Gameplay';
 import type {
   FreeToPlayPolicy,
   MilestoneFrequency,
@@ -1630,6 +1631,11 @@ export async function verifyAndPersistCompetitiveScore(params: {
   events: ClearEvent[];
   placements?: PiecePlacement[];
   slowMotionEvents?: SlowMotionEvent[];
+  boostEvents?: BoostActivationEvent[];
+  rescueBrickEvents?: RescueBrickEvent[];
+  claimedConsecutiveBonus?: number;
+  claimedMaxQuadStreak?: number;
+  claimedMaxTripleStreak?: number;
   claimedRevived?: boolean;
   isVictory: boolean;
   offlineFallback?: boolean;
@@ -1737,6 +1743,17 @@ export async function verifyAndPersistCompetitiveScore(params: {
     events: params.events,
     placements: params.placements,
     slowMotionEvents: params.slowMotionEvents,
+    ...(params.boostEvents ? { boostEvents: params.boostEvents } : {}),
+    ...(params.rescueBrickEvents ? { rescueBrickEvents: params.rescueBrickEvents } : {}),
+    ...(typeof params.claimedConsecutiveBonus === 'number'
+      ? { claimedConsecutiveBonus: params.claimedConsecutiveBonus }
+      : {}),
+    ...(typeof params.claimedMaxQuadStreak === 'number'
+      ? { claimedMaxQuadStreak: params.claimedMaxQuadStreak }
+      : {}),
+    ...(typeof params.claimedMaxTripleStreak === 'number'
+      ? { claimedMaxTripleStreak: params.claimedMaxTripleStreak }
+      : {}),
     claimedRevived: Boolean(params.claimedRevived),
     isVictory: params.isVictory,
     offlineFallback: Boolean(params.offlineFallback),

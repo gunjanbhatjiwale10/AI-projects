@@ -99,10 +99,53 @@
   100% { transform: translate(0, 0); }
 }
 
-@keyframes flash-clear {
-  0% { opacity: 1; filter: brightness(2.5); background-color: #ffffff; }
-  50% { opacity: 0.8; filter: brightness(2); }
-  100% { opacity: 0; transform: scaleY(0.2); }
+@keyframes blocato-row-collapse-3d {
+  0% {
+    transform: perspective(560px) translate3d(0px, 0px, 0px) rotateX(0deg) rotateY(0deg) rotateZ(0deg);
+    opacity: 1;
+  }
+  20% {
+    transform: perspective(560px)
+      translate3d(calc(var(--tx, 0px) * 0.16), 5px, 8px)
+      rotateX(calc(var(--rx, 45deg) * 0.28))
+      rotateY(calc(var(--ry, 12deg) * 0.28))
+      rotateZ(calc(var(--rz, 10deg) * 0.25));
+    opacity: 1;
+  }
+  68% {
+    transform: perspective(560px)
+      translate3d(calc(var(--tx, 0px) * 0.72), calc(var(--ty, 88px) * 0.64), 2px)
+      rotateX(calc(var(--rx, 45deg) * 0.8))
+      rotateY(calc(var(--ry, 12deg) * 0.8))
+      rotateZ(calc(var(--rz, 10deg) * 0.8));
+    opacity: 0.9;
+  }
+  100% {
+    transform: perspective(560px)
+      translate3d(var(--tx, 0px), var(--ty, 88px), -20px)
+      rotateX(var(--rx, 45deg))
+      rotateY(var(--ry, 12deg))
+      rotateZ(var(--rz, 10deg));
+    opacity: 0;
+  }
+}
+
+@keyframes blocato-row-collapse-reduced {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes blocato-stack-settle {
+  0% {
+    transform: translate3d(0, var(--settle-from, -24px), 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 @keyframes drop-impact {
@@ -124,8 +167,32 @@
   animation: screen-shake-subtle 0.15s ease-out;
 }
 
-.animate-flash-line {
-  animation: flash-clear 0.25s forwards cubic-bezier(0.16, 1, 0.3, 1);
+.animate-row-collapse-3d {
+  will-change: transform, opacity;
+  transform-style: preserve-3d;
+  backface-visibility: visible;
+  animation-name: blocato-row-collapse-3d;
+  animation-duration: var(--dur, 320ms);
+  animation-delay: var(--delay, 0ms);
+  animation-timing-function: cubic-bezier(0.32, 0.04, 0.68, 0.96);
+  animation-fill-mode: forwards;
+}
+
+.animate-row-collapse-reduced {
+  will-change: opacity;
+  animation-name: blocato-row-collapse-reduced;
+  animation-duration: var(--dur, 160ms);
+  animation-delay: var(--delay, 0ms);
+  animation-timing-function: ease-out;
+  animation-fill-mode: forwards;
+}
+
+.animate-stack-settle {
+  will-change: transform;
+  animation-name: blocato-stack-settle;
+  animation-duration: var(--settle-dur, 220ms);
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
 }
 
 .animate-drop-impact {

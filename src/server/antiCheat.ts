@@ -40,8 +40,24 @@ import {
   applyDeterministicReviveRecovery,
   type SlowMotionEvent,
 } from '../utils/gameplayEnhancements.ts';
+import {
+  V27_RESCUE_BRICK_CONFIG,
+  V27_RULESET_VERSIONS,
+} from '../config/v27RulesetConfig.ts';
+import {
+  applyStackShieldRecovery,
+  computeDeterministicRescueMilestones,
+  createInitialConsecutiveStreakState,
+  evaluateConsecutiveClearBonus,
+  hasStackDangerHeight,
+  isValidRescueBrickPosition,
+  lockRescueBrickToMatrix,
+  validateBoostTranscript,
+  type BoostActivationEvent,
+  type RescueBrickEvent,
+} from '../utils/v27Gameplay.ts';
 
-export const RULESET_VERSION = 'line-wipe-v1';
+export const RULESET_VERSION = V27_RULESET_VERSIONS.rulesetVersion;
 export const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const MAX_ACTIVE_SESSIONS = 4000;
 export const MAX_IDEMPOTENCY_ENTRIES = 4000;
@@ -68,6 +84,8 @@ export interface PiecePlacement {
   usedHold: boolean;
   isTSpin: boolean;
   elapsedMs: number;
+  /** v2.7 FE-040: True when this placement is a 1x1 Magical Rescue Brick */
+  isRescueBrick?: boolean;
 }
 
 export interface CompetitiveSession {
@@ -77,6 +95,9 @@ export interface CompetitiveSession {
   userId: string;
   mode: GameMode;
   rulesetVersion: string;
+  scoringConfigVersion?: string;
+  boostConfigVersion?: string;
+  rescueBrickConfigVersion?: string;
   startedAtMs: number;
   expiresAtMs: number;
   consumed: boolean;
@@ -100,6 +121,11 @@ export interface VerifyRunInput {
   events: ClearEvent[];
   placements?: PiecePlacement[];
   slowMotionEvents?: SlowMotionEvent[];
+  boostEvents?: BoostActivationEvent[];
+  rescueBrickEvents?: RescueBrickEvent[];
+  claimedConsecutiveBonus?: number;
+  claimedMaxQuadStreak?: number;
+  claimedMaxTripleStreak?: number;
   claimedRevived?: boolean;
   isVictory?: boolean;
   offlineFallback?: boolean;
@@ -109,11 +135,19 @@ export interface VerificationResult {
   accepted: boolean;
   validationStatus: 'verified' | 'flagged' | 'rejected';
   verifiedScore: number;
+  baseScore?: number;
+  consecutiveBonusTotal?: number;
+  maxQuadStreak?: number;
+  maxTripleStreak?: number;
+  rescueBricksUsed?: number;
   lines: number;
   level: number;
   elapsedMs: number;
   sessionId: string;
   rulesetVersion: string;
+  scoringConfigVersion?: string;
+  boostConfigVersion?: string;
+  rescueBrickConfigVersion?: string;
   reasonCodes: string[];
   verificationSignature: string;
   replayVerified?: boolean;
@@ -122,6 +156,8 @@ export interface VerificationResult {
   reviveCount?: number;
   reviveTransactionId?: string;
   slowMotionEvents?: SlowMotionEvent[];
+  boostEvents?: BoostActivationEvent[];
+  rescueBrickEvents?: RescueBrickEvent[];
   quads?: number;
   tSpins?: number;
   maxCombo?: number;
@@ -135,6 +171,11 @@ export interface VerificationResult {
 export interface ReplaySimulationResult {
   valid: boolean;
   score: number;
+  baseScore?: number;
+  consecutiveBonusTotal?: number;
+  maxQuadStreak?: number;
+  maxTripleStreak?: number;
+  rescueBricksUsed?: number;
   lines: number;
   level: number;
   piecesProcessed: number;
@@ -225,14 +266,19 @@ export function verifyReceiptSignature(
 export interface ReplayOptions {
   reviveAtSeq?: number;
   clearTopOccupiedRows?: number;
+  boostEvents?: BoostActivationEvent[];
+  rescueBrickEvents?: RescueBrickEvent[];
+  enableConsecutiveBonuses?: boolean;
 }
 
 /**
- * Deterministic server-side board replay against a server-issued 7-bag seed (BR-004, SEC-A04, SEC-A05, v1.4 Section 16).
+ * Deterministic server-side board replay against a server-issued 7-bag seed
+ * (BR-004, SEC-A04, SEC-A05, v1.4 Section 16, v2.7 FE-040/041/042/COMP-007).
  * Enforces strictly contiguous `seq === i`, piece sequence, hold-slot transitions,
- * optional deterministic revive board recovery at the exact server-recorded placement index,
- * matrix collision & grounding legality, 3-corner T-Spin claims, line clears, combo,
- * B2B, and line-wipe-only scoring (1x-4x).
+ * optional deterministic revive & Stack Shield recovery, server-seeded Magical Rescue Brick
+ * authorization and placement legality, matrix collision & grounding legality, 3-corner T-Spin
+ * claims, line clears, combo, B2B, unchanged base line-wipe scoring (1x-4x), and independently
+ * derived additive consecutive-clear streak bonuses.
  */
 export function replaySeededPlacements(
   seed: number,
@@ -244,6 +290,8 @@ export function replaySeededPlacements(
     return {
       valid: false,
       score: 0,
+      baseScore: 0,
+      consecutiveBonusTotal: 0,
       lines: 0,
       level: 1,
       piecesProcessed: 0,
@@ -255,6 +303,8 @@ export function replaySeededPlacements(
     return {
       valid: false,
       score: 0,
+      baseScore: 0,
+      consecutiveBonusTotal: 0,
       lines: 0,
       level: 1,
       piecesProcessed: 0,
@@ -266,6 +316,8 @@ export function replaySeededPlacements(
     return {
       valid: false,
       score: 0,
+      baseScore: 0,
+      consecutiveBonusTotal: 0,
       lines: 0,
       level: 1,
       piecesProcessed: 0,
@@ -281,6 +333,8 @@ export function replaySeededPlacements(
     return {
       valid: false,
       score: 0,
+      baseScore: 0,
+      consecutiveBonusTotal: 0,
       lines: 0,
       level: 1,
       piecesProcessed: 0,
@@ -288,12 +342,36 @@ export function replaySeededPlacements(
     };
   }
 
+  const boostEvents = options?.boostEvents ?? [];
+  const enableConsecutiveBonuses = options?.enableConsecutiveBonuses !== false;
+  const seededRescueMilestones = computeDeterministicRescueMilestones(seed, mode);
+  const stackShieldSeqs = new Set<number>();
+  for (const ev of boostEvents) {
+    if (ev.boostType === 'stack_shield') {
+      if (ev.atPlacementSeq < 0 || ev.atPlacementSeq > placements.length) {
+        return {
+          valid: false,
+          score: 0,
+          baseScore: 0,
+          consecutiveBonusTotal: 0,
+          lines: 0,
+          level: 1,
+          piecesProcessed: 0,
+          reasonCodes: ['INVALID_BOOST_EVENT'],
+        };
+      }
+      stackShieldSeqs.add(ev.atPlacementSeq);
+    }
+  }
+
   const bag = new BagRandomizer(seed);
   let board = createEmptyBoard();
   let activeType: TetrominoType = bag.next();
   let holdType: TetrominoType | null = null;
 
+  let baseScore = 0;
   let score = 0;
+  let streakState = createInitialConsecutiveStreakState();
   let totalLines = 0;
   let level = 1;
   let combo = -1;
@@ -303,8 +381,28 @@ export function replaySeededPlacements(
   let backToBack = false;
   let prevElapsed = -1;
   let reviveApplied = false;
+  let standardPiecesProcessed = 0;
+  let rescueBricksUsed = 0;
 
   for (let i = 0; i < placements.length; i++) {
+    // Apply deterministic Stack Shield recovery immediately before placement i when recorded (FE-041.3 / AT-041-003)
+    if (stackShieldSeqs.has(i)) {
+      if (!hasStackDangerHeight(board)) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['STACK_SHIELD_NOT_IN_DANGER_ZONE'],
+        };
+      }
+      const shieldRecovery = applyStackShieldRecovery(board, activeType);
+      board = shieldRecovery.board;
+    }
+
     // Apply deterministic revive board recovery immediately before the post-revive placement (Section 16)
     if (reviveAtSeq !== undefined && i === reviveAtSeq) {
       const recovery = applyDeterministicReviveRecovery(
@@ -334,6 +432,8 @@ export function replaySeededPlacements(
       return {
         valid: false,
         score,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
         lines: totalLines,
         level,
         piecesProcessed: i,
@@ -346,6 +446,8 @@ export function replaySeededPlacements(
       return {
         valid: false,
         score,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
         lines: totalLines,
         level,
         piecesProcessed: i,
@@ -357,6 +459,8 @@ export function replaySeededPlacements(
       return {
         valid: false,
         score,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
         lines: totalLines,
         level,
         piecesProcessed: i,
@@ -364,6 +468,155 @@ export function replaySeededPlacements(
       };
     }
     prevElapsed = p.elapsedMs;
+
+    // v2.7 FE-040: Deterministic server-verified Magical Rescue Brick (1x1 repair cell)
+    if (p.isRescueBrick) {
+      if (!V27_RESCUE_BRICK_CONFIG.enabled || !V27_RESCUE_BRICK_CONFIG.eligibleModes.includes(mode)) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['RESCUE_BRICK_NOT_ENABLED'],
+        };
+      }
+      if (p.usedHold) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['ILLEGAL_RESCUE_BRICK_HOLD'],
+        };
+      }
+      if (p.rotation !== 0) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['ILLEGAL_RESCUE_BRICK_ROTATION'],
+        };
+      }
+      if (p.isTSpin) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['FORGED_TSPIN_CLAIMED'],
+        };
+      }
+      if (rescueBricksUsed + 1 > V27_RESCUE_BRICK_CONFIG.maxRescueBricksPerSession) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['RESCUE_BRICK_LIMIT_EXCEEDED'],
+        };
+      }
+
+      const seededUnlocked = seededRescueMilestones.filter(
+        (m) => standardPiecesProcessed >= m
+      ).length;
+      const gapRepairGranted = boostEvents.filter(
+        (ev) => ev.boostType === 'gap_repair' && ev.atPlacementSeq <= i
+      ).length;
+      const authorizedRescueCount = Math.min(
+        V27_RESCUE_BRICK_CONFIG.maxRescueBricksPerSession,
+        seededUnlocked + gapRepairGranted
+      );
+
+      if (rescueBricksUsed + 1 > authorizedRescueCount) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['FORGED_RESCUE_BRICK'],
+        };
+      }
+
+      const pos = { x: p.x, y: p.y };
+      if (!isValidRescueBrickPosition(board, pos)) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['ILLEGAL_PLACEMENT_COLLISION'],
+        };
+      }
+      if (isValidRescueBrickPosition(board, { x: pos.x, y: pos.y + 1 })) {
+        return {
+          valid: false,
+          score,
+          baseScore,
+          consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+          lines: totalLines,
+          level,
+          piecesProcessed: i,
+          reasonCodes: ['FLOATING_PLACEMENT_DETECTED'],
+        };
+      }
+
+      board = lockRescueBrickToMatrix(board, pos);
+      rescueBricksUsed += 1;
+
+      const completedLines = findCompletedLines(board);
+      const linesCount = completedLines.length;
+      const newCombo = linesCount > 0 ? combo + 1 : -1;
+      const { points, isB2B } = calculateScore(
+        linesCount,
+        level,
+        false,
+        backToBack,
+        newCombo
+      );
+
+      baseScore += points;
+      if (enableConsecutiveBonuses) {
+        const streakEval = evaluateConsecutiveClearBonus(linesCount, streakState);
+        streakState = streakEval.nextState;
+      }
+      score = baseScore + streakState.totalConsecutiveBonus;
+
+      totalLines += linesCount;
+      level = mode === 'zen' ? 1 : Math.floor(totalLines / 10) + 1;
+      combo = newCombo;
+      if (newCombo > maxCombo) maxCombo = newCombo;
+      if (linesCount === 4) quads += 1;
+      backToBack = linesCount > 0 ? isB2B : backToBack;
+
+      if (linesCount > 0) {
+        board = clearLinesFromMatrix(board, completedLines);
+      }
+
+      // Rescue Brick does NOT advance the 7-bag sequence; activeType resumes cleanly next turn
+      continue;
+    }
 
     // Apply optional single-use hold transition for this piece turn
     if (p.usedHold) {
@@ -381,6 +634,8 @@ export function replaySeededPlacements(
       return {
         valid: false,
         score,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
         lines: totalLines,
         level,
         piecesProcessed: i,
@@ -393,6 +648,8 @@ export function replaySeededPlacements(
       return {
         valid: false,
         score,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
         lines: totalLines,
         level,
         piecesProcessed: i,
@@ -405,6 +662,8 @@ export function replaySeededPlacements(
       return {
         valid: false,
         score,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
         lines: totalLines,
         level,
         piecesProcessed: i,
@@ -423,6 +682,8 @@ export function replaySeededPlacements(
       return {
         valid: false,
         score,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
         lines: totalLines,
         level,
         piecesProcessed: i,
@@ -431,6 +692,7 @@ export function replaySeededPlacements(
     }
 
     board = lockPieceToMatrix(board, activePieceObj);
+    standardPiecesProcessed += 1;
     const completedLines = findCompletedLines(board);
     const linesCount = completedLines.length;
 
@@ -443,7 +705,13 @@ export function replaySeededPlacements(
       newCombo
     );
 
-    score += points;
+    baseScore += points;
+    if (enableConsecutiveBonuses) {
+      const streakEval = evaluateConsecutiveClearBonus(linesCount, streakState);
+      streakState = streakEval.nextState;
+    }
+    score = baseScore + streakState.totalConsecutiveBonus;
+
     totalLines += linesCount;
     level = mode === 'zen' ? 1 : Math.floor(totalLines / 10) + 1;
     combo = newCombo;
@@ -457,6 +725,23 @@ export function replaySeededPlacements(
     }
 
     activeType = bag.next();
+  }
+
+  if (stackShieldSeqs.has(placements.length)) {
+    if (!hasStackDangerHeight(board)) {
+      return {
+        valid: false,
+        score,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+        lines: totalLines,
+        level,
+        piecesProcessed: placements.length,
+        reasonCodes: ['STACK_SHIELD_NOT_IN_DANGER_ZONE'],
+      };
+    }
+    const shieldRecovery = applyStackShieldRecovery(board, activeType);
+    board = shieldRecovery.board;
   }
 
   if (reviveAtSeq !== undefined && reviveAtSeq === placements.length && !reviveApplied) {
@@ -477,6 +762,11 @@ export function replaySeededPlacements(
   return {
     valid: true,
     score,
+    baseScore,
+    consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+    maxQuadStreak: streakState.maxQuadStreak,
+    maxTripleStreak: streakState.maxTripleStreak,
+    rescueBricksUsed,
     lines: totalLines,
     level,
     piecesProcessed: placements.length,
@@ -560,18 +850,27 @@ export function validateSlowMotionTranscript(
 /**
  * Deterministic server-side line-wipe score recomputation matching src/utils/tetrisLogic.ts.
  * Zero points for piece drops or locks without line clears.
+ * Also independently derives v2.7 additive consecutive-clear bonuses (`FE-042.10`).
+ * By default (`includeConsecutiveBonuses` omitted/false), `score` returns legacy base score
+ * for backward compatibility; pass `{ includeConsecutiveBonuses: true }` for v2.7 combined total.
  */
 export function recomputeScoreFromEvents(
   events: ClearEvent[],
-  mode: GameMode
+  mode: GameMode,
+  options?: { includeConsecutiveBonuses?: boolean }
 ): {
   score: number;
+  baseScore: number;
+  consecutiveBonusTotal: number;
+  maxQuadStreak: number;
+  maxTripleStreak: number;
   lines: number;
   level: number;
   validSequence: boolean;
   reasonCodes: string[];
 } {
-  let score = 0;
+  let baseScore = 0;
+  let streakState = createInitialConsecutiveStreakState();
   let totalLines = 0;
   let level = 1;
   let combo = -1;
@@ -580,11 +879,31 @@ export function recomputeScoreFromEvents(
   const reasonCodes: string[] = [];
 
   if (!Array.isArray(events)) {
-    return { score: 0, lines: 0, level: 1, validSequence: false, reasonCodes: ['INVALID_EVENTS_PAYLOAD'] };
+    return {
+      score: 0,
+      baseScore: 0,
+      consecutiveBonusTotal: 0,
+      maxQuadStreak: 0,
+      maxTripleStreak: 0,
+      lines: 0,
+      level: 1,
+      validSequence: false,
+      reasonCodes: ['INVALID_EVENTS_PAYLOAD'],
+    };
   }
 
   if (events.length > 5000) {
-    return { score: 0, lines: 0, level: 1, validSequence: false, reasonCodes: ['EVENTS_LIMIT_EXCEEDED'] };
+    return {
+      score: 0,
+      baseScore: 0,
+      consecutiveBonusTotal: 0,
+      maxQuadStreak: 0,
+      maxTripleStreak: 0,
+      lines: 0,
+      level: 1,
+      validSequence: false,
+      reasonCodes: ['EVENTS_LIMIT_EXCEEDED'],
+    };
   }
 
   for (let i = 0; i < events.length; i++) {
@@ -599,12 +918,36 @@ export function recomputeScoreFromEvents(
       ev.piecesSinceLastClear < 1
     ) {
       reasonCodes.push('MALFORMED_CLEAR_EVENT');
-      return { score, lines: totalLines, level, validSequence: false, reasonCodes };
+      return {
+        score: options?.includeConsecutiveBonuses
+          ? baseScore + streakState.totalConsecutiveBonus
+          : baseScore,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+        maxQuadStreak: streakState.maxQuadStreak,
+        maxTripleStreak: streakState.maxTripleStreak,
+        lines: totalLines,
+        level,
+        validSequence: false,
+        reasonCodes,
+      };
     }
 
     if (ev.elapsedMs < prevElapsed) {
       reasonCodes.push('NON_MONOTONIC_EVENT_TIMESTAMPS');
-      return { score, lines: totalLines, level, validSequence: false, reasonCodes };
+      return {
+        score: options?.includeConsecutiveBonuses
+          ? baseScore + streakState.totalConsecutiveBonus
+          : baseScore,
+        baseScore,
+        consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+        maxQuadStreak: streakState.maxQuadStreak,
+        maxTripleStreak: streakState.maxTripleStreak,
+        lines: totalLines,
+        level,
+        validSequence: false,
+        reasonCodes,
+      };
     }
     prevElapsed = ev.elapsedMs;
 
@@ -622,7 +965,10 @@ export function recomputeScoreFromEvents(
       newCombo
     );
 
-    score += points;
+    baseScore += points;
+    const streakEval = evaluateConsecutiveClearBonus(ev.linesCleared, streakState);
+    streakState = streakEval.nextState;
+
     totalLines += ev.linesCleared;
     level = mode === 'zen' ? 1 : Math.floor(totalLines / 10) + 1;
     combo = newCombo;
@@ -630,7 +976,13 @@ export function recomputeScoreFromEvents(
   }
 
   return {
-    score,
+    score: options?.includeConsecutiveBonuses
+      ? baseScore + streakState.totalConsecutiveBonus
+      : baseScore,
+    baseScore,
+    consecutiveBonusTotal: streakState.totalConsecutiveBonus,
+    maxQuadStreak: streakState.maxQuadStreak,
+    maxTripleStreak: streakState.maxTripleStreak,
     lines: totalLines,
     level,
     validSequence: true,
@@ -647,11 +999,16 @@ function buildRejectedResult(
     accepted: false,
     validationStatus: 'rejected',
     verifiedScore: 0,
+    baseScore: 0,
+    consecutiveBonusTotal: 0,
     lines: 0,
     level: 1,
     elapsedMs,
     sessionId,
-    rulesetVersion: RULESET_VERSION,
+    rulesetVersion: V27_RULESET_VERSIONS.rulesetVersion,
+    scoringConfigVersion: V27_RULESET_VERSIONS.scoringConfigVersion,
+    boostConfigVersion: V27_RULESET_VERSIONS.boostConfigVersion,
+    rescueBrickConfigVersion: V27_RULESET_VERSIONS.rescueBrickConfigVersion,
     reasonCodes,
     verificationSignature: 'rejected',
     replayVerified: false,
@@ -676,7 +1033,10 @@ export class CompetitiveSessionManager {
       seed,
       userId,
       mode,
-      rulesetVersion: RULESET_VERSION,
+      rulesetVersion: V27_RULESET_VERSIONS.rulesetVersion,
+      scoringConfigVersion: V27_RULESET_VERSIONS.scoringConfigVersion,
+      boostConfigVersion: V27_RULESET_VERSIONS.boostConfigVersion,
+      rescueBrickConfigVersion: V27_RULESET_VERSIONS.rescueBrickConfigVersion,
       startedAtMs: nowMs,
       expiresAtMs: nowMs + SESSION_TTL_MS,
       consumed: false,
@@ -764,8 +1124,10 @@ export class CompetitiveSessionManager {
       reasonCodes.push('OFFLINE_UNVERIFIED_SESSION');
     }
 
-    // 2. Recompute score deterministically from line-wipe clear events
-    const recomputed = recomputeScoreFromEvents(input.events, input.mode);
+    // 2. Recompute score deterministically from line-wipe clear events + v2.7 additive streak bonuses
+    const recomputed = recomputeScoreFromEvents(input.events, input.mode, {
+      includeConsecutiveBonuses: true,
+    });
     if (!recomputed.validSequence) {
       const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, [
         ...reasonCodes,
@@ -775,7 +1137,30 @@ export class CompetitiveSessionManager {
       return rejected;
     }
 
+    // 2a. Validate v2.7 Mid-Game Boost transcript (limits, cooldowns, non-overlapping gravity modifiers — FE-041.6 / AT-041-003)
+    const slowMotionWindows = (input.slowMotionEvents ?? []).map((ev) => ({
+      startMs: ev.triggeredAtElapsedMs,
+      endMs: ev.triggeredAtElapsedMs + ev.durationMs,
+    }));
+    const boostCheck = validateBoostTranscript({
+      mode: input.mode,
+      elapsedMs: safeElapsedMs,
+      totalPlacements: Array.isArray(input.placements) ? input.placements.length : input.piecesDropped,
+      boostEvents: input.boostEvents,
+      slowMotionWindows,
+    });
+    if (!boostCheck.valid) {
+      const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, boostCheck.reasonCodes);
+      this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
+      return rejected;
+    }
+
     let authoritativeScore = recomputed.score;
+    let authoritativeBaseScore = recomputed.baseScore;
+    let authoritativeConsecutiveBonus = recomputed.consecutiveBonusTotal;
+    let authoritativeMaxQuadStreak = recomputed.maxQuadStreak;
+    let authoritativeMaxTripleStreak = recomputed.maxTripleStreak;
+    let authoritativeRescueBricksUsed = 0;
     let authoritativeLines = recomputed.lines;
     let authoritativeLevel = recomputed.level;
     let authoritativeQuads = 0;
@@ -786,7 +1171,7 @@ export class CompetitiveSessionManager {
     let replaySprintComplete = false;
     let replayVerified = false;
 
-    // 2b. Mandatory deterministic seeded board replay for ranked online sessions (BR-004, SEC-A04, SEC-A05)
+    // 2b. Mandatory deterministic seeded board replay for ranked online sessions (BR-004, SEC-A04, SEC-A05, COMP-007)
     if (isRankedMode && !isOfflineFallback && activeSession) {
       if (!Array.isArray(input.placements) || input.placements.length === 0) {
         const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, [
@@ -796,17 +1181,17 @@ export class CompetitiveSessionManager {
         return rejected;
       }
 
-      const replay = replaySeededPlacements(
-        activeSession.seed,
-        input.mode,
-        input.placements,
-        activeSession.reviveUsed
+      const replay = replaySeededPlacements(activeSession.seed, input.mode, input.placements, {
+        ...(activeSession.reviveUsed
           ? {
               reviveAtSeq: activeSession.revivePlacementSeq,
               clearTopOccupiedRows: COIN_ECONOMY_CONFIG.reviveClearTopOccupiedRows,
             }
-          : undefined
-      );
+          : {}),
+        boostEvents: boostCheck.sanitized,
+        rescueBrickEvents: input.rescueBrickEvents,
+        enableConsecutiveBonuses: true,
+      });
       if (!replay.valid) {
         const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, replay.reasonCodes);
         this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
@@ -822,8 +1207,41 @@ export class CompetitiveSessionManager {
         return rejected;
       }
 
+      // Validate explicit rescueBrickEvents transcript matches replayed rescue placements (AT-040-003)
+      if (Array.isArray(input.rescueBrickEvents) && input.rescueBrickEvents.length > 0) {
+        const rescuePlacements = input.placements.filter((pl) => Boolean(pl.isRescueBrick));
+        if (input.rescueBrickEvents.length !== rescuePlacements.length) {
+          const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, [
+            'FORGED_RESCUE_BRICK_EVENT',
+          ]);
+          this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
+          return rejected;
+        }
+        for (let idx = 0; idx < input.rescueBrickEvents.length; idx++) {
+          const rev = input.rescueBrickEvents[idx];
+          const rpl = rescuePlacements[idx];
+          if (
+            !rev ||
+            rev.placementSeq !== rpl.seq ||
+            rev.x !== rpl.x ||
+            rev.y !== rpl.y
+          ) {
+            const rejected = buildRejectedResult(resolvedSessionId, safeElapsedMs, [
+              'FORGED_RESCUE_BRICK_EVENT',
+            ]);
+            this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
+            return rejected;
+          }
+        }
+      }
+
       replayVerified = true;
       authoritativeScore = replay.score;
+      authoritativeBaseScore = replay.baseScore ?? replay.score;
+      authoritativeConsecutiveBonus = replay.consecutiveBonusTotal ?? 0;
+      authoritativeMaxQuadStreak = replay.maxQuadStreak ?? 0;
+      authoritativeMaxTripleStreak = replay.maxTripleStreak ?? 0;
+      authoritativeRescueBricksUsed = replay.rescueBricksUsed ?? 0;
       authoritativeLines = replay.lines;
       authoritativeLevel = replay.level;
       authoritativeQuads = replay.quads ?? 0;
@@ -844,10 +1262,19 @@ export class CompetitiveSessionManager {
       }
     } else if (activeSession && Array.isArray(input.placements) && input.placements.length > 0) {
       // Optional replay validation for Zen mode when placements are supplied
-      const replay = replaySeededPlacements(activeSession.seed, input.mode, input.placements);
+      const replay = replaySeededPlacements(activeSession.seed, input.mode, input.placements, {
+        boostEvents: boostCheck.sanitized,
+        rescueBrickEvents: input.rescueBrickEvents,
+        enableConsecutiveBonuses: true,
+      });
       if (replay.valid) {
         replayVerified = true;
         authoritativeScore = replay.score;
+        authoritativeBaseScore = replay.baseScore ?? replay.score;
+        authoritativeConsecutiveBonus = replay.consecutiveBonusTotal ?? 0;
+        authoritativeMaxQuadStreak = replay.maxQuadStreak ?? 0;
+        authoritativeMaxTripleStreak = replay.maxTripleStreak ?? 0;
+        authoritativeRescueBricksUsed = replay.rescueBricksUsed ?? 0;
         authoritativeLines = replay.lines;
         authoritativeLevel = replay.level;
         authoritativeQuads = replay.quads ?? 0;
@@ -878,6 +1305,36 @@ export class CompetitiveSessionManager {
     );
     if (!slowMoCheck.valid) {
       reasonCodes.push(...slowMoCheck.reasonCodes);
+    }
+
+    // 2e. FE-042.10 / AT-042-007: Reject client-forged consecutive streak bonus or streak counts
+    const forgedStreakReasons: string[] = [];
+    if (
+      typeof input.claimedConsecutiveBonus === 'number' &&
+      Math.round(input.claimedConsecutiveBonus) !== authoritativeConsecutiveBonus
+    ) {
+      forgedStreakReasons.push('FORGED_CONSECUTIVE_BONUS');
+    }
+    if (
+      typeof input.claimedMaxQuadStreak === 'number' &&
+      Math.round(input.claimedMaxQuadStreak) !== authoritativeMaxQuadStreak
+    ) {
+      forgedStreakReasons.push('FORGED_STREAK_COUNT');
+    }
+    if (
+      typeof input.claimedMaxTripleStreak === 'number' &&
+      Math.round(input.claimedMaxTripleStreak) !== authoritativeMaxTripleStreak
+    ) {
+      forgedStreakReasons.push('FORGED_STREAK_COUNT');
+    }
+    if (forgedStreakReasons.length > 0) {
+      const rejected = buildRejectedResult(
+        resolvedSessionId,
+        safeElapsedMs,
+        Array.from(new Set(forgedStreakReasons))
+      );
+      this.store.saveIdempotencyReceipt(idemCompositeKey, rejected, nowMs);
+      return rejected;
     }
 
     // 3. Detect client score, line, or level tampering against authoritative server replay
@@ -921,6 +1378,15 @@ export class CompetitiveSessionManager {
     const isVerified = reasonCodes.length === 0 && replayVerified && isRankedMode && !isOfflineFallback;
     const validationStatus: 'verified' | 'flagged' = isVerified ? 'verified' : 'flagged';
 
+    const resolvedRulesetVersion =
+      activeSession?.rulesetVersion || V27_RULESET_VERSIONS.rulesetVersion;
+    const resolvedScoringConfigVersion =
+      activeSession?.scoringConfigVersion || V27_RULESET_VERSIONS.scoringConfigVersion;
+    const resolvedBoostConfigVersion =
+      activeSession?.boostConfigVersion || V27_RULESET_VERSIONS.boostConfigVersion;
+    const resolvedRescueBrickConfigVersion =
+      activeSession?.rescueBrickConfigVersion || V27_RULESET_VERSIONS.rescueBrickConfigVersion;
+
     const verificationSignature = isVerified
       ? signVerificationReceipt({
           userId: input.userId,
@@ -929,7 +1395,7 @@ export class CompetitiveSessionManager {
           verifiedScore: authoritativeScore,
           lines: authoritativeLines,
           elapsedMs: safeElapsedMs,
-          rulesetVersion: RULESET_VERSION,
+          rulesetVersion: resolvedRulesetVersion,
         })
       : 'flagged_unverified';
 
@@ -950,11 +1416,19 @@ export class CompetitiveSessionManager {
       accepted: true,
       validationStatus,
       verifiedScore: authoritativeScore,
+      baseScore: authoritativeBaseScore,
+      consecutiveBonusTotal: authoritativeConsecutiveBonus,
+      maxQuadStreak: authoritativeMaxQuadStreak,
+      maxTripleStreak: authoritativeMaxTripleStreak,
+      rescueBricksUsed: authoritativeRescueBricksUsed,
       lines: authoritativeLines,
       level: authoritativeLevel,
       elapsedMs: safeElapsedMs,
       sessionId: resolvedSessionId,
-      rulesetVersion: RULESET_VERSION,
+      rulesetVersion: resolvedRulesetVersion,
+      scoringConfigVersion: resolvedScoringConfigVersion,
+      boostConfigVersion: resolvedBoostConfigVersion,
+      rescueBrickConfigVersion: resolvedRescueBrickConfigVersion,
       reasonCodes,
       verificationSignature,
       replayVerified,
@@ -962,6 +1436,8 @@ export class CompetitiveSessionManager {
       reviveCount: serverReviveCount,
       ...(serverReviveTxId ? { reviveTransactionId: serverReviveTxId } : {}),
       slowMotionEvents: slowMoCheck.sanitized,
+      boostEvents: boostCheck.sanitized,
+      rescueBrickEvents: input.rescueBrickEvents ?? [],
       quads: authoritativeQuads,
       tSpins: authoritativeTSpins,
       maxCombo: authoritativeMaxCombo,
