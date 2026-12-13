@@ -637,7 +637,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               rows={3}
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
-              placeholder='[{"playerName": "TetraMaster", "score": 150000, ...}]'
+              placeholder='[{"playerName": "BlockMaster", "score": 150000, ...}]'
               className="w-full p-2 text-xs font-mono bg-slate-900 border border-slate-800 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500 mb-2"
             />
             {importError && (

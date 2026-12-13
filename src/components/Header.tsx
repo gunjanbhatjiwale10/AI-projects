@@ -1,9 +1,9 @@
 /**
- * Blocato® Arcade - Clean Single-Row Header & Accessible Slide-Over Menu Drawer
+ * Blocato Arcade - Clean Single-Row Header & Accessible Slide-Over Menu Drawer
  *
  * Keeps mobile and desktop navigation uncluttered on one safe-area-padded row
  * (<= 15% viewport height) with >= 44px touch targets, high contrast across all
- * 8 themes (including Game Boy LCD & High-Contrast mode), and keyboard focus trapping.
+ * 8 themes (including Retro Pocket LCD & High-Contrast mode), and keyboard focus trapping.
  */
 
 import React, { useState } from 'react';
@@ -164,13 +164,6 @@ export const Header: React.FC<HeaderProps> = ({
                 }`}
               >
                 BLOCATO
-                <span
-                  className={`text-[10px] font-sans font-bold ml-0.5 ${
-                    isGameboy ? 'text-[#1e2816]' : 'text-amber-300'
-                  }`}
-                >
-                  ®
-                </span>
               </span>
               <span
                 className={`hidden xs:inline-block text-[10px] px-1.5 py-0.5 rounded font-mono font-bold tracking-tight uppercase ${

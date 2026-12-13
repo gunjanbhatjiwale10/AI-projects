@@ -1,5 +1,5 @@
 /**
- * Blocato® Arcade - Local & Legacy Score Leaderboard System (US-016)
+ * Blocato Arcade - Local & Legacy Score Leaderboard System (US-016)
  * Clearly separates Sample/Demo Hall of Fame entries from Local/Unverified and Verified records,
  * mirrors writes to IndexedDB, and preserves JSON export/import.
  */
@@ -15,7 +15,7 @@ export const DEFAULT_SCORES: ScoreEntry[] = [
   // Marathon Sample Hall of Fame
   {
     id: 'hall-1',
-    playerName: 'Alexey P.',
+    playerName: 'NovaStack',
     score: 348500,
     lines: 142,
     level: 15,
@@ -54,7 +54,7 @@ export const DEFAULT_SCORES: ScoreEntry[] = [
   },
   {
     id: 'hall-4',
-    playerName: 'TetraMaster',
+    playerName: 'BlockMaster',
     score: 112000,
     lines: 64,
     level: 7,

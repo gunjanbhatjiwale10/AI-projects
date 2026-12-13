@@ -18,10 +18,10 @@ export default defineConfig(() => {
               includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
               manifest: {
                 id: '/',
-                name: 'Blocato® Arcade',
-                short_name: 'Blocato',
+                name: 'Blocato Arcade',
+                short_name: 'Blocato Arcade',
                 description:
-                  'Blocato® - Fast-paced block arcade puzzle game with responsive touch controls, themes, 8-bit audio, and high score leaderboards.',
+                  'Blocato Arcade — Fast-paced falling-block puzzle arcade with responsive touch and keyboard controls, original procedural audio, customizable themes, and multi-mode leaderboards.',
                 theme_color: '#020617',
                 background_color: '#020617',
                 display: 'standalone',

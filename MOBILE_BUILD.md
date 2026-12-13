@@ -1,6 +1,6 @@
-# Blocato® Arcade — Android APK & iOS IPA Mobile Build Guide
+# Blocato Arcade — Android APK & iOS IPA Mobile Build Guide
 
-Blocato® Arcade is pre-configured with **Capacitor** (`com.blocato.arcade`) so you can build an **Offline-First Local Testing Android APK** right away, and scale cleanly to signed Google Play AAB and Apple App Store IPA releases.
+Blocato Arcade is pre-configured with **Capacitor** (`com.blocato.arcade`) so you can build an **Offline-First Local Testing Android APK** right away, and scale cleanly to signed Google Play AAB and Apple App Store IPA releases.
 
 ---
 
@@ -73,7 +73,7 @@ You can also run **Actions → Build iOS App (Blocato Arcade)** on GitHub to ver
 
 ## 5. Enabling Native Google Sign-In & Apple Sign-In in APK / IPA
 
-Google blocks standard browser popups inside mobile WebViews. Blocato® automatically bridges native sign-in through `@capacitor-firebase/authentication` once you add your Firebase native configuration files:
+Google blocks standard browser popups inside mobile WebViews. Blocato Arcade automatically bridges native sign-in through `@capacitor-firebase/authentication` once you add your Firebase native configuration files:
 
 ### Android (`google-services.json`)
 1. In **Firebase Console → Project Settings → Your apps**, click **Add app → Android**.

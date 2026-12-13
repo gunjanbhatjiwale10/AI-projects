@@ -16,7 +16,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let friendly = 'Something went wrong while running Blocato® Arcade.';
+    let friendly = 'Something went wrong while running Blocato Arcade.';
     try {
       const parsed = JSON.parse(error.message);
       if (parsed && typeof parsed.error === 'string') {
@@ -44,7 +44,7 @@ export class ErrorBoundary extends React.Component<
         <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
           <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 text-center space-y-4 shadow-2xl">
             <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
-            <h1 className="font-arcade text-base text-slate-100">BLOCATO® RECOVERY</h1>
+            <h1 className="font-arcade text-base text-slate-100">BLOCATO ARCADE RECOVERY</h1>
             <p className="text-sm text-slate-300 leading-relaxed">{this.state.message}</p>
             <button
               type="button"

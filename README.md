@@ -1,9 +1,9 @@
-# Blocato® Arcade
+# Blocato Arcade
 
-> **BLOCATO® is a proprietary registered trademark. © 2026 Gunjan Bhatjiwale. All Rights Reserved.**  
+> **Blocato Arcade © 2026 Gunjan Bhatjiwale. All Rights Reserved.**  
 > *Any unauthorized copying, cloning, rebranding, or distribution of this software, name, or design without prior written authorization is strictly prohibited.*
 
-A fast-paced, retro-modern block puzzle arcade game built for high performance on web browsers, mobile touch devices (Android & iOS), and native app wrappers. Features standard guideline physics, dual-mode procedural audio with Gemini AI voice announcements, customizable neon/retro themes, and a persistent multi-mode high-score leaderboard.
+A fast-paced, retro-modern block puzzle arcade game built for high performance on web browsers, mobile touch devices (Android & iOS), and native app wrappers. Features standard guideline physics, an original procedural chiptune soundtrack with Gemini AI voice announcements, customizable neon/retro themes, and a persistent multi-mode high-score leaderboard.
 
 ---
 
@@ -23,19 +23,17 @@ A fast-paced, retro-modern block puzzle arcade game built for high performance o
   - **T-Spins**: Master rotation kick bonus with line wipe multiplier
   - **Combos**: Sequential line wipe multiplier chains ($50 \times \text{Combo} \times \text{Level}$)
 
-### 2. Player Agreement & 2-Game Guest Limit
-- **Mandatory Terms & Conditions Agreement**: Players must review and accept the official Blocato® Arcade Terms of Service, Fair Play Line Wipe Scoring Rules, and Registered Trademark Notice prior to starting their first game.
-- **2-Game Guest Pass**: Unregistered guests can experience 2 trial games. After 2 games are completed, player registration (sign-in or sign-up) is **mandatory**; only signed-in candidates can start new games, save scores, and compete on the leaderboard.
+### 2. Game Modes & Free-to-Play Access
+- **Open Free-to-Play Access**: All four modes are available with unlimited gameplay and local high-score tracking, with optional cloud accounts planned for an upcoming update.
 - **Marathon**: Classic 15-level progression with dynamic gravity scaling.
 - **Sprint (40 Lines)**: Speedrun race with high-resolution millisecond timer.
 - **Ultra (2 Minutes)**: 120-second score attack countdown.
 - **Zen**: Endless stacking without game-over pressure for practicing kicks and setups.
 
-### 3. Dual Audio Architecture & Gemini AI Voice
-- **Running vs. Playing Audio Design**:
-  - **Running in Menu / Idle / Paused**: Atmospheric ambient synthwave chords (soft sine/triangle arpeggios).
-  - **Active Gameplay**: Background music silences so audio focuses on **tactile button sounds only** (move clicks, rotate chimes, soft drop slides, hard drop slam impacts, hold whooshes).
-- **Gemini AI Voice Announcer (`gemini-3.8-flash-lite-tts`)**:
+### 3. Original Procedural Audio & Gemini AI Voice
+- **Original Chiptune Soundtrack (*Arcade Pulse*)**:
+  - An original, royalty-free procedural chiptune loop synthesized in real time via the Web Audio API, paired with atmospheric menu synth chords and crisp tactile sound effects (move clicks, rotate chimes, soft drop slides, hard drop slam impacts, hold whooshes).
+- **Gemini AI Voice Announcer**:
   - Real-time arcade voice commentary powered by Google's Gemini Text-to-Speech API.
   - Generates voice cues for *"Ready! Go! Welcome to Blocato!"*, *"BLOCATO! Quad line clear!"*, *"Back to Back!"*, *"T-Spin!"*, *"Level Up!"*, and *"NEW HIGH SCORE!"*.
   - In-memory client/server caching ensures instant 0ms response, with zero-dependency procedural Web Audio synthesis fallback when offline.
@@ -48,8 +46,8 @@ A fast-paced, retro-modern block puzzle arcade game built for high performance o
 
 ### 5. Visual Themes
 - **Cyber Neon**: Deep obsidian matrix with vibrant glowing borders and inner bevel highlights.
-- **Classic Arcade (1989)**: Saturated arcade cabinet color blocks with high-contrast bevels.
-- **Game Boy (1989)**: Nostalgic 4-shade phosphor olive LCD handheld styling.
+- **Classic Arcade**: Saturated arcade cabinet color blocks with high-contrast bevels.
+- **Retro Pocket LCD**: Nostalgic 4-shade phosphor olive LCD handheld styling.
 - **Midnight Synth**: Velvet violet and electric pastel aesthetics.
 - **Monochrome Minimal**: Architectural flat dark slate design.
 
@@ -98,7 +96,7 @@ A fast-paced, retro-modern block puzzle arcade game built for high performance o
 - **Classic Arcade (Retro CRT Mode)**: Authentic coin-op arcade monitor effect with animated CRT scanlines, phosphor glow, and curved radial vignette corners.
 - **Midnight Synth**: Deep cosmic violet-indigo nebula background with glowing laser grid floor lines.
 - **Monochrome Minimal**: Stark high-contrast noir dot-matrix texture inspired by vintage computing terminals.
-- **Game Boy (1989)**: 4-shade olive green phosphor LCD matrix.
+- **Retro Pocket LCD**: 4-shade olive green phosphor LCD matrix.
 - **Cyber Neon**: Obsidian matrix with cyan and magenta neon energy laser auras.
 
 ### 12. Arcade Home Screen Portal & ROM Boot Watchdog
@@ -109,7 +107,7 @@ A fast-paced, retro-modern block puzzle arcade game built for high performance o
 
 ## 📱 Mobile Installation & App Store Packaging
 
-Blocato® Arcade is a certified Progressive Web App (PWA) with full service worker precaching, Web App Manifest, maskable Android icons, and Apple Touch icons.
+Blocato Arcade is a certified Progressive Web App (PWA) with full service worker precaching, Web App Manifest, maskable Android icons, and Apple Touch icons.
 
 ### Install as Mobile App (PWA)
 
@@ -133,7 +131,7 @@ The codebase is built with standard Web APIs and can be wrapped with **Capacitor
 npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/ios
 
 # 2. Initialize project configuration
-npx cap init "Blocato Arcade" "com.blocato.app" --web-dir dist
+npx cap init "Blocato Arcade" "com.blocato.arcade" --web-dir dist
 
 # 3. Build production web distribution
 npm run build
@@ -236,10 +234,24 @@ npm start
 
 ---
 
-## ⚖️ Trademark & Intellectual Property Notice
+## 🌐 Web Portal & CrazyGames Submission Metadata
 
-**BLOCATO®** is a registered trademark of Gunjan Bhatjiwale. All rights reserved.
+| Field | Value |
+| :--- | :--- |
+| **Official Game Title** | **Blocato Arcade** |
+| **CrazyGames Submission Title** | **Blocato Arcade** |
+| **PWA Display Name / Short Name** | **Blocato Arcade** |
+| **Genre** | Puzzle / Arcade / Block-Stacking |
+| **Modes** | Marathon, Sprint 40L, Ultra 2M, Zen |
+| **Audio** | Original procedural Web Audio chiptune (*Arcade Pulse*) & SFX |
+| **Platforms** | Web (Desktop & Mobile), PWA (Offline-First), Android / iOS (Capacitor) |
 
-- The name **Blocato®**, distinctive audio programming, visual layout, and branding assets are legally protected.
+---
+
+## ⚖️ Intellectual Property Notice
+
+**Blocato Arcade** is an original title by Gunjan Bhatjiwale. All rights reserved.
+
+- The name **Blocato Arcade**, distinctive audio programming, visual layout, and branding assets are legally protected.
 - Any unauthorized commercial distribution, cloning, public hosting under identical branding, or unauthorized submission to app marketplaces (Google Play, Apple App Store, etc.) is strictly prohibited and subject to legal enforcement under international intellectual property and DMCA laws.
-- For licensing, distribution inquiries, or commercial use, contact the trademark owner.
+- For licensing, distribution inquiries, or commercial use, contact the rights holder.

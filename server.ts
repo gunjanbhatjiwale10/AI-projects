@@ -1,5 +1,5 @@
 /**
- * Blocato® Arcade — Standalone Express Server Entrypoint (Dev & Self-Hosted Production)
+ * Blocato Arcade — Standalone Express Server Entrypoint (Dev & Self-Hosted Production)
  *
  * Mounts the serverless-safe Express API core (`src/server/apiApp.ts`) alongside Vite
  * middleware in development or static `dist/` hosting in standalone production.
@@ -36,7 +36,7 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Blocato® Arcade server listening on http://0.0.0.0:${port}`);
+    console.log(`Blocato Arcade server listening on http://0.0.0.0:${port}`);
   });
 }
 

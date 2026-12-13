@@ -269,7 +269,7 @@ export const DailyChallengeModal: React.FC<DailyChallengeModalProps> = ({
 
         {/* Footer */}
         <div className="p-3 bg-slate-950/60 border-t border-slate-800 text-center text-[10px] font-mono text-slate-500">
-          DAILY ROTATION EVERY 24 HOURS · MIDNIGHT RESET · REGISTERED BLOCATO® LEAGUE
+          DAILY ROTATION EVERY 24 HOURS · MIDNIGHT RESET · BLOCATO ARCADE LEAGUE
         </div>
       </div>
     </div>

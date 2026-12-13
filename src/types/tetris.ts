@@ -1,5 +1,5 @@
 /**
- * Tetris Arcade - Core Type Definitions & Guidelines
+ * Blocato Arcade - Core Type Definitions & Guidelines
  */
 
 import { Badge } from './challenge';

@@ -1,9 +1,9 @@
 /**
- * Blocato® Arcade — Viewport-Level True 6-Sided 3D Off-Screen Falling Bricks Stage
+ * Blocato Arcade — Viewport-Level True 6-Sided 3D Off-Screen Falling Bricks Stage
  * (FE-039 / TECH-001 / PO-020)
  *
  * Pure presentation-only React Portal mounted directly into `document.body`:
- * - Completely unclipped by the Tetris board or gameplay `overflow-hidden` shells,
+ * - Completely unclipped by the Blocato game board or gameplay `overflow-hidden` shells,
  *   allowing detached bricks to pop forward toward the viewer, tumble on 3 axes,
  *   and fall all the way past the bottom edge of the screen.
  * - Renders solid 6-sided extruded 3D cubes (`front`, `back`, `top`, `bottom`, `left`, `right`)

@@ -1,5 +1,5 @@
 /**
- * Blocato® Arcade - User Profile & Pixel Art Avatar Modal
+ * Blocato Arcade - User Profile & Pixel Art Avatar Modal
  * Preset library, AI-generated avatar with Gemini, and interactive 10x10 pixel canvas editor.
  */
 
@@ -106,8 +106,8 @@ const TITLES = [
   'Speed Demon',
   'T-Spin Specialist',
   'Arcade Veteran',
-  'Tetra Grandmaster',
-  'Blocato® Champion',
+  'Block Grandmaster',
+  'Blocato Arcade Champion',
 ];
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({

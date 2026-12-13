@@ -1,5 +1,5 @@
 /**
- * Tetris Arcade - PWA Installation Hook
+ * Blocato Arcade - PWA Installation Hook
  * Manages beforeinstallprompt events, standalone state, and platform detection.
  */
 

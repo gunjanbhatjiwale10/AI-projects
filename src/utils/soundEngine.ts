@@ -1,12 +1,12 @@
 /**
- * Tetris Arcade - Procedural Audio Engine & Gemini AI Voice Announcer
- * Features distinct menu/running ambient music, focused gameplay button sounds,
- * and AI voice callouts generated via Gemini TTS.
+ * Blocato Arcade - Procedural Audio Engine & Gemini AI Voice Announcer
+ * Features distinct menu/running ambient music, original Arcade Pulse chiptune
+ * soundtrack, focused gameplay button sounds, and AI voice callouts via Gemini TTS.
  */
 
 import { resolveApiUrl } from './runtime';
 
-export type MusicTrack = 'menu_ambient' | 'classic_korobeiniki';
+export type MusicTrack = 'menu_ambient' | 'arcade_pulse';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -26,24 +26,27 @@ class SoundEngine {
   // In-memory cache for base64 AI voice clips (ready_go, tetris, tspin, etc.)
   private voiceAudioCache = new Map<string, HTMLAudioElement>();
 
-  // Track 1: Classic Korobeiniki Melody
-  private korobeinikiMelody: [number, number][] = [
-    [659.25, 4], [493.88, 2], [523.25, 2], [587.33, 4], [523.25, 2], [493.88, 2],
-    [440.00, 4], [440.00, 2], [523.25, 2], [659.25, 4], [587.33, 2], [523.25, 2],
-    [493.88, 6], [523.25, 2], [587.33, 4], [659.25, 4], [523.25, 4], [440.00, 4],
-    [440.00, 4], [0, 2],
-    [587.33, 6], [698.46, 2], [880.00, 4], [783.99, 2], [698.46, 2], [659.25, 6],
-    [523.25, 2], [659.25, 4], [587.33, 2], [523.25, 2], [493.88, 4], [493.88, 2],
-    [523.25, 2], [587.33, 4], [659.25, 4], [523.25, 4], [440.00, 4], [440.00, 4], [0, 4],
+  // Track 1: Original Blocato Arcade "Arcade Pulse" Chiptune Melody (D minor / F major, 140 BPM)
+  private arcadePulseMelody: [number, number][] = [
+    [587.33, 4], [698.46, 2], [880.00, 2], [783.99, 4], [698.46, 2], [587.33, 2],
+    [523.25, 4], [587.33, 2], [698.46, 2], [659.25, 6], [0, 2],
+    [466.16, 4], [587.33, 2], [698.46, 2], [783.99, 4], [659.25, 2], [523.25, 2],
+    [587.33, 4], [659.25, 2], [587.33, 2], [440.00, 6], [0, 2],
+    [698.46, 4], [783.99, 2], [880.00, 2], [932.33, 4], [880.00, 2], [783.99, 2],
+    [698.46, 4], [659.25, 2], [587.33, 2], [523.25, 4], [659.25, 4],
+    [587.33, 2], [698.46, 2], [880.00, 4], [783.99, 2], [698.46, 2], [659.25, 4],
+    [587.33, 6], [0, 2],
   ];
 
-  private korobeinikiBass: [number, number][] = [
-    [164.81, 4], [246.94, 4], [164.81, 4], [246.94, 4], [220.00, 4], [164.81, 4],
-    [220.00, 4], [164.81, 4], [246.94, 4], [164.81, 4], [246.94, 4], [164.81, 4],
-    [220.00, 4], [164.81, 4], [220.00, 8],
-    [146.83, 4], [220.00, 4], [146.83, 4], [220.00, 4], [164.81, 4], [246.94, 4],
-    [164.81, 4], [246.94, 4], [246.94, 4], [164.81, 4], [246.94, 4], [164.81, 4],
-    [220.00, 4], [164.81, 4], [220.00, 8],
+  private arcadePulseBass: [number, number][] = [
+    [146.83, 4], [220.00, 4], [146.83, 4], [220.00, 4],
+    [130.81, 4], [196.00, 4], [164.81, 4], [130.81, 4],
+    [116.54, 4], [174.61, 4], [130.81, 4], [196.00, 4],
+    [146.83, 4], [110.00, 4], [146.83, 8],
+    [174.61, 4], [261.63, 4], [116.54, 4], [174.61, 4],
+    [130.81, 4], [196.00, 4], [110.00, 4], [164.81, 4],
+    [146.83, 4], [220.00, 4], [130.81, 4], [164.81, 4],
+    [146.83, 8],
   ];
 
   // Track 2: Menu / Running Ambient Synthwave Melody (Chill & Atmospheric)
@@ -469,8 +472,8 @@ class SoundEngine {
     if (!ctx || !this.musicGainNode) return;
 
     const isAmbient = this.activeTrack === 'menu_ambient';
-    const melodyList = isAmbient ? this.ambientMelody : this.korobeinikiMelody;
-    const bassList = isAmbient ? this.ambientBass : this.korobeinikiBass;
+    const melodyList = isAmbient ? this.ambientMelody : this.arcadePulseMelody;
+    const bassList = isAmbient ? this.ambientBass : this.arcadePulseBass;
 
     // Ambient track is gentler and slower (BPM 105 vs 140)
     const sixteenth = isAmbient ? 0.142 : 0.107;

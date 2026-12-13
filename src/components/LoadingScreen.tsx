@@ -1,6 +1,6 @@
 /**
- * Blocato® Arcade - Loading & Stuck Recovery Screen
- * Retro 8-bit ROM boot sequence with emergency unfreeze & auto-recovery mechanism.
+ * Blocato Arcade - Loading & Stuck Recovery Screen
+ * Retro 8-bit boot sequence with emergency unfreeze & auto-recovery mechanism.
  */
 
 import React, { useState, useEffect } from 'react';
@@ -17,7 +17,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
   onEmergencyReset,
 }) => {
   const [progress, setProgress] = useState(15);
-  const [statusText, setStatusText] = useState('BOOTING BLOCATO® ROM 1.0.4...');
+  const [statusText, setStatusText] = useState('BOOTING BLOCATO ARCADE ENGINE...');
   const [showStuckButton, setShowStuckButton] = useState(false);
 
   useEffect(() => {
@@ -86,15 +86,15 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
         </div>
 
         {/* Title */}
-        <h1 className="text-2xl sm:text-3xl font-extrabold font-arcade text-cyan-400 tracking-wider mb-1 flex items-center justify-center">
-          BLOCATO<span className="text-amber-400 text-xs ml-1 font-sans">®</span>
-          <span className="text-xs font-mono ml-2 py-0.5 px-1.5 rounded bg-cyan-500/20 text-cyan-300">
+        <h1 className="text-2xl sm:text-3xl font-extrabold font-arcade text-cyan-400 tracking-wider mb-1 flex items-center justify-center gap-2">
+          <span>BLOCATO</span>
+          <span className="text-xs font-mono py-0.5 px-2 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/30">
             ARCADE
           </span>
         </h1>
 
         <span className="text-[10px] font-mono text-slate-400 uppercase tracking-widest mb-6">
-          REGISTERED TRADEMARK · ARCADE ENGINE
+          BLOCATO ARCADE · PUZZLE ENGINE
         </span>
 
         {/* Progress Bar */}

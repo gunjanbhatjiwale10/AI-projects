@@ -1,7 +1,8 @@
 {
-  "name": "react-example",
+  "name": "blocato-arcade",
+  "description": "Blocato Arcade — Fast-paced falling-block puzzle arcade with responsive touch and keyboard controls, original procedural audio, customizable visual themes, and multi-mode high-score leaderboards.",
   "private": true,
-  "version": "0.0.0",
+  "version": "2.7.0",
   "type": "module",
   "packageManager": "bun@1.4.5",
   "engines": {

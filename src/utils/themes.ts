@@ -1,5 +1,5 @@
 /**
- * Tetris Arcade - Theme Palettes & Block Visual Styles
+ * Blocato Arcade - Theme Palettes & Block Visual Styles
  */
 
 import { TetrominoType, ThemeId } from '../types/tetris';
@@ -25,7 +25,7 @@ export const THEMES: Record<ThemeId, ThemeConfig> = {
   neon: {
     id: 'neon',
     name: 'Cyber Neon',
-    description: 'Electrifying neon tetrominoes on a deep slate matrix',
+    description: 'Electrifying neon blocks on a deep slate matrix',
     boardBg: '#090d16',
     gridLineColor: 'rgba(56, 189, 248, 0.08)',
     ghostColor: 'rgba(255, 255, 255, 0.22)',
@@ -45,7 +45,7 @@ export const THEMES: Record<ThemeId, ThemeConfig> = {
   arcade: {
     id: 'arcade',
     name: 'Classic Arcade',
-    description: 'Original 1989 arcade cabinet saturated blocks with bevels',
+    description: 'Saturated coin-op arcade cabinet blocks with crisp bevel highlights',
     boardBg: '#020617',
     gridLineColor: 'rgba(255, 255, 255, 0.06)',
     ghostColor: 'rgba(255, 255, 255, 0.25)',
@@ -64,7 +64,7 @@ export const THEMES: Record<ThemeId, ThemeConfig> = {
   },
   gameboy: {
     id: 'gameboy',
-    name: 'Game Boy 1989',
+    name: 'Retro Pocket LCD',
     description: 'Nostalgic 4-shade green dot-matrix LCD handheld aesthetic',
     boardBg: '#8b956d',
     gridLineColor: 'rgba(43, 56, 32, 0.15)',

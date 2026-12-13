@@ -1,5 +1,5 @@
 /**
- * Tetris Arcade - Score, Level, Lines & Timer Dashboard
+ * Blocato Arcade - Score, Level, Lines & Timer Dashboard
  */
 
 import React from 'react';

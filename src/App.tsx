@@ -1,6 +1,6 @@
 /**
- * Tetris Arcade - Main Application Entry Point
- * Complete Guideline Mechanics, SRS, Procedural Audio, Touch D-Pad, and High Score Leaderboard.
+ * Blocato Arcade - Main Application Entry Point
+ * Complete Falling-Block Mechanics, SRS, Procedural Audio, Touch D-Pad, and High Score Leaderboard.
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -989,7 +989,7 @@ export default function App() {
     // When game is playing, stop background music so audio focuses on button sounds!
     if (gameStatus === 'playing') {
       if (settings.musicEnabled && settings.musicMode === 'always') {
-        soundEngine.startMusic('classic_korobeiniki');
+        soundEngine.startMusic('arcade_pulse');
       } else {
         // 'menu_only' mode: stop music so while game is playing we use sound for buttons only!
         soundEngine.stopMusic();
@@ -1346,7 +1346,7 @@ export default function App() {
         soundEngine.playAIVoice('ready_go');
 
         if (settings.musicEnabled && settings.musicMode === 'always') {
-          soundEngine.startMusic('classic_korobeiniki');
+          soundEngine.startMusic('arcade_pulse');
         } else {
           // In default 'menu_only' mode, background music is silenced while playing
           soundEngine.stopMusic();
@@ -3109,7 +3109,7 @@ export default function App() {
                 : 'text-slate-300 border-slate-800 bg-slate-950/95'
             }`}
           >
-            BLOCATO<span className={isGameboy ? 'font-bold' : 'text-amber-400'}>®</span> ARCADE · Registered Trademark. © 2026. All Rights Reserved.
+            BLOCATO ARCADE · © 2026. All Rights Reserved.
           </footer>
         </div>
       ) : (
@@ -3507,7 +3507,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Center: Crisp Measured Tetris Matrix */}
+                {/* Center: Crisp Measured Blocato Matrix */}
                 <div className="flex flex-col items-center shrink-0">
                   <TetrisBoard
                     board={board}

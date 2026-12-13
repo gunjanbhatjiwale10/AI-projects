@@ -1,5 +1,5 @@
 /**
- * Tetris Arcade - Settings & Customization Modal
+ * Blocato Arcade - Settings & Customization Modal
  */
 
 import React, { useState } from 'react';
@@ -361,7 +361,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         Continuous 8-Bit Chiptune Everywhere
                       </span>
                       <span className="text-[10px] text-slate-400 block">
-                        Theme A (Korobeiniki) music loops continuously while playing.
+                        Original Blocato Arcade chiptune soundtrack loops continuously while playing.
                       </span>
                     </div>
                   </label>
