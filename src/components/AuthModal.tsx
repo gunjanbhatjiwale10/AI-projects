@@ -1,5 +1,5 @@
 /**
- * Blocato® Arcade - Real Firebase Authentication Modal (Sprint 2: US-006, US-009)
+ * Blocato - Real Firebase Authentication Modal (Sprint 2: US-006, US-009)
  * Supports Google Sign-In (popup) and Email/Password (Sign In, Create Account, Password Recovery).
  * Terms & Conditions acceptance is collected during sign-in/sign-up.
  */
@@ -556,7 +556,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     onClick={() => setShowTermsDetails((prev) => !prev)}
                     className="text-cyan-400 hover:text-cyan-300 underline underline-offset-2 font-medium"
                   >
-                    Blocato Arcade Terms &amp; Fair Play Rules
+                    Blocato Terms &amp; Fair Play Rules
                   </button>
                   .
                 </p>
@@ -579,7 +579,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="text-xs text-slate-300 leading-relaxed flex items-start gap-2">
                 <KeyRound className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                 <span>
-                  Enter the email linked to your Blocato Arcade account and we will send a password reset link.
+                  Enter the email linked to your Blocato account and we will send a password reset link.
                 </span>
               </div>
             )}
@@ -702,7 +702,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-cyan-400 cursor-pointer shrink-0"
                     />
                     <span className="text-xs text-slate-300 leading-snug">
-                      I agree to the <strong className="text-cyan-400">Blocato Arcade Terms &amp; Conditions</strong> and Fair Play line-wipe scoring rules (1L 1x · 2L 2x · 3L 3x · 4L 4x).
+                      I agree to the <strong className="text-cyan-400">Blocato Terms &amp; Conditions</strong> and Fair Play line-wipe scoring rules (1L 1x · 2L 2x · 3L 3x · 4L 4x).
                     </span>
                   </label>
                 )}

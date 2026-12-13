@@ -1,4 +1,4 @@
-name: Build iOS App (Blocato Arcade)
+name: Build iOS App (Blocato)
 
 on:
   workflow_dispatch:
@@ -89,6 +89,6 @@ jobs:
       - name: Upload iOS Simulator App artifact
         uses: actions/upload-artifact@v4
         with:
-          name: blocato-arcade-ios-simulator-app
+          name: blocato-ios-simulator-app
           path: ios/App/build/Build/Products/Debug-iphonesimulator/App.app
           retention-days: 14

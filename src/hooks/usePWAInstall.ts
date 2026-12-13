@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - PWA Installation Hook
+ * Blocato - PWA Installation Hook
  * Manages beforeinstallprompt events, standalone state, and platform detection.
  */
 

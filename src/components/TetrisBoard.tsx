@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - Matrix Rendering Component
+ * Blocato - Matrix Rendering Component
  * Visible 10x20 grid with ghost piece projection, line clear flash animations,
  * screen shake, and floating combo notifications.
  */

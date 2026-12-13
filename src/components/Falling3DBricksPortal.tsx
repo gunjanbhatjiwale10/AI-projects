@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade — Viewport-Level True 6-Sided 3D Off-Screen Falling Bricks Stage
+ * Blocato — Viewport-Level True 6-Sided 3D Off-Screen Falling Bricks Stage
  * (FE-039 / TECH-001 / PO-020)
  *
  * Pure presentation-only React Portal mounted directly into `document.body`:

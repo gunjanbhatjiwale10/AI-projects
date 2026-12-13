@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - Clean Single-Row Header & Accessible Slide-Over Menu Drawer
+ * Blocato - Clean Single-Row Header & Accessible Slide-Over Menu Drawer
  *
  * Keeps mobile and desktop navigation uncluttered on one safe-area-padded row
  * (<= 15% viewport height) with >= 44px touch targets, high contrast across all
@@ -155,7 +155,7 @@ export const Header: React.FC<HeaderProps> = ({
                 soundEngine.playButtonClick();
                 onGoHome?.();
               }}
-              aria-label="Blocato Arcade Home"
+              aria-label="Blocato Home"
               className="min-h-[44px] flex items-center gap-1.5 sm:gap-2 hover:opacity-90 transition-opacity text-left cursor-pointer shrink-0"
             >
               <span
@@ -164,15 +164,6 @@ export const Header: React.FC<HeaderProps> = ({
                 }`}
               >
                 BLOCATO
-              </span>
-              <span
-                className={`hidden xs:inline-block text-[10px] px-1.5 py-0.5 rounded font-mono font-bold tracking-tight uppercase ${
-                  isGameboy
-                    ? 'bg-[#1e2816] text-[#e4edd0]'
-                    : 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
-                }`}
-              >
-                ARCADE
               </span>
             </button>
 

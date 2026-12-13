@@ -1,6 +1,6 @@
-# Blocato Arcade — Android APK & iOS IPA Mobile Build Guide
+# Blocato — Android APK & iOS IPA Mobile Build Guide
 
-Blocato Arcade is pre-configured with **Capacitor** (`com.blocato.arcade`) so you can build an **Offline-First Local Testing Android APK** right away, and scale cleanly to signed Google Play AAB and Apple App Store IPA releases.
+Blocato is pre-configured with **Capacitor** (`com.blocato.arcade`) so you can build an **Offline-First Local Testing Android APK** right away, and scale cleanly to signed Google Play AAB and Apple App Store IPA releases.
 
 ---
 
@@ -18,9 +18,9 @@ Blocato Arcade is pre-configured with **Capacitor** (`com.blocato.arcade`) so yo
 No Android Studio installation required:
 
 1. Push this repository to GitHub.
-2. Open **Actions → Build Android APK (Blocato Arcade) → Run workflow**.
+2. Open **Actions → Build Android APK (Blocato) → Run workflow**.
 3. Leave `api_base_url` blank for an **Offline-First Local Testing APK**.
-4. Download the **`blocato-arcade-debug-apk`** artifact (`app-debug.apk`) and install it on any Android phone (enable *Install unknown apps* when prompted).
+4. Download the **`blocato-staging-apk-<sha>`** artifact and install it on any Android phone (enable *Install unknown apps* when prompted).
 
 ### Signed Release APK / Google Play AAB via GitHub Secrets
 Add these repository secrets in GitHub (**Settings → Secrets and variables → Actions**):
@@ -67,13 +67,13 @@ Inside Xcode:
 2. Connect an iPhone (or choose an iOS Simulator) and click **Run (▶)**.
 3. For TestFlight / App Store: choose **Any iOS Device (arm64)** → **Product → Archive → Distribute App**.
 
-You can also run **Actions → Build iOS App (Blocato Arcade)** on GitHub to verify native macOS/Xcode Simulator compilation without owning a Mac.
+You can also run **Actions → Build iOS App (Blocato)** on GitHub to verify native macOS/Xcode Simulator compilation without owning a Mac.
 
 ---
 
 ## 5. Enabling Native Google Sign-In & Apple Sign-In in APK / IPA
 
-Google blocks standard browser popups inside mobile WebViews. Blocato Arcade automatically bridges native sign-in through `@capacitor-firebase/authentication` once you add your Firebase native configuration files:
+Google blocks standard browser popups inside mobile WebViews. Blocato automatically bridges native sign-in through `@capacitor-firebase/authentication` once you add your Firebase native configuration files:
 
 ### Android (`google-services.json`)
 1. In **Firebase Console → Project Settings → Your apps**, click **Add app → Android**.
@@ -94,11 +94,11 @@ Google blocks standard browser popups inside mobile WebViews. Blocato Arcade aut
 ## 6. v1.4 Dedicated Staging Android APK & Physical-Device Validation Checklist (FE-005)
 
 Test APKs **must never target production data by default**:
-- **Default CI Target (`staging`)**: `VITE_APP_ENV=staging`, isolated Android App ID `com.blocato.arcade.staging`, App Name `Blocato Arcade (Staging)`, optional `STAGING_API_BASE_URL` and `STAGING_GOOGLE_SERVICES_JSON_BASE64`.
-- **Artifact Outputs**: Each workflow run produces a named APK (`blocato-arcade-staging-<sha>.apk`), its `.sha256` checksum, and `build-metadata.json` (`commitSha`, `appEnv`, `appId`, `buildTimestamp`, `publicStoreReleaseAuthorized: false`).
+- **Default CI Target (`staging`)**: `VITE_APP_ENV=staging`, isolated Android App ID `com.blocato.arcade.staging`, App Name `Blocato (Staging)`, optional `STAGING_API_BASE_URL` and `STAGING_GOOGLE_SERVICES_JSON_BASE64`.
+- **Artifact Outputs**: Each workflow run produces a named APK (`blocato-staging-<sha>.apk`), its `.sha256` checksum, and `build-metadata.json` (`commitSha`, `appEnv`, `appId`, `buildTimestamp`, `publicStoreReleaseAuthorized: false`).
 - **Verify Integrity Before Sideloading**:
   ```bash
-  sha256sum -c blocato-arcade-staging-<sha>.apk.sha256
+  sha256sum -c blocato-staging-<sha>.apk.sha256
   ```
 - **Local Staging Build (Bun)**:
   ```bash
@@ -108,7 +108,7 @@ Test APKs **must never target production data by default**:
 
 ### Physical-Device Test Evidence Checklist (Required Before Any Store Release)
 Record **Device Model**, **Android OS Version**, **APK Commit SHA**, and **Pass/Fail** for every gate:
-- [ ] **Staging Isolation**: App installs side-by-side as `com.blocato.arcade.staging` (`Blocato Arcade (Staging)`) without touching production data.
+- [ ] **Staging Isolation**: App installs side-by-side as `com.blocato.arcade.staging` (`Blocato (Staging)`) without touching production data.
 - [ ] **Clean Install & Upgrade/Reinstall**: Clean sideload launches cleanly; reinstalling a newer build preserves local settings/scores.
 - [ ] **Core Controls & Hold (`FE-004`)**: Keyboard/touch parity, Hold locks once per piece, re-enables after lock, no repeat-hold firing.
 - [ ] **Lifecycle Auto-Pause (`FE-007`)**: Switching apps, pulling notification shade, incoming call, or locking screen freezes board & Sprint/Ultra timers; returning shows blocking Pause overlay with **Continue** (exact state restore) and **Restart** (clean session).

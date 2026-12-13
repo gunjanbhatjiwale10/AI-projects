@@ -1,4 +1,4 @@
-name: CI — Build, Tests & Firestore Rules Emulator (Blocato Arcade)
+name: CI — Build, Tests & Firestore Rules Emulator (Blocato)
 
 on:
   push:

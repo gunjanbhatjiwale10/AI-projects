@@ -1,4 +1,4 @@
-# Blocato® Arcade — Built-In Netlify Functions v2 & Static SPA Deployment Config
+# Blocato — Built-In Netlify Functions v2 & Static SPA Deployment Config
 #
 # All `/api` and `/api/*` endpoints (including `/api/sessions/start`, `/api/sessions/verify`,
 # `/api/sessions/reconcile-check`, `/api/leaderboards/official`, `/api/liveops`,

@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - Main Application Entry Point
+ * Blocato - Main Application Entry Point
  * Complete Falling-Block Mechanics, SRS, Procedural Audio, Touch D-Pad, and High Score Leaderboard.
  */
 
@@ -3109,7 +3109,7 @@ export default function App() {
                 : 'text-slate-300 border-slate-800 bg-slate-950/95'
             }`}
           >
-            BLOCATO ARCADE · © 2026. All Rights Reserved.
+            BLOCATO · © 2026. All Rights Reserved.
           </footer>
         </div>
       ) : (

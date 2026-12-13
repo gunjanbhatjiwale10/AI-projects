@@ -1,6 +1,6 @@
-# Blocato Arcade
+# Blocato
 
-> **Blocato Arcade © 2026 Gunjan Bhatjiwale. All Rights Reserved.**  
+> **Blocato © 2026 Gunjan Bhatjiwale. All Rights Reserved.**  
 > *Any unauthorized copying, cloning, rebranding, or distribution of this software, name, or design without prior written authorization is strictly prohibited.*
 
 A fast-paced, retro-modern block puzzle arcade game built for high performance on web browsers, mobile touch devices (Android & iOS), and native app wrappers. Features standard guideline physics, an original procedural chiptune soundtrack with Gemini AI voice announcements, customizable neon/retro themes, and a persistent multi-mode high-score leaderboard.
@@ -107,7 +107,7 @@ A fast-paced, retro-modern block puzzle arcade game built for high performance o
 
 ## 📱 Mobile Installation & App Store Packaging
 
-Blocato Arcade is a certified Progressive Web App (PWA) with full service worker precaching, Web App Manifest, maskable Android icons, and Apple Touch icons.
+Blocato is a certified Progressive Web App (PWA) with full service worker precaching, Web App Manifest, maskable Android icons, and Apple Touch icons.
 
 ### Install as Mobile App (PWA)
 
@@ -131,7 +131,7 @@ The codebase is built with standard Web APIs and can be wrapped with **Capacitor
 npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/ios
 
 # 2. Initialize project configuration
-npx cap init "Blocato Arcade" "com.blocato.arcade" --web-dir dist
+npx cap init "Blocato" "com.blocato.arcade" --web-dir dist
 
 # 3. Build production web distribution
 npm run build
@@ -238,9 +238,9 @@ npm start
 
 | Field | Value |
 | :--- | :--- |
-| **Official Game Title** | **Blocato Arcade** |
-| **CrazyGames Submission Title** | **Blocato Arcade** |
-| **PWA Display Name / Short Name** | **Blocato Arcade** |
+| **Official Game Title** | **Blocato** |
+| **CrazyGames Submission Title** | **Blocato** |
+| **PWA Display Name / Short Name** | **Blocato** |
 | **Genre** | Puzzle / Arcade / Block-Stacking |
 | **Modes** | Marathon, Sprint 40L, Ultra 2M, Zen |
 | **Audio** | Original procedural Web Audio chiptune (*Arcade Pulse*) & SFX |
@@ -250,8 +250,8 @@ npm start
 
 ## ⚖️ Intellectual Property Notice
 
-**Blocato Arcade** is an original title by Gunjan Bhatjiwale. All rights reserved.
+**Blocato** is an original title by Gunjan Bhatjiwale. All rights reserved.
 
-- The name **Blocato Arcade**, distinctive audio programming, visual layout, and branding assets are legally protected.
+- The name **Blocato**, distinctive audio programming, visual layout, and branding assets are legally protected.
 - Any unauthorized commercial distribution, cloning, public hosting under identical branding, or unauthorized submission to app marketplaces (Google Play, Apple App Store, etc.) is strictly prohibited and subject to legal enforcement under international intellectual property and DMCA laws.
 - For licensing, distribution inquiries, or commercial use, contact the rights holder.

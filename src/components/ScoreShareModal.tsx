@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - Interactive Score Share Modal
+ * Blocato - Interactive Score Share Modal
  * Generates an 80s arcade tournament trading card on HTML5 Canvas.
  * Supports direct posting to X, Facebook, LinkedIn, WhatsApp, Native Mobile Share, and Image Download.
  */
@@ -54,7 +54,7 @@ export const ScoreShareModal: React.FC<ScoreShareModalProps> = ({
     if (isOpen) {
       setCopied(false);
       const scoreStr = data.score.toLocaleString();
-      const defaultText = `🎮 Just set a high score of ${scoreStr} in ${data.mode.toUpperCase()} on Blocato Arcade! 🧱🔥\nCan you beat my record? Play now and test your skills! #BlocatoArcade #Arcade #PuzzleGame`;
+      const defaultText = `🎮 Just set a high score of ${scoreStr} in ${data.mode.toUpperCase()} on Blocato! 🧱🔥\nCan you beat my record? Play now and test your skills! #Blocato #PuzzleGame`;
       setCustomCaption(defaultText);
     }
   }, [isOpen, data]);
@@ -152,7 +152,7 @@ export const ScoreShareModal: React.FC<ScoreShareModalProps> = ({
     ctx.font = 'bold 36px monospace, sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'left';
-    ctx.fillText('BLOCATO ARCADE', 60, 85);
+    ctx.fillText('BLOCATO', 60, 85);
 
     ctx.fillStyle = t.gold;
     ctx.font = 'bold 20px monospace';
@@ -206,7 +206,7 @@ export const ScoreShareModal: React.FC<ScoreShareModalProps> = ({
     ctx.font = '16px monospace';
     ctx.fillStyle = '#94a3b8';
     ctx.fillText(
-      `PLAYED ON: ${data.date || new Date().toISOString().split('T')[0]}  ·  BLOCATO ARCADE`,
+      `PLAYED ON: ${data.date || new Date().toISOString().split('T')[0]}  ·  BLOCATO`,
       260,
       280
     );
@@ -269,7 +269,7 @@ export const ScoreShareModal: React.FC<ScoreShareModalProps> = ({
     ctx.font = '13px monospace';
     ctx.fillStyle = '#64748b';
     ctx.fillText(
-      'BLOCATO ARCADE · CHALLENGE THIS SCORE ON WEB & MOBILE',
+      'BLOCATO · CHALLENGE THIS SCORE ON WEB & MOBILE',
       W / 2,
       H - 38
     );
@@ -331,14 +331,14 @@ export const ScoreShareModal: React.FC<ScoreShareModalProps> = ({
             if (blob && navigator.canShare && navigator.canShare({ files: [new File([blob], 'blocato-score.png', { type: 'image/png' })] })) {
               const file = new File([blob], 'blocato-score.png', { type: 'image/png' });
               await navigator.share({
-                title: `Blocato Arcade Score: ${scoreFormatted} PTS`,
+                title: `Blocato Score: ${scoreFormatted} PTS`,
                 text: customCaption,
                 url: shareUrl,
                 files: [file],
               });
             } else {
               await navigator.share({
-                title: `Blocato Arcade Score: ${scoreFormatted} PTS`,
+                title: `Blocato Score: ${scoreFormatted} PTS`,
                 text: customCaption,
                 url: shareUrl,
               });
@@ -346,7 +346,7 @@ export const ScoreShareModal: React.FC<ScoreShareModalProps> = ({
           });
         } else {
           await navigator.share({
-            title: `Blocato Arcade Score: ${scoreFormatted} PTS`,
+            title: `Blocato Score: ${scoreFormatted} PTS`,
             text: customCaption,
             url: shareUrl,
           });

@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - Terms & Conditions Agreement Modal
+ * Blocato - Terms & Conditions Agreement Modal
  * Player agreement for terms of service, privacy policy, and brand acknowledgement.
  */
 
@@ -83,7 +83,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide flex items-center">
-                BLOCATO ARCADE TERMS
+                BLOCATO TERMS
               </h2>
               <span className="text-[11px] text-slate-400 block -mt-0.5">
                 Player agreement & legal conditions required before starting
@@ -101,7 +101,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
                 <strong>Player Agreement:</strong>{' '}
                 {RELEASE_FEATURES.enforceGuestGameLimit
                   ? 'You must read and agree to all terms and conditions below before starting a game. Guests receive a free 2-game pass, after which sign-up is mandatory.'
-                  : 'Blocato Arcade is currently open Free-to-Play with unlimited gameplay across all 4 modes. Player accounts and cloud sync will arrive in an upcoming update.'}
+                  : 'Blocato is currently open Free-to-Play with unlimited gameplay across all 4 modes. Player accounts and cloud sync will arrive in an upcoming update.'}
               </div>
             </div>
           </div>
@@ -119,11 +119,11 @@ export const TermsModal: React.FC<TermsModalProps> = ({
             <p className="text-slate-400">
               {RELEASE_FEATURES.enforceGuestGameLimit ? (
                 <>
-                  By accessing Blocato Arcade, you agree to comply with all arcade rules. Guest players are allowed a trial of <strong>two (2) games</strong>. Following the completion of two games, player registration (sign up or sign in) is <strong>mandatory</strong>. Only authenticated candidates with verified profiles may access unlimited gameplay, daily challenges, and leaderboard ranking.
+                  By accessing Blocato, you agree to comply with all game rules. Guest players are allowed a trial of <strong>two (2) games</strong>. Following the completion of two games, player registration (sign up or sign in) is <strong>mandatory</strong>. Only authenticated candidates with verified profiles may access unlimited gameplay, daily challenges, and leaderboard ranking.
                 </>
               ) : (
                 <>
-                  By accessing Blocato Arcade, you agree to comply with all arcade rules. All four modes (Marathon, Sprint 40L, Ultra 2M, and Zen) are <strong>100% Free-to-Play</strong> with unlimited games, local high-score tracking, and custom pixel avatars saved on your device. Optional cloud accounts and global sync will be introduced in an upcoming update.
+                  By accessing Blocato, you agree to comply with all game rules. All four modes (Marathon, Sprint 40L, Ultra 2M, and Zen) are <strong>100% Free-to-Play</strong> with unlimited games, local high-score tracking, and custom pixel avatars saved on your device. Optional cloud accounts and global sync will be introduced in an upcoming update.
                 </>
               )}
             </p>
@@ -147,7 +147,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
               <span>3. Proprietary Rights & Registered Trademark</span>
             </h3>
             <p className="text-slate-400">
-              <strong>Blocato Arcade is a proprietary original title. © 2026 Gunjan Bhatjiwale. All Rights Reserved.</strong> Any unauthorized copying, cloning, rebranding, commercial distribution, or asset extraction of this software, name, brand, or design without prior written authorization is strictly prohibited under international copyright and intellectual property laws.
+              <strong>Blocato is a proprietary original title. © 2026 Gunjan Bhatjiwale. All Rights Reserved.</strong> Any unauthorized copying, cloning, rebranding, commercial distribution, or asset extraction of this software, name, brand, or design without prior written authorization is strictly prohibited under international copyright and intellectual property laws.
             </p>
           </div>
 
@@ -187,7 +187,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
                 className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-400 focus:ring-offset-0 bg-slate-900 w-4 h-4"
               />
               <span className="text-[11px] text-slate-300">
-                I agree to the <strong>Blocato Arcade Terms of Service</strong> and arcade fair play policy.
+                I agree to the <strong>Blocato Terms of Service</strong> and fair play policy.
               </span>
             </label>
 
@@ -219,7 +219,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
                 className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-400 focus:ring-offset-0 bg-slate-900 w-4 h-4"
               />
               <span className="text-[11px] text-slate-300">
-                I acknowledge the <strong>Proprietary Rights Notice</strong> (Blocato Arcade © 2026 Gunjan Bhatjiwale) and accept the Privacy Policy.
+                I acknowledge the <strong>Proprietary Rights Notice</strong> (Blocato © 2026 Gunjan Bhatjiwale) and accept the Privacy Policy.
               </span>
             </label>
           </div>

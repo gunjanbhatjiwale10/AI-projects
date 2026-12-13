@@ -95,36 +95,41 @@ const SAMPLE_SETTINGS: GameSettings = {
   },
 };
 
-describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcade)', () => {
-  it('standardises metadata.json, package.json, index.html, and vite.config.ts PWA manifest', () => {
+describe('Global Product Branding Standard (Official Product Name: Blocato)', () => {
+  it('standardises metadata.json, package.json, index.html, vite.config.ts, and capacitor.config.ts to Blocato', () => {
     const metadata = JSON.parse(fs.readFileSync(path.join(ROOT, 'metadata.json'), 'utf8'));
-    expect(metadata.name).toBe('Blocato Arcade');
-    expect(metadata.description).toContain('Blocato Arcade');
-    expect(metadata.description).not.toMatch(/tetris/i);
+    expect(metadata.name).toBe('Blocato');
+    expect(metadata.description).toContain('Blocato');
+    expect(metadata.description).not.toMatch(/blocato arcade|tetris/i);
 
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-    expect(pkg.name).toBe('blocato-arcade');
-    expect(pkg.description).toContain('Blocato Arcade');
-    expect(pkg.description).not.toMatch(/tetris/i);
+    expect(pkg.name).toBe('blocato');
+    expect(pkg.description).toContain('Blocato');
+    expect(pkg.description).not.toMatch(/blocato arcade|tetris/i);
 
     const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-    expect(html).toContain('<title>Blocato Arcade</title>');
-    expect(html).toContain('property="og:title" content="Blocato Arcade"');
-    expect(html).toContain('name="twitter:title" content="Blocato Arcade"');
-    expect(html).toContain('name="apple-mobile-web-app-title" content="Blocato Arcade"');
-    expect(html).toContain('"name": "Blocato Arcade"');
-    expect(html).not.toMatch(/tetris/i);
+    expect(html).toContain('<title>Blocato</title>');
+    expect(html).toContain('property="og:site_name" content="Blocato"');
+    expect(html).toContain('property="og:title" content="Blocato"');
+    expect(html).toContain('name="twitter:title" content="Blocato"');
+    expect(html).toContain('name="apple-mobile-web-app-title" content="Blocato"');
+    expect(html).toContain('"name": "Blocato"');
+    expect(html).not.toMatch(/blocato arcade|tetris/i);
 
     const viteConfig = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf8');
-    expect(viteConfig).toContain("name: 'Blocato Arcade'");
-    expect(viteConfig).toContain("short_name: 'Blocato Arcade'");
-    expect(viteConfig).not.toMatch(/tetris/i);
+    expect(viteConfig).toContain("name: 'Blocato'");
+    expect(viteConfig).toContain("short_name: 'Blocato'");
+    expect(viteConfig).not.toMatch(/blocato arcade|tetris/i);
+
+    const capConfig = fs.readFileSync(path.join(ROOT, 'capacitor.config.ts'), 'utf8');
+    expect(capConfig).toContain("appName: isStaging ? 'Blocato (Staging)' : 'Blocato'");
+    expect(capConfig).not.toMatch(/Blocato Arcade/);
   });
 
-  it('standardises vector and raster icon assets without legacy third-party naming', () => {
+  it('standardises vector and raster icon assets to BLOCATO without legacy naming', () => {
     const iconSvg = fs.readFileSync(path.join(ROOT, 'public/icon.svg'), 'utf8');
-    expect(iconSvg).toContain('BLOCATO ARCADE');
-    expect(iconSvg).not.toMatch(/tetris/i);
+    expect(iconSvg).toContain('BLOCATO');
+    expect(iconSvg).not.toMatch(/blocato arcade|tetris/i);
 
     const generatedIcons = [
       'public/pwa-192x192.png',
@@ -139,16 +144,15 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
     }
   });
 
-  it('removes copyrighted soundtrack and third-party theme/sample references', () => {
+  it('preserves original audio, theme names, and sample scores without third-party or legacy branding', () => {
     const soundSource = fs.readFileSync(path.join(ROOT, 'src/utils/soundEngine.ts'), 'utf8');
     expect(soundSource).toContain('arcade_pulse');
-    expect(soundSource).not.toMatch(/korobeiniki/i);
-    expect(soundSource).not.toMatch(/theme a/i);
+    expect(soundSource).not.toMatch(/korobeiniki|theme a|blocato arcade/i);
 
     expect(THEMES.gameboy.name).toBe('Retro Pocket LCD');
     for (const theme of Object.values(THEMES)) {
-      expect(theme.name).not.toMatch(/game boy|1989|tetris/i);
-      expect(theme.description).not.toMatch(/game boy|1989|tetris/i);
+      expect(theme.name).not.toMatch(/game boy|1989|tetris|blocato arcade/i);
+      expect(theme.description).not.toMatch(/game boy|1989|tetris|blocato arcade/i);
     }
 
     for (const entry of DEFAULT_SCORES) {
@@ -163,11 +167,11 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
         onUpdateSettings: () => {},
       })
     );
-    expect(settingsHtml).toContain('Original Blocato Arcade chiptune soundtrack');
-    expect(settingsHtml).not.toMatch(/korobeiniki|theme a|game boy/i);
+    expect(settingsHtml).toContain('Original Blocato chiptune soundtrack');
+    expect(settingsHtml).not.toMatch(/blocato arcade|korobeiniki|theme a|game boy/i);
   });
 
-  it('displays consistent Blocato Arcade branding across all core player-facing screens', () => {
+  it('displays consistent Blocato branding across all core player-facing screens', () => {
     const headerHtml = renderToStaticMarkup(
       React.createElement(Header, {
         currentMode: 'marathon',
@@ -192,9 +196,9 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
         theme: 'neon',
       })
     );
-    expect(headerHtml).toContain('Blocato Arcade Home');
+    expect(headerHtml).toContain('Blocato Home');
     expect(headerHtml).toContain('BLOCATO');
-    expect(headerHtml).toContain('ARCADE');
+    expect(headerHtml).not.toMatch(/blocato arcade|>ARCADE</i);
 
     const loadingHtml = renderToStaticMarkup(
       React.createElement(LoadingScreen, {
@@ -202,8 +206,9 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
       })
     );
     expect(loadingHtml).toContain('BLOCATO');
-    expect(loadingHtml).toContain('ARCADE');
-    expect(loadingHtml).toContain('BOOTING BLOCATO ARCADE ENGINE');
+    expect(loadingHtml).toContain('BOOTING BLOCATO ENGINE');
+    expect(loadingHtml).toContain('BLOCATO · PUZZLE ENGINE');
+    expect(loadingHtml).not.toMatch(/blocato arcade|>ARCADE</i);
 
     const homeHtml = renderToStaticMarkup(
       React.createElement(HomeScreen, {
@@ -223,8 +228,7 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
       })
     );
     expect(homeHtml).toContain('BLOCATO');
-    expect(homeHtml).toContain('ARCADE');
-    expect(homeHtml).not.toMatch(/tetris/i);
+    expect(homeHtml).not.toMatch(/blocato arcade|>ARCADE<|tetris/i);
 
     const gameOverHtml = renderToStaticMarkup(
       React.createElement(GameOverModal, {
@@ -239,8 +243,8 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
         userProfile: SAMPLE_PROFILE,
       })
     );
-    expect(gameOverHtml).toContain('Blocato Arcade');
-    expect(gameOverHtml).not.toMatch(/tetris/i);
+    expect(gameOverHtml).toContain('Blocato');
+    expect(gameOverHtml).not.toMatch(/blocato arcade|tetris/i);
 
     const shareHtml = renderToStaticMarkup(
       React.createElement(ScoreShareModal, {
@@ -258,11 +262,11 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
         themeConfig: THEMES.neon,
       })
     );
-    expect(shareHtml).not.toMatch(/tetris/i);
+    expect(shareHtml).not.toMatch(/blocato arcade|tetris/i);
     const shareSource = fs.readFileSync(path.join(ROOT, 'src/components/ScoreShareModal.tsx'), 'utf8');
-    expect(shareSource).toContain('Blocato Arcade');
-    expect(shareSource).toContain('BLOCATO ARCADE');
-    expect(shareSource).not.toMatch(/\btetris\b/i);
+    expect(shareSource).toContain('on Blocato!');
+    expect(shareSource).toContain("ctx.fillText('BLOCATO'");
+    expect(shareSource).not.toMatch(/blocato arcade|\btetris\b/i);
 
     const helpHtml = renderToStaticMarkup(
       React.createElement(HowToPlayModal, {
@@ -271,8 +275,8 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
         themeConfig: THEMES.neon,
       })
     );
-    expect(helpHtml).toContain('BLOCATO ARCADE GUIDE');
-    expect(helpHtml).not.toMatch(/tetris/i);
+    expect(helpHtml).toContain('BLOCATO GUIDE');
+    expect(helpHtml).not.toMatch(/blocato arcade|tetris/i);
 
     const profileHtml = renderToStaticMarkup(
       React.createElement(ProfileModal, {
@@ -285,18 +289,23 @@ describe('Priority 2 — Global Branding & Naming Standardisation (Blocato Arcad
       })
     );
     expect(profileHtml).toContain('Block Grandmaster');
-    expect(profileHtml).toContain('Blocato Arcade Champion');
-    expect(profileHtml).not.toMatch(/tetra grandmaster/i);
+    expect(profileHtml).toContain('Blocato Champion');
+    expect(profileHtml).not.toMatch(/blocato arcade|tetra grandmaster/i);
   });
 
-  it('standardises README.md and MOBILE_BUILD.md under Blocato Arcade', () => {
+  it('standardises README.md, MOBILE_BUILD.md, and CI workflows under Blocato', () => {
     const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-    expect(readme.startsWith('# Blocato Arcade')).toBe(true);
-    expect(readme).toContain('CrazyGames Submission Title');
-    expect(readme).toContain('Retro Pocket LCD');
-    expect(readme).not.toMatch(/Game Boy \(1989\)|Classic Arcade \(1989\)/i);
+    expect(readme.startsWith('# Blocato\n')).toBe(true);
+    expect(readme).toContain('| **Official Game Title** | **Blocato** |');
+    expect(readme).toContain('| **CrazyGames Submission Title** | **Blocato** |');
+    expect(readme).not.toMatch(/Blocato Arcade|Game Boy \(1989\)|Classic Arcade \(1989\)/i);
 
     const mobileGuide = fs.readFileSync(path.join(ROOT, 'MOBILE_BUILD.md'), 'utf8');
-    expect(mobileGuide.startsWith('# Blocato Arcade')).toBe(true);
+    expect(mobileGuide.startsWith('# Blocato —')).toBe(true);
+    expect(mobileGuide).not.toMatch(/Blocato Arcade/);
+
+    const androidWorkflow = fs.readFileSync(path.join(ROOT, '.github/workflows/android-build.yml'), 'utf8');
+    expect(androidWorkflow).toContain('name: Build Android APK (Blocato)');
+    expect(androidWorkflow).not.toMatch(/Blocato Arcade/);
   });
 });

@@ -6,7 +6,7 @@ const config: CapacitorConfig = {
   appId:
     process.env.CAPACITOR_APP_ID ||
     (isStaging ? 'com.blocato.arcade.staging' : 'com.blocato.arcade'),
-  appName: isStaging ? 'Blocato Arcade (Staging)' : 'Blocato Arcade',
+  appName: isStaging ? 'Blocato (Staging)' : 'Blocato',
   webDir: 'dist',
   backgroundColor: '#020617',
   server: {

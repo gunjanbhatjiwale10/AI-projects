@@ -1,4 +1,4 @@
-name: Build Android APK (Blocato Arcade)
+name: Build Android APK (Blocato)
 
 on:
   workflow_dispatch:
@@ -52,7 +52,7 @@ jobs:
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
           echo "api_url=$API_URL" >> "$GITHUB_OUTPUT"
-          echo "apk_name=blocato-arcade-${APP_ENV}-${SHORT_SHA}.apk" >> "$GITHUB_OUTPUT"
+          echo "apk_name=blocato-${APP_ENV}-${SHORT_SHA}.apk" >> "$GITHUB_OUTPUT"
           echo "build_timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
@@ -148,7 +148,7 @@ jobs:
       - name: Upload Test APK, Checksum & Metadata artifact
         uses: actions/upload-artifact@v4
         with:
-          name: blocato-arcade-${{ env.APP_ENV }}-apk-${{ steps.meta.outputs.short_sha }}
+          name: blocato-${{ env.APP_ENV }}-apk-${{ steps.meta.outputs.short_sha }}
           path: dist-android-artifact/*
           retention-days: 30
 
@@ -173,7 +173,7 @@ jobs:
         if: ${{ env.APP_ENV == 'production' && github.event.inputs.build_release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: blocato-arcade-release-android-${{ steps.meta.outputs.short_sha }}
+          name: blocato-release-android-${{ steps.meta.outputs.short_sha }}
           path: |
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/bundle/release/*.aab

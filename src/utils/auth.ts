@@ -1,5 +1,5 @@
 /**
- * Blocato® Arcade - Real Firebase Authentication Service (Sprint 2 + PRS v1.2 OD-01)
+ * Blocato - Real Firebase Authentication Service (Sprint 2 + PRS v1.2 OD-01)
  * Supports Google, Apple, Facebook, X (Twitter), and Email/Password via Firebase Auth.
  * Never fabricates identities or stores auth tokens in localStorage.
  */
@@ -137,7 +137,7 @@ export function formatFirebaseAuthError(error: unknown, providerLabel?: string):
     case 'auth/popup-blocked':
       return 'Pop-up was blocked by your browser. Allow pop-ups for this site (or open the app in a full browser tab) and try again.';
     case 'auth/web-storage-unsupported':
-      return 'Third-party cookies or browser storage are blocked in this embedded view. Open Blocato Arcade in a standalone browser tab to use Google Sign-In.';
+      return 'Third-party cookies or browser storage are blocked in this embedded view. Open Blocato in a standalone browser tab to use Google Sign-In.';
     case 'auth/native-google-not-configured':
       return 'Native Google Sign-In requires Firebase mobile configuration (google-services.json / GoogleService-Info.plist). For offline-first local testing APK builds, use Email & Password or play locally.';
     case 'auth/native-apple-not-configured':

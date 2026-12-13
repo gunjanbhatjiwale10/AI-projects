@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - How to Play & Controls Guide
+ * Blocato - How to Play & Controls Guide
  */
 
 import React from 'react';
@@ -34,7 +34,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-800/80">
           <div className="flex items-center gap-1.5">
             <h2 className="text-base sm:text-lg font-bold font-arcade tracking-wide text-cyan-400">
-              BLOCATO ARCADE GUIDE
+              BLOCATO GUIDE
             </h2>
           </div>
           <button
@@ -173,7 +173,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({
           <div className="pt-3 border-t border-slate-800/80 text-[10px] text-slate-500 font-mono leading-normal">
             <p className="font-semibold text-slate-400 mb-0.5">TRADEMARK & LEGAL NOTICE:</p>
             <p>
-              Blocato Arcade is a proprietary original title by Gunjan Bhatjiwale. All rights reserved.
+              Blocato is a proprietary original title by Gunjan Bhatjiwale. All rights reserved.
               The unique name, branding, sound design, and presentation are protected under trademark and copyright laws.
               Unauthorized copying, cloning, or distribution is strictly prohibited without prior written permission.
             </p>

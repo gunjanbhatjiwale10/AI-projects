@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - Core Type Definitions & Guidelines
+ * Blocato - Core Type Definitions & Guidelines
  */
 
 import { Badge } from './challenge';

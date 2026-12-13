@@ -1,5 +1,5 @@
 /**
- * Blocato® Arcade — Player Feedback Modal
+ * Blocato — Player Feedback Modal
  *
  * Accessible from Header and Game Over modal. Submits validated player ratings,
  * category, message, and optional recent run context to the Admin Feedback Inbox.
@@ -128,7 +128,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
             <h3 className="text-base font-bold text-slate-100">Thanks for your feedback</h3>
             <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
-              Your note has been delivered directly to the Blocato Arcade team.
+              Your note has been delivered directly to the Blocato team.
             </p>
             <div className="pt-2">
               <button
@@ -136,7 +136,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 onClick={onClose}
                 className="px-5 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition-colors cursor-pointer"
               >
-                Back to Arcade
+                Back to Game
               </button>
             </div>
           </div>

@@ -1,6 +1,6 @@
 {
-  "name": "Blocato Arcade",
-  "description": "Blocato Arcade is a fast-paced falling-block puzzle game with responsive touch and keyboard controls, original procedural audio, customizable visual themes, and multi-mode high-score leaderboards.",
+  "name": "Blocato",
+  "description": "Blocato is a fast-paced falling-block puzzle game with responsive touch and keyboard controls, original procedural audio, customizable visual themes, and multi-mode high-score leaderboards.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

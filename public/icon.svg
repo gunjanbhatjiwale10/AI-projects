@@ -35,7 +35,7 @@
   <rect width="512" height="512" rx="112" fill="url(#bgGlow)"/>
   <rect width="504" height="504" x="4" y="4" rx="108" fill="none" stroke="#38bdf8" stroke-width="4" stroke-opacity="0.3"/>
 
-  <!-- Blocato Arcade Block Composite Formation in Center -->
+  <!-- Blocato Block Composite Formation in Center -->
   <g transform="translate(76, 76)" filter="url(#neonGlow)">
     <!-- T-Piece (Purple) -->
     <!-- Center top -->
@@ -63,7 +63,7 @@
   </g>
 
   <!-- Brand Title at Bottom -->
-  <text x="256" y="446" font-family="'Outfit', sans-serif" font-weight="800" font-size="30" fill="#38bdf8" text-anchor="middle" letter-spacing="3">
-    BLOCATO ARCADE
+  <text x="256" y="446" font-family="'Outfit', sans-serif" font-weight="800" font-size="40" fill="#38bdf8" text-anchor="middle" letter-spacing="6">
+    BLOCATO
   </text>
 </svg>

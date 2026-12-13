@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade — Clean, Above-the-Fold High-Contrast Home Screen
+ * Blocato — Clean, Above-the-Fold High-Contrast Home Screen
  *
  * Fits Title, Play Now CTA, all 4 Game Modes (2x2 on phones, 4-across on desktop),
  * and Quick Links comfortably in one viewport without scrolling, with >= 44px touch
@@ -148,15 +148,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <section className="text-center flex flex-col items-center gap-2.5 sm:gap-3.5">
         <h1
           className={`text-3xl sm:text-5xl font-extrabold font-arcade tracking-wider flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 ${
-            isGameboy ? 'text-[#1e2816]' : 'text-white'
+            isGameboy ? 'text-[#1e2816]' : 'text-cyan-400'
           }`}
         >
           <span>BLOCATO</span>
-          <span
-            className={isGameboy ? 'text-[#2b3820]' : 'text-cyan-400'}
-          >
-            ARCADE
-          </span>
         </h1>
 
         {/* Single-Line Player Context */}

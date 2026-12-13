@@ -207,7 +207,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-sm animate-fade-in"
       role="dialog"
       aria-modal="true"
-      aria-label="Blocato Arcade — Game Results Summary"
+      aria-label="Blocato — Game Results Summary"
     >
       <div
         className={`w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col items-center text-center border ${
@@ -236,7 +236,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               isGameboy ? 'text-[#2b3820]' : 'text-cyan-400'
             }`}
           >
-            Blocato Arcade
+            Blocato
           </div>
           {isVictory ? (
             <div className="flex items-center justify-center gap-2 text-emerald-400 font-arcade text-lg">

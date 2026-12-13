@@ -1,5 +1,5 @@
 /**
- * Blocato Arcade - Procedural Audio Engine & Gemini AI Voice Announcer
+ * Blocato - Procedural Audio Engine & Gemini AI Voice Announcer
  * Features distinct menu/running ambient music, original Arcade Pulse chiptune
  * soundtrack, focused gameplay button sounds, and AI voice callouts via Gemini TTS.
  */
@@ -26,7 +26,7 @@ class SoundEngine {
   // In-memory cache for base64 AI voice clips (ready_go, tetris, tspin, etc.)
   private voiceAudioCache = new Map<string, HTMLAudioElement>();
 
-  // Track 1: Original Blocato Arcade "Arcade Pulse" Chiptune Melody (D minor / F major, 140 BPM)
+  // Track 1: Original Blocato "Arcade Pulse" Chiptune Melody (D minor / F major, 140 BPM)
   private arcadePulseMelody: [number, number][] = [
     [587.33, 4], [698.46, 2], [880.00, 2], [783.99, 4], [698.46, 2], [587.33, 2],
     [523.25, 4], [587.33, 2], [698.46, 2], [659.25, 6], [0, 2],
